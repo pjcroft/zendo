@@ -239,9 +239,9 @@ describe("the Zendo share itself", () => {
   });
 
   it("reads the data share through zendo/, and leaves the rest of it alone", async () => {
-    expect((await inspectServer("/Volumes/srv/zendo-data/grants/nas/photo/2026"))?.server)
+    expect((await inspectServer("/Volumes/data/zendo/grants/nas/photo/2026"))?.server)
       .toMatchObject({ kind: "grant", folder: "/code/grants/nas/photo/2026" });
-    expect((await inspectServer("/Volumes/srv/zendo-data/grants/nas/photo/2026"))?.match?.mode).toBe("ro");
+    expect((await inspectServer("/Volumes/data/zendo/grants/nas/photo/2026"))?.match?.mode).toBe("ro");
     // Outside zendo/ the data share isn't Zendo's business.
     expect((await inspectServer("/Volumes/data/backups"))?.server).toBeNull();
   });
