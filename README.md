@@ -37,6 +37,9 @@ foundation isn't, and the attribution below says so plainly.
   have, plus local models running on a machine at home. A long mechanical job
   gets a cheap model; the checking gets a strong one. Switching doesn't mean
   starting over.
+- **The Oracle.** One button convenes a panel of models on a question. They
+  answer blind, in their own threads, and their disagreements are shown rather
+  than averaged away. [More below](#the-oracle).
 - **Server threads that actually sync.** Threads live on my home server, so
   titles, pins, archive state, and the chosen model show up the same on both
   Macs. Local Mac threads stay local. Delete means gone forever — archive is
@@ -64,6 +67,51 @@ foundation isn't, and the attribution below says so plainly.
 
 *The screenshots show the real interface and theme with demo projects. My actual
 threads are my business.*
+
+## The Oracle
+
+Some questions don't need a better answer from one model. They need to see
+where good models disagree, because the disagreement is usually where the real
+decision is hiding. The Oracle button in a server thread's header is for those.
+
+Everything gets decided on one convening sheet. The question starts as the last
+thing I asked in the thread, with the conversation included as context unless I
+untick it. I tick the panellists — at least two, as many as I want — from the
+models my server actually has: Claude Code, OpenCode (local models ride in
+here), Antigravity, and my curated OpenRouter list run through Pi. Then the mode,
+and whether anyone judges.
+
+Round-one ballots are blind. Each panellist gets its own real thread on the core,
+the same question, and no sight of the others, and the prompt tells it plainly
+that its answer will be shown in full beside the rest. If I picked deliberation,
+each panellist then receives the other ballots anonymised — Ballot A, Ballot B,
+rotated per recipient so nobody can infer authorship from order — and may revise
+or hold, saying what changed and why. The original stays on record beside the
+revision. Blind only is the default, because it's fastest and the disagreements
+stay raw.
+
+The judge is optional, and "None — I rule" is the default. When I do pick one,
+it's one of the panellists but in a separate fresh session, with every final
+ballot labelled by model in front of it and instructions to call out every
+material disagreement explicitly. It doesn't get to average the positions into a
+mush. Nothing in the Oracle ever merges the ballots into a single answer; the
+results view shows the verdict, if there is one, and then every ballot in full,
+with a link into each panellist's thread.
+
+![The Oracle's ballots, disagreements and all](assets/zendo-5-oracle.png)
+
+*Three models, three different answers, and one of them changed its mind a
+little. That's the useful part.*
+
+One honest caveat, in the spirit of the section below. The convening itself is
+plain core sessions, so it works from this repository as it stands. What doesn't
+is the paper trail: at my house the receipts service saves the ballots as
+markdown under `.warroom/oracle/` in the project and generates a cost receipt for
+every session, and that service isn't published here. With Receipts switched off,
+the Oracle says plainly that the sidecar couldn't be saved and leaves the ballots
+where they already are — in their threads. The run record also lives on the Mac
+that convened it; the panellist threads sync like any others, but the other Mac
+won't know they were a panel.
 
 ## What I removed, and why
 
