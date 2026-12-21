@@ -10,13 +10,10 @@ import { cn } from "@cloudroom/shared-ui/lib/utils";
 import cloudUrl from "../../../../assets/room-cloud.png";
 import { fetchWithAppSurface } from "@/lib/app-surface";
 import { getLocalStorage } from "@/lib/browser-storage";
-import { getRoomDesktopInfo } from "@/lib/room-desktop";
 import { wsManager } from "@/lib/ws";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import {
   drawWrappedCard,
   isWrappedYear,
-  renderWrappedOgCanvas,
   wrappedMidMonth,
   wrappedMonthName,
   wrappedTokenModes,
@@ -28,7 +25,6 @@ import {
   YEARLY_SUMMARY_SLIDE,
   type Wrapped as WrappedData,
 } from "@/lib/wrapped-card";
-import { autoCreditWrappedAtom, useReferrals } from "@/components/settings/ReferralsSettingsSection";
 
 // Monthly & Yearly Wrapped (docs/scopes/wrapped.md): from the 1st, a small card at the top right says last month
 // (or on Jan 1st, the full year that just ended) is wrapped. The corner module decides when that card may show.
@@ -82,8 +78,8 @@ function saved(period: string): WrappedData | null {
   } catch { return null; }
 }
 
-const report = (month: string, action: "viewed" | "opened" | "closed" | "saved" | "copied" | "shared") =>
-  void fetchWithAppSurface(PATH, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, action }) }).catch(() => {});
+// Build 65: Wrapped reports nothing. The viewed/opened/saved/shared posts are gone.
+const report = (_month: string, _action: string) => {};
 
 let cloud: Promise<HTMLImageElement> | null = null;
 function loadCloud(): Promise<HTMLImageElement> {
@@ -110,7 +106,6 @@ const exportPng = async (wrapped: WrappedData, tokensMode: number, chartMode: nu
   pngOf(await exportCanvas(wrapped, tokensMode, chartMode));
 const copyPng = (wrapped: WrappedData, tokensMode: number, chartMode: number) =>
   navigator.clipboard.write([new ClipboardItem({ "image/png": exportPng(wrapped, tokensMode, chartMode) })]);
-const pasteShortcut = () => (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent) ? "⌘V" : "Ctrl+V");
 
 function hitRect(
   canvas: HTMLCanvasElement,
@@ -144,14 +139,8 @@ function Story({
   onClose: () => void;
 }) {
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
-  const [sharing, setSharing] = useState(false);
-  const [shareStage, setShareStage] = useState<"idle" | "preparing" | "copied">("idle");
-  const uploadedRef = useRef<{ key: string; url: string } | null>(null);
-  const autoCreditWrapped = useAtomValue(autoCreditWrappedAtom);
-  const referralLink = useReferrals().data?.link ?? null;
   const isYear = isWrappedYear(wrapped.month);
   const name = wrappedMonthName(wrapped.month);
-  const pasteKey = pasteShortcut();
 
   const tokenModeCount = useMemo(() => wrappedTokenModes(wrapped.tokens).length, [wrapped.tokens]);
   const chartModeCount = useMemo(() => wrappedYearlyChartModes(wrapped).length, [wrapped]);
@@ -249,58 +238,10 @@ function Story({
   const save = async () => {
     const link = document.createElement("a"), url = URL.createObjectURL(await exportPng(wrapped, tokensMode, chartMode));
     link.href = url;
-    link.download = `cloudroom-wrapped-${wrapped.month}.png`;
+    link.download = `zendo-wrapped-${wrapped.month}.png`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
-  // X can't pre-attach a native photo via URL: upload a 2:1 card so the link renders the image automatically,
-  // and copy the full 16:9 PNG to the clipboard so pressing Cmd+V/Ctrl+V replaces the card with a native photo.
-  const share = async () => {
-    if (sharing) return;
-    const copiedPromise = copyPng(wrapped, tokensMode, chartMode).then(() => true, () => false);
-    const ref = autoCreditWrapped && referralLink ? referralLink : null;
-    const cacheKey = `${wrapped.month}\n${wrapped.top ?? ""}\n${tokensMode}\n${chartMode}\n${ref ?? ""}`;
-    const uploadPromise = uploadedRef.current?.key === cacheKey
-      ? Promise.resolve(uploadedRef.current.url)
-      : exportCanvas(wrapped, tokensMode, chartMode).then((clean) => fetchWithAppSurface(`${PATH}/share`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ month: wrapped.month, image: renderWrappedOgCanvas(clean).toDataURL("image/png"), ref }),
-          signal: AbortSignal.timeout(4_000),
-        })).then(async (response) => {
-          if (!response.ok) return null;
-          const payload = await response.json() as { url?: unknown };
-          if (typeof payload.url !== "string" || !payload.url) return null;
-          uploadedRef.current = { key: cacheKey, url: payload.url };
-          return payload.url;
-        }).catch(() => null);
-    setSharing(true);
-    setShareStage("preparing");
-    try {
-      const [copied, uploadedUrl] = await Promise.all([copiedPromise, uploadPromise]);
-      setStatus(
-        copied && uploadedUrl ? `Image copied — press ${pasteKey} in X for a full photo, or just post the link.`
-          : copied ? `Image copied — press ${pasteKey} in X to attach it.`
-          : uploadedUrl ? "Card link ready — X will show your image automatically."
-          : "Copy the image and paste it into your post on X.",
-      );
-      if (copied && getRoomDesktopInfo() !== null) {
-        setShareStage("copied");
-        await new Promise((resolve) => setTimeout(resolve, 650));
-      }
-      const fallbackUrl = ref ? ref.replace(/^https?:\/\//, "") : "cloudroom.dev/wrapped";
-      const shareUrl = uploadedUrl ?? fallbackUrl;
-      const secondStat = isYear && (wrapped.commits ?? 0) > 0
-        ? `, ${(wrapped.commits ?? 0).toLocaleString("en-US")} commits`
-        : wrapped.hours > 0 ? `, ${wrapped.hours} hours` : "";
-      const text = `My ${name} in Cloudroom: ${wrapped.agents.toLocaleString("en-US")} agents started${secondStat}.\n\n${shareUrl}`;
-      openUrlInExternalBrowser(`https://x.com/intent/post?text=${encodeURIComponent(text)}`);
-    } finally {
-      setSharing(false);
-      setShareStage("idle");
-    }
-  };
-
   const onSummary = !isYear || slide === YEARLY_SUMMARY_SLIDE;
   const clickableCanvas = (isYear && !onSummary)
     || (isYear && onSummary && chartHover && chartModeCount > 1)
@@ -312,7 +253,7 @@ function Story({
           184px = 54 title + 80 buttons + 2 border + 48 margin. The scroll is only for a window too short even for that. */}
       <DialogContent aria-describedby={undefined} className="max-h-[calc(100vh_-_24px)] max-w-[min(1168px,calc(100vw_-_48px),calc((100vh_-_184px)_*_16_/_9))] gap-0 overflow-x-hidden overflow-y-auto p-0">
         <div className="flex h-[54px] items-center justify-between gap-4 border-b border-border/60 px-6 pr-12">
-          <DialogTitle className="shrink-0 text-[15px] font-semibold">Your {name} in Cloudroom</DialogTitle>
+          <DialogTitle className="shrink-0 text-[15px] font-semibold">Your {name} in Zendo</DialogTitle>
           {isYear ? (
             <div className="flex items-center gap-2.5">
               <button
@@ -418,19 +359,13 @@ function Story({
           {onSummary ? (
             <>
               <p role="status" className={cn("text-xs", status ? "font-medium text-primary-text" : "text-muted-foreground")}>
-                {status ?? "Made on this computer. Nothing is uploaded until you share."}
+                {status ?? "Made on this computer from your own thread history. Nothing is uploaded."}
               </p>
               <div className="flex items-center gap-6">
                 {/* Saving and copying stay quiet text links: sharing is the point of the Story, so it gets the only button. */}
                 {([["Save image", () => act("saved", save)], ["Copy image", () => act("copied", () => copyPng(wrapped, tokensMode, chartMode), "Image copied.")]] as const).map(([label, run]) => (
                   <button key={label} type="button" onClick={run} className="cursor-pointer text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">{label}</button>
                 ))}
-                {/* The X logo is the name, so the label never spells it out. */}
-                <Button aria-label="Share on X" disabled={sharing} className="h-12 gap-1.5 px-7 text-base font-semibold" onClick={() => act("shared", share)}>
-                  {shareStage === "preparing" ? "Preparing..."
-                    : shareStage === "copied" ? `Copied · Paste (${pasteKey})`
-                    : <>Share on<svg viewBox="0 0 24 24" fill="currentColor" className="size-4" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg></>}
-                </Button>
               </div>
             </>
           ) : (
@@ -444,7 +379,7 @@ function Story({
                   onClick={() => setSlide(YEARLY_SUMMARY_SLIDE)}
                   className="cursor-pointer text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 >
-                  Skip to share card
+                  Skip to the card
                 </button>
                 <Button className="h-12 gap-1.5 px-7 text-base font-semibold" onClick={() => setSlide((current) => Math.min(YEARLY_SUMMARY_SLIDE, current + 1))}>
                   Next<Icon name="ArrowRight" className="size-4" aria-hidden="true" />
@@ -516,13 +451,6 @@ export function Wrapped() {
     enabled: open && secondary !== null && selectedPeriod === secondary,
     queryFn: ({ signal }) => fetchPeriod(secondary!, signal),
   });
-
-  // Opening the Story asks again for a rank it missed: the website was slow or offline, or the period wasn't over everywhere.
-  const missingPrimaryRank = primaryQuery.data?.top === null;
-  useEffect(() => {
-    if (open && missingPrimaryRank) void primaryQuery.refetch();
-    // oxlint-disable-next-line react/exhaustive-deps -- once per opening, never again for the answer it brings
-  }, [open]);
 
   const primaryWrapped = primaryQuery.data ?? stored;
   const activeWrapped = secondary !== null && selectedPeriod === secondary

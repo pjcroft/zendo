@@ -33,6 +33,15 @@ const ABOUT_DIALOG_DISMISS_BUTTON_LABEL = "OK";
 const UNKNOWN_VALUE = "unknown";
 const MILLISECONDS_PER_DAY = 86_400_000;
 
+// Paul reads builds, so the native About panel says "build 58" like the
+// corner does; "dev" and anything else pass through untouched. Kept in
+// step with gui/apps/app/src/lib/build-version.ts by hand, because the
+// desktop main process can't import renderer code.
+export function formatBuildVersion(version: string): string {
+  const match = /^(?:v([1-9]\d*)|([1-9]\d*)\.0\.0)$/u.exec(version.trim());
+  return match === null ? version : `build ${match[1] ?? match[2]}`;
+}
+
 function displayValue(value: string): string {
   const trimmed = value.trim();
   return trimmed.length === 0 ? UNKNOWN_VALUE : trimmed;
@@ -73,7 +82,7 @@ export function buildDesktopAboutDetails(
   nowMs: number | null,
 ): string {
   const lines: [string, string][] = [
-    ["Version", facts.version],
+    ["Version", formatBuildVersion(facts.version)],
     ["Build Type", facts.channel === "nightly" ? "Nightly" : "Stable"],
     ["Commit", facts.commit],
     ["Date", formatBuildDate(facts.buildDate, nowMs)],
@@ -112,13 +121,13 @@ export function createDesktopAboutPanelOptions(
   if (facts.platform === "linux") {
     return {
       applicationName: facts.applicationName,
-      applicationVersion: `${facts.version}\n\n${details}`,
+      applicationVersion: `${formatBuildVersion(facts.version)}\n\n${details}`,
     };
   }
 
   return {
     applicationName: facts.applicationName,
-    applicationVersion: facts.version,
+    applicationVersion: formatBuildVersion(facts.version),
     credits: details,
   };
 }

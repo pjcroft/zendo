@@ -23,7 +23,6 @@ import {
 } from "../services/skills/registry-proxy.js";
 import { installServerRegistrySkill } from "../services/skills/registry-skill-install.js";
 import { invalidateCommandCatalog } from "../services/skills/skill-catalog.js";
-import { noteSkillDone } from "../services/cloudroom/activation.js";
 import { cloudroom } from "../services/cloudroom/commands.js";
 import type { AppDeps } from "../types.js";
 
@@ -167,7 +166,6 @@ export function registerSkillsRegistryRoutes(app: Hono, deps: AppDeps): void {
       skillId: registrySkill.skillId,
     });
     invalidateCommandCatalog();
-    void noteSkillDone(deps).catch(() => {});
     const cloudSync = await cloudroom(deps)
       .syncSkillNow(registrySkill.skillId)
       .catch((error: unknown) => {

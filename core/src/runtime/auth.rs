@@ -165,7 +165,7 @@ impl Rpc {
             .get(&Kind::Codex)
             .ok_or_else(|| io::Error::other("Codex is not configured"))?;
         let (process, mut events) =
-            Process::spawn(config, codex::command(config, profile), Box::new(Protocol))?;
+            Process::spawn(config, codex::command(config, profile), Box::new(Protocol), None)?;
         let (changed, completed) = watch::channel(None);
         let exited = tokio::spawn(async move {
             while let Some(event) = events.recv().await {

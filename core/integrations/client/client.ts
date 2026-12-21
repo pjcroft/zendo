@@ -90,7 +90,86 @@ export type SessionSummary = {
   archived?: boolean;
   parent_thread?: string | null;
   last_app_prompt?: { request_id: string; sequence: number } | null;
+  /** Cores with `thread_sync` (Zendo cross-Mac sync): identity, Core-timed dates, status detail, and the
+   *  per-field thread metadata. An absent metadata field was never set. */
+  thread_id?: string;
+  project_id?: string | null;
+  reasoning?: string | null;
+  pinned?: boolean;
+  queue_paused?: boolean;
+  last_prompt_state?: string | null;
+  /** What created it. Sessions the removed App feature started say `app-thread`; probes say `test`. */
+  origin?: string | null;
+  origin_label?: string | null;
+  continued_from?: string | null;
+  continuing?: string | null;
+  created_at_ms?: number | null;
+  attention_at_ms?: number | null;
+  meta?: ThreadMeta;
 };
+
+/** Real delete (`real_delete`): a deleted session's ID and when it died, and nothing else — no title,
+ *  no content. Kept indefinitely, so a Mac offline through the purge drops its copy instead of offering
+ *  it back. A tombstoned session never appears in `sessions`, not even before its compaction runs. */
+export type SessionTombstone = { session_id: string; deleted_at_ms: number };
+/** What the Core's history holds, for Settings. `test` sessions are invisible everywhere else;
+ *  `pending_purge` ones are deleted and waiting out the compaction debounce. */
+export type SessionStorage = {
+  live: number; archived: number; tombstones: number; journal_bytes: number;
+  test?: number; pending_purge?: number; records?: number;
+};
+export type HistoryCompaction = {
+  purged: string[]; probes: string[]; deferred: string[]; generation: string;
+  records_before: number; records_after: number; sessions_before: number; sessions_after: number;
+  journal_bytes_before: number; journal_bytes_after: number;
+  files_deleted: number; file_bytes: number; stderr_lines: number;
+  failures: string[]; unproven: string[];
+};
+export type SessionList = {
+  total: number; sessions: SessionSummary[]; thread_sync?: boolean;
+  /** This Core knows the `modes` metadata field. Absent on an older Core, which would refuse the field
+   *  outright, so a GUI holds modes edits back until it sees this. */
+  thread_modes?: boolean;
+  /** Cores with `real_delete`. `generation` changes on every journal rewrite: a new one means the
+   *  sequences were renumbered, so cursors from before it name nothing real and sync reconciles whole.
+   *  An older Core sends none of the three, and their absence means exactly that. */
+  generation?: string; tombstones?: SessionTombstone[]; storage?: SessionStorage;
+};
+
+/** One metadata field as the Core holds it: last writer wins by (`changed_at`, `request_id`). */
+export type ThreadMetaEntry = { value: Record<string, unknown>; changed_at: number; request_id: string };
+export type ThreadMeta = Partial<Record<ThreadMetaField, ThreadMetaEntry>>;
+export type ThreadMetaField = "title" | "pin" | "archived" | "gone" | "project" | "parent" | "section" | "visibility" | "identity" | "reasoning" | "boundary" | "modes";
+/** A server thread's edit boundary: where its agent may write, enforced by Landlock in the Core.
+ *  Reads stay broad. A thread from before boundaries reads as `full` until the user touches it. */
+export type ThreadBoundary = { mode: "project" | "custom" | "full"; folders: string[] };
+export type BoundaryReport = {
+  boundary: ThreadBoundary; workspace: string | null; scratch: string;
+  enforced: boolean; unenforced_reason: string | null; landlock_abi: number | null;
+  running: boolean; busy: boolean; harness: string;
+  /** What a boundary change actually did: a restart due before anything else runs, one
+   *  already under way, whether a turn is still finishing under the old ruleset, and
+   *  granted folders that weren't there at launch so aren't in the running agent's
+   *  ruleset. A Core from before the build 57 audit fixes sends none of these. */
+  pending?: boolean; releasing?: boolean; resumable?: boolean; turn_running?: boolean;
+  skipped_folders?: string[];
+  /** Build 70: an old thread in the whole workspace root, a chat in its own folder, or a
+   *  project. The pill can't tell those apart from a path, and they need different words. */
+  workspace_shape?: "root" | "chat" | "project" | null; workspace_id?: string | null;
+};
+/** One top-level entry Add a folder may copy. `during_thread` is a hint for the checkbox on an
+ *  old thread, never proof of authorship; a chat's own files are all true. */
+export type FolderFile = { name: string; directory: boolean; bytes: number; modified_ms: number; during_thread: boolean };
+export type FolderFiles = {
+  shape: "root" | "chat" | "project"; workspace: string; workspace_id: string;
+  /** True only for a chat with its own folder, where the files really are the thread's. */
+  attributable: boolean; files: FolderFile[] | null;
+};
+export type FolderCopyResult = {
+  copied: { name: string; skipped_links: number }[]; already_there: string[];
+  failed: { name: string; error: string }[]; missing: string[]; from: string; to: string;
+};
+export type ThreadMetaPatch = { field: ThreadMetaField; value: Record<string, unknown>; changed_at: number; request_id: string };
 
 export const antigravitySignInRequired = "Sign in with Google or enter a Gemini API key to use Antigravity in Cloud. Your prompt is saved.";
 const rejectionMessages: Record<string, string> = {
@@ -125,6 +204,10 @@ const rejectionMessages: Record<string, string> = {
   // Another computer holds the thread (#237): the send fails, so it isn't sent later into a session that's gone.
   moving: "This thread is moving to a computer. Send it again when that's done.",
   switching: "This thread is switching agents. Send it again in a moment.",
+  // Real delete: the ID is tombstoned, so nothing may recreate or prompt it. Never retryable.
+  thread_deleted: "This thread was deleted permanently.",
+  // Never shown in practice: the app catches the code and resyncs the thread quietly.
+  cursor_exceeds_history: "This thread is resyncing with the core.",
 };
 // Thread errors with these messages ask the user to connect an account, not retry blindly.
 export const authRequiredMessages = new Set([rejectionMessages.antigravity_auth_required, rejectionMessages.codex_auth_required, rejectionMessages.cursor_auth_required, rejectionMessages.claude_auth_required]);
@@ -360,6 +443,20 @@ const STREAM_SILENCE_MS = 45_000;
 export const UPLOAD_PART = 4 * 1024 * 1024;
 const VM_RUN_TIMEOUT = 5 * 60_000;
 
+export interface ProjectDeletePreview { workspaceId: string; folder: string; folderName: string; folderOnDisk: boolean; serverThreads: number }
+export interface ProjectDeleted { workspaceId: string; folder: string; folderRemoved: boolean; threadsDeleted: number; goneSessions: string[] }
+
+/** A project-delete refusal with the core's own sentence intact. The generic request path prefixes it with the HTTP status; the person deleting doesn't need the status, and the sentence already says whether anything was deleted. */
+export class ProjectDeleteError extends Error {
+  readonly status: number | null;
+  constructor(message: string, status: number | null) { super(message); this.name = "ProjectDeleteError"; this.status = status; }
+}
+function plainDeleteError(error: unknown): unknown {
+  if (!(error instanceof CloudroomError) || error instanceof CloudroomConnectionError) return error;
+  const detail = error.message.replace(/^Cloudroom rejected the request \(HTTP \d+\): /, "");
+  return new ProjectDeleteError(detail, error.status);
+}
+
 export class CloudroomClient {
   /** This Mac's helper device, sent with commands to Cores with `mac_device`: a sleeping Mac's pairing moves only to
    *  the Mac using the thread (#608). */
@@ -487,6 +584,59 @@ export class CloudroomClient {
   /** True when an agent there couldn't reach this Mac, so the app should check its connection now (#608). */
   async reportMac(report: { access: string; problem: string | null; unsupported?: boolean }): Promise<boolean> {
     return (await this.#json("/v1/mac/helper", report)).check === true;
+  }
+
+  /** A server-side preference from the fork core's store (War Room's
+   *  /v1/preferences, additive in the fork — upstream cores 404, which
+   *  reads as "not set"). Returns undefined when the key is not set. */
+  async preference(key: string, signal?: AbortSignal): Promise<Json | undefined> {
+    try {
+      const result = await this.#json(`/v1/preferences/${encodeURIComponent(key)}`, undefined, signal);
+      return result.value as Json | undefined;
+    } catch (error) {
+      if (error instanceof CloudroomError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
+  /** Build 56: the core's cached OpenRouter catalogue. A core without
+   *  the route 404s, which the local server reads as "fetch it yourself",
+   *  so deployment order doesn't matter. Ten seconds: the core's own
+   *  upstream deadline is six. */
+  async openrouterModels(refresh = false): Promise<Record<string, unknown>> {
+    return this.#json(`/v1/warroom/openrouter-models${refresh ? "?refresh=1" : ""}`, undefined, undefined, undefined, 10_000);
+  }
+
+  /** Writes a server-side preference. Unlike the command calls above,
+   *  the preferences endpoint is plain REST (PUT, 200), so it fetches
+   *  directly in the shape `runOnVm` uses rather than going through
+   *  the command helpers. */
+  async setPreference(key: string, value: Json, signal?: AbortSignal): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.#base}/v1/preferences/${encodeURIComponent(key)}`, {
+        method: "PUT",
+        headers: { ...this.#headers(), Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ value }),
+        redirect: "error",
+        signal: signal ?? AbortSignal.timeout(this.#timeoutMs),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException("Cloudroom request cancelled or timed out", "AbortError");
+      throw new CloudroomConnectionError(`Cloudroom is unreachable (${describe(error)}).`, error);
+    }
+    await uncompressed(response);
+    if (!response.ok) {
+      // Auth failures may echo credentials, so their body is never read.
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel();
+        throw new CloudroomError(`Cloudroom authentication failed (HTTP ${response.status})`, response.status, null);
+      }
+      const { error } = await rejection(response);
+      await response.body?.cancel().catch(() => {});
+      throw new CloudroomError(error ?? `Cloudroom rejected the request (HTTP ${response.status})`, response.status, null);
+    }
+    await response.body?.cancel().catch(() => {});
   }
 
   /** Every request's headers. Core never compresses, so they ask for no encoding (see `uncompressed`). */
@@ -631,11 +781,67 @@ export class CloudroomClient {
   dashboard(signal?: AbortSignal) {
     return this.#json("/v1/dashboard", undefined, signal);
   }
-  /** The latest 1,000 sessions, newest activity first. */
-  async listSessions(signal?: AbortSignal): Promise<{ total: number; sessions: SessionSummary[] }> {
+  /** Every session Paul has, newest activity first (older Cores cap it at 1,000 and say no
+   *  `thread_sync`). The real-delete fields pass through untouched when the Core sends them: rebuilding
+   *  this answer without them would leave every GUI unable to see a purge, however right the endpoint is. */
+  async listSessions(signal?: AbortSignal): Promise<SessionList> {
     const value = await this.#json("/v1/sessions", undefined, signal);
     if (!Array.isArray(value.sessions)) throw new CloudroomError("Invalid Cloudroom session list");
-    return { total: sequence(value.total), sessions: value.sessions.map(item => object(item) as SessionSummary) };
+    const list: SessionList = { total: sequence(value.total), sessions: value.sessions.map(item => object(item) as SessionSummary), ...(value.thread_sync === true ? { thread_sync: true } : {}), ...(value.thread_modes === true ? { thread_modes: true } : {}) };
+    if (value.generation !== undefined) list.generation = text(value.generation);
+    if (value.tombstones !== undefined) {
+      if (!Array.isArray(value.tombstones)) throw new CloudroomError("Invalid Cloudroom session list");
+      list.tombstones = value.tombstones.map(item => {
+        const tombstone = object(item);
+        return { session_id: text(tombstone.session_id), deleted_at_ms: sequence(tombstone.deleted_at_ms) };
+      });
+    }
+    if (value.storage !== undefined) {
+      const storage = object(value.storage);
+      const count = (key: string) => (storage[key] === undefined ? {} : { [key]: sequence(storage[key]) });
+      list.storage = {
+        live: sequence(storage.live), archived: sequence(storage.archived),
+        tombstones: sequence(storage.tombstones), journal_bytes: sequence(storage.journal_bytes),
+        ...count("test"), ...count("pending_purge"), ...count("records"),
+      };
+    }
+    return list;
+  }
+  /** Settings' "compact now": one purge rewrite without waiting out the debounce. Deleted sessions
+   *  whose agents haven't settled come back as `deferred` rather than being taken mid-turn. A Core from
+   *  before real delete answers 404. */
+  async compactHistory(signal?: AbortSignal): Promise<HistoryCompaction> {
+    return await this.#json("/v1/history/compact", {}, signal, undefined, 600_000) as unknown as HistoryCompaction;
+  }
+  /** Zendo cross-Mac sync: thread-metadata patches for one session. The Core answers each patch's outcome
+   *  with the current metadata, so a field this Mac lost is taken from the Core rather than retried. */
+  async threadMeta(sessionId: string, patches: ThreadMetaPatch[]): Promise<{ results: { field: string; applied: boolean }[]; meta: ThreadMeta }> {
+    for (const patch of patches) requestId(patch.request_id);
+    const value = await this.#json(`${sessionPath(sessionId)}/thread-meta`, { patches } as unknown as Json);
+    if (!Array.isArray(value.results)) throw new CloudroomError("Invalid Cloudroom thread metadata answer");
+    return { results: value.results as { field: string; applied: boolean }[], meta: (value.meta ?? {}) as ThreadMeta };
+  }
+  /** A thread's boundary and whether anything enforces it. Changing one goes through
+   *  `threadMeta`, so there's one authenticated way in and the agent socket isn't it. */
+  async boundary(sessionId: string, signal?: AbortSignal): Promise<BoundaryReport> {
+    return await this.#json(`${sessionPath(sessionId)}/boundary`, undefined, signal) as unknown as BoundaryReport;
+  }
+  async boundaryFolders(path: string, signal?: AbortSignal): Promise<{ path: string; folders: string[] }> {
+    return await this.#json(`/v1/boundary/folders?path=${encodeURIComponent(path)}`, undefined, signal) as unknown as { path: string; folders: string[] };
+  }
+  /** The NAS grants this Core has mounted, for the boundary pill to offer first. */
+  async grants(signal?: AbortSignal): Promise<{ grants: { id: string; device: string; slug: string; folder: string; mode: string; target: string }[] }> {
+    return await this.#json("/v1/grants", undefined, signal) as unknown as { grants: { id: string; device: string; slug: string; folder: string; mode: string; target: string }[] };
+  }
+  /** The shares registry: each share's real UNC, which the grants list doesn't carry. */
+  async grantShares(signal?: AbortSignal): Promise<{ shares: { device: string; slug: string; unc: string; mount: string }[] }> {
+    return await this.#json("/v1/grants/shares", undefined, signal) as unknown as { shares: { device: string; slug: string; unc: string; mount: string }[] };
+  }
+  /** What the grants actually are on the Core's machine — kernel mounts, with fstab filling in
+   *  idle automounts. This is what lets a Mac recognise its own /Volumes mount as a grant
+   *  instead of guessing from a folder name. A Core from before this answers 404. */
+  async grantMounts(signal?: AbortSignal): Promise<{ mounts: { target: string; source: string; fstype: string; root: string; read_only: boolean; mounted: boolean }[] }> {
+    return await this.#json("/v1/grants/mounts", undefined, signal) as unknown as { mounts: { target: string; source: string; fstype: string; root: string; read_only: boolean; mounted: boolean }[] };
   }
   async codexAuth(action?: "login" | "cancel", id?: string, signal?: AbortSignal): Promise<CodexAuthStatus> {
     const value = await this.#json(`/v1/accounts/codex${action ? `/${action}` : ""}`, action ? { request_id: requestId(id ?? "") } : undefined, signal);
@@ -702,13 +908,64 @@ export class CloudroomClient {
     }
   }
 
+  /** What deleting a project on the server would take: the real folder, and how many threads the core holds for it. Null when the server has no such workspace. */
+  async projectDeletePreview(id: string, signal?: AbortSignal): Promise<ProjectDeletePreview | null> {
+    requestId(id);
+    try {
+      const value = await this.#json(`/v1/workspaces/${id}/delete-preview`, undefined, signal);
+      return { workspaceId: text(value.workspace_id), folder: text(value.folder), folderName: text(value.folder_name),
+        folderOnDisk: value.folder_on_disk === true, serverThreads: typeof value.server_threads === "number" ? value.server_threads : 0 };
+    } catch (error) {
+      if (error instanceof CloudroomError && error.status === 404) return null;
+      throw plainDeleteError(error);
+    }
+  }
+
+  /** Deletes a project on the server: folder first, then its threads through real delete. The core's refusal text is written for the person deleting, so it travels whole rather than through the known-code table. Null when the server has no such workspace. */
+  async deleteProject(id: string, sessionIds: string[], signal?: AbortSignal): Promise<ProjectDeleted | null> {
+    requestId(id);
+    try {
+      const value = await this.#json(`/v1/workspaces/${id}/delete`, { session_ids: sessionIds }, signal, undefined, 300_000);
+      return { workspaceId: text(value.workspace_id), folder: text(value.folder), folderRemoved: value.folder_removed === true,
+        threadsDeleted: typeof value.threads_deleted === "number" ? value.threads_deleted : 0,
+        goneSessions: Array.isArray(value.gone_sessions) ? value.gone_sessions.filter((v): v is string => typeof v === "string") : [] };
+    } catch (error) {
+      if (error instanceof CloudroomError && error.status === 404) return null;
+      throw plainDeleteError(error);
+    }
+  }
+
+  /** Where a workspace name would land, collision suffix included, registering nothing. */
+  async workspacePlan(id: string, name?: string, signal?: AbortSignal): Promise<{ id: string; path: string; folder: string | null; registered: boolean }> {
+    requestId(id);
+    const value = await this.#json("/v1/workspace-plan", { id, ...(name ? { name } : {}) }, signal);
+    return { id: text(value.id), path: text(value.path), folder: value.folder === null ? null : text(value.folder), registered: value.registered === true };
+  }
+
+  async folderFiles(sessionId: string, signal?: AbortSignal): Promise<FolderFiles> {
+    return await this.#json(`${sessionPath(sessionId)}/folder-files`, undefined, signal) as FolderFiles;
+  }
+
+  /** Copies ticked files from the session a thread came from into its new project folder.
+   *  Never overwrites, never moves; the result names what landed and what didn't. */
+  async copyFolderFiles(fromSession: string, toSession: string, names: string[], signal?: AbortSignal): Promise<FolderCopyResult> {
+    return await this.#json("/v1/folder-copy", { from_session: fromSession, to_session: toSession, names }, signal, undefined, 630_000) as FolderCopyResult;
+  }
+
   /** A project copy's heartbeat for `room-cli files wait` (#2168). Older cores answer 404. */
   async alive(id: string, signal?: AbortSignal): Promise<void> {
     requestId(id);
     await this.#json(`/v1/workspaces/${id}/alive`, {}, signal);
   }
 
-  start(id: string, harness: Harness = "codex", options: { model?: string; reasoning?: string; workspace?: string; workspace_name?: string; provider?: string; command_guard_enabled?: boolean; strip_ai_co_authors?: boolean; system_prompt?: string; parent_session?: string; parent_thread?: string; thread_id?: string; project_id?: string; prompt?: string; title?: string; fork?: { session: string; fresh?: boolean; before?: string; through?: string; last_turn_id?: string }; continue_from?: string } = {}, signal?: AbortSignal) {
+  start(id: string, harness: Harness = "codex", options: { model?: string; reasoning?: string; workspace?: string; workspace_name?: string; provider?: string; command_guard_enabled?: boolean; strip_ai_co_authors?: boolean; system_prompt?: string; parent_session?: string; parent_thread?: string; thread_id?: string; project_id?: string; prompt?: string; title?: string; fork?: { session: string; fresh?: boolean; before?: string; through?: string; last_turn_id?: string }; continue_from?: string;
+    /** Scripts and probes send `"test"` with a label: marked sessions never appear in any GUI, and the
+     *  Core purges them after a week of quiet. A plain start only — children and continuations inherit. */
+    origin?: string; origin_label?: string;
+    /** The edit boundary a plain start begins under. The Core refuses it on a fork or continuation, which inherit their source's. A
+     *  project whose real files live in a grant sends that grant here, so its first thread can write
+     *  there from its first process instead of after a trip to the boundary pill. */
+    boundary?: ThreadBoundary } = {}, signal?: AbortSignal) {
     if (harness !== "codex" && harness !== "pi" && harness !== "cursor" && harness !== "claude-code" && harness !== "fx" && harness !== "opencode" && harness !== "hermes" && harness !== "devin" && harness !== "droid" && harness !== "kimi" && harness !== "antigravity" && harness !== "openclaw" && harness !== "agent-zero")
       throw new CloudroomError("Unsupported Cloudroom harness");
     return withoutIds({ request_id: id, harness, ...options }, body => this.#command("/v1/sessions", "start", body, undefined, {}, signal));
@@ -1003,12 +1260,14 @@ export class CloudroomClient {
     );
   }
 
-  async sessionWorkspace(sessionId: string, signal?: AbortSignal): Promise<{ path: string; branch: string | null; head: string | null }> {
+  async sessionWorkspace(sessionId: string, signal?: AbortSignal): Promise<{ path: string; branch: string | null; head: string | null; shape?: "root" | "chat" | "project"; workspace_id?: string }> {
     const value = await this.#json(`${sessionPath(sessionId)}/workspace`, undefined, signal);
     return {
       path: text(value.path),
       branch: value.branch === null ? null : text(value.branch),
       head: value.head === null ? null : text(value.head),
+      ...(value.shape === "root" || value.shape === "chat" || value.shape === "project" ? { shape: value.shape } : {}),
+      ...(value.workspace_id ? { workspace_id: text(value.workspace_id) } : {}),
     };
   }
 
@@ -1044,6 +1303,7 @@ export class CloudroomClient {
       ...(value.last_app_prompt && typeof value.last_app_prompt === "object" ? { last_app_prompt: value.last_app_prompt as Session["last_app_prompt"] } : {}),
       ...(value.continued && typeof value.continued === "object" ? { continued: value.continued as Session["continued"] } : {}),
       ...(typeof value.title === "string" ? { title: value.title } : {}),
+      ...(typeof value.pinned === "boolean" ? { pinned: value.pinned } : {}),
       ...(value.workspace === undefined || value.workspace === null
         ? {}
         : { workspace: { id: text(object(value.workspace).id), path: text(object(value.workspace).path) } }),

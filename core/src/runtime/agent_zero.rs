@@ -21,7 +21,7 @@ pub(super) const AGENT_ZERO: cursor::Flavor = cursor::Flavor {
 };
 /// The agent's model and effort are the server's own settings, so any effort is accepted and none is applied.
 pub const REASONING_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-const NO_SERVER: &str = "Agent Zero in Cloud needs your own Agent Zero server that Cloud can reach, such as one on a VPS. Set AGENT_ZERO_HOST to its URL in Settings → Cloud environment, or sign in to it with `a0` on your computer and Cloudroom copies that login. An Agent Zero on your computer's localhost works only in Local threads.";
+const NO_SERVER: &str = "Agent Zero in Cloud needs your own Agent Zero server that Cloud can reach, such as one on a VPS. Set AGENT_ZERO_HOST to its URL in Settings → Cloud environment, or sign in to it with `a0` on your computer and Zendo copies that login. An Agent Zero on your computer's localhost works only in Local threads.";
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)

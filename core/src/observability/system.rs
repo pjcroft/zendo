@@ -133,7 +133,7 @@ impl CpuMinute {
                     targets.map(|(pid, start, _)| (pid, start)).collect(),
                 ));
                 notice(format!(
-                    "Cloudroom stopped leftover processes that no thread, terminal or preview owned, after they \
+                    "Zendo stopped leftover processes that no thread, terminal or preview owned, after they \
                      used CPU for 15 minutes with no agent working: {}. Start them again if you still need them.",
                     named(&programs)
                 ));

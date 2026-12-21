@@ -63,6 +63,8 @@ import type {
   ThreadTimelineEditMessageHandler,
   ThreadTimelineInlineMessageEditor,
   ThreadTimelineForkMessageHandler,
+  ThreadTimelineReactMessageHandler,
+  ThreadTimelineHumanizeMessageHandler,
   ThreadTimelineSendToMainMessageHandler,
   ThreadTimelineLinkHandler,
   ThreadTimelineLocalFileLinkHandler,
@@ -198,6 +200,8 @@ export interface ThreadTimelineRowsProps {
   inlineMessageEditor?: ThreadTimelineInlineMessageEditor;
   onMessageAddToChat?: ThreadTimelineAddToChatHandler;
   onSendToMainMessage?: ThreadTimelineSendToMainMessageHandler;
+  onReactMessage?: ThreadTimelineReactMessageHandler;
+  onHumanizeMessage?: ThreadTimelineHumanizeMessageHandler;
   onSelectionAddToChat?: ThreadTimelineAddToChatHandler;
   consumerMessageActions?: readonly ThreadTimelineConsumerMessageAction[];
   includePluginMessageActions?: boolean;
@@ -235,6 +239,8 @@ interface TimelineRendererStaticContextValue {
   inlineMessageEditor: ThreadTimelineInlineMessageEditor | undefined;
   onMessageAddToChat: ThreadTimelineAddToChatHandler | undefined;
   onSendToMainMessage: ThreadTimelineSendToMainMessageHandler | undefined;
+  onReactMessage: ThreadTimelineReactMessageHandler | undefined;
+  onHumanizeMessage: ThreadTimelineHumanizeMessageHandler | undefined;
   onSelectionAddToChat: ThreadTimelineAddToChatHandler | undefined;
   pluginMessageActions: readonly PluginMessageActionSlot[];
   consumerMessageActions: readonly ThreadTimelineConsumerMessageAction[];
@@ -1051,6 +1057,8 @@ const ConversationRowContent = memo(function ConversationRowContent({
     onEditMessage,
     onForkMessage,
     onMessageAddToChat,
+    onReactMessage,
+    onHumanizeMessage,
     onSendToMainMessage,
     onSelectionAddToChat,
     pluginMessageActions,
@@ -1182,6 +1190,17 @@ const ConversationRowContent = memo(function ConversationRowContent({
     onSendToMainMessage === undefined
       ? undefined
       : () => onSendToMainMessage({ messageText: row.text });
+  const onReact =
+    onReactMessage === undefined
+      ? undefined
+      : (emoji: string) => onReactMessage({ emoji, messageText: row.text });
+  // No quill while the reply is still being written — Paul would be
+  // humanizing half a draft — and none on a reply with no text to revise.
+  // User rows never reach this branch, so they never get one either.
+  const onHumanize =
+    onHumanizeMessage === undefined || streaming || row.text.trim() === ""
+      ? undefined
+      : () => onHumanizeMessage({ messageText: row.text });
   const onSelectProse =
     reportProseSelection === undefined
       ? undefined
@@ -1205,6 +1224,8 @@ const ConversationRowContent = memo(function ConversationRowContent({
       )}
       onFork={onFork}
       onSendToMain={onSendToMain}
+      onReact={onReact}
+      onHumanize={onHumanize}
       forkDisabled={!canSpawnChild}
       onSelectProse={onSelectProse}
       onOpenLink={onOpenLink}
@@ -2750,6 +2771,8 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
       inlineMessageEditor: props.inlineMessageEditor,
       onMessageAddToChat: props.onMessageAddToChat,
       onSendToMainMessage: props.onSendToMainMessage,
+      onReactMessage: props.onReactMessage,
+      onHumanizeMessage: props.onHumanizeMessage,
       onSelectionAddToChat: selectionAddToChatHandler,
       pluginMessageActions:
         timelineThreadId === undefined ||
@@ -2781,6 +2804,8 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
       props.inlineMessageEditor,
       props.onMessageAddToChat,
       props.onSendToMainMessage,
+      props.onReactMessage,
+      props.onHumanizeMessage,
       selectionAddToChatHandler,
       messageActionSlots,
       props.includePluginMessageActions,

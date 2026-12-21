@@ -111,6 +111,7 @@ function baseTimeline(
     timelineLoading: false,
     timelineRows: [],
     ...overrides,
+    retryTimeline: overrides.retryTimeline ?? vi.fn(),
     contextBoundarySeq: overrides.contextBoundarySeq ?? null,
     modelFallback: overrides.modelFallback ?? null,
   };

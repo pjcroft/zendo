@@ -79,13 +79,13 @@ impl Manager {
                         let mut warnings = Vec::new();
                         for id in ids {
                             let text = if snapshot.reason == "measurement_unavailable" {
-                                "Cloudroom: disk space could not be measured. Work is paused until storage can be verified. Your files and history are preserved."
+                                "Zendo: disk space could not be measured. Work is paused until storage can be verified. Your files and history are preserved."
                             } else if snapshot.level == Level::Blocked && manager.storage.stuck() {
-                                "Cloudroom: the disk is full, so work is paused until space is freed; Clear caches & builds frees space. Your files and history are preserved."
+                                "Zendo: the disk is full, so work is paused until space is freed; Clear caches & builds frees space. Your files and history are preserved."
                             } else if snapshot.level == Level::Blocked {
-                                "Cloudroom: the disk is almost full, so work is paused. If space does not recover within 30 seconds, Cloudroom stops the command filling it. Your files and history are preserved."
+                                "Zendo: the disk is almost full, so work is paused. If space does not recover within 30 seconds, Zendo stops the command filling it. Your files and history are preserved."
                             } else {
-                                "Cloudroom: disk space is running low. Work and sync continue. Delete files you no longer need; if the disk fills, Cloudroom pauses work and stops the command filling it."
+                                "Zendo: disk space is running low. Work and sync continue. Delete files you no longer need; if the disk fills, Zendo pauses work and stops the command filling it."
                             };
                             let text = format!("{text}{reading}");
                             // Persist before delivery. A timed-out native notification is not blindly repeated.
@@ -160,12 +160,12 @@ impl Manager {
                                         &id,
                                         "storage_pause",
                                         json!({"paused":true,"reason":snapshot.reason,"text":format!("{}{reading}", if snapshot.reason == "measurement_unavailable" {
-                                            "Cloudroom: disk space could not be measured. Work is paused until storage can be verified."
+                                            "Zendo: disk space could not be measured. Work is paused until storage can be verified."
                                         } else if manager.storage.stuck() {
                                             // At the lowest line no rescue runs (`Guard::rescue`).
-                                            "Cloudroom: work paused because the disk is full. It stays paused until space is freed; Clear caches & builds frees space."
+                                            "Zendo: work paused because the disk is full. It stays paused until space is freed; Clear caches & builds frees space."
                                         } else {
-                                            "Cloudroom: work paused because the disk is almost full. If space does not recover within 30 seconds, Cloudroom stops the command filling it."
+                                            "Zendo: work paused because the disk is almost full. If space does not recover within 30 seconds, Zendo stops the command filling it."
                                         })}),
                                         None,
                                     );
@@ -204,9 +204,9 @@ impl Manager {
                         if handle.pause(false).await.is_ok() {
                             let mut local = manager.local.lock().unwrap();
                             let result = if snapshot.level == Level::Normal {
-                                local.append(&id, "storage_recovered", json!({"text":"Cloudroom: disk space has recovered. Work can continue."}), None)
+                                local.append(&id, "storage_recovered", json!({"text":"Zendo: disk space has recovered. Work can continue."}), None)
                             } else {
-                                local.append(&id, "storage_pause", json!({"paused":false,"text":"Cloudroom: work resumed. Disk space is still low."}), None)
+                                local.append(&id, "storage_pause", json!({"paused":false,"text":"Zendo: work resumed. Disk space is still low."}), None)
                             };
                             if result.is_ok() {
                                 manager.advance(&mut local, &id, false);
@@ -257,11 +257,11 @@ impl Manager {
                 Some((owner, command)) if *owner == id => {
                     let command: String = command.replace('`', "'").chars().take(160).collect();
                     format!(
-                        "Cloudroom: the disk is full, so Cloudroom stopped `{command}`, which was filling it. Free space before continuing: delete files you no longer need, like build output, caches, or node_modules, and check with `df -h`. Do not rerun that command as is.{reading}"
+                        "Zendo: the disk is full, so Zendo stopped `{command}`, which was filling it. Free space before continuing: delete files you no longer need, like build output, caches, or node_modules, and check with `df -h`. Do not rerun that command as is.{reading}"
                     )
                 }
                 _ => format!(
-                    "Cloudroom: the disk is full. Work resumes so you can free space: delete files you no longer need, like build output, caches, or node_modules, and check with `df -h`.{reading}"
+                    "Zendo: the disk is full. Work resumes so you can free space: delete files you no longer need, like build output, caches, or node_modules, and check with `df -h`.{reading}"
                 ),
             };
             // Recorded now for the user; the agent reads it once the guard loop thaws it.
@@ -567,7 +567,7 @@ impl Manager {
             result
         });
         if let Ok(Err(error)) = &result {
-            eprintln!("Cloudroom could not compact saved history: {error}");
+            eprintln!("Zendo could not compact saved history: {error}");
         }
         matches!(result, Ok(Ok(())))
     }

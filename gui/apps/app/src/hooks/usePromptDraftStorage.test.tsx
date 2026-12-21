@@ -433,6 +433,25 @@ describe("usePromptDraftStorage restoreFailedSend", () => {
     expect(window.localStorage.getItem(request.key)).toBe("fp-a:id-a");
   });
 
+  it("keeps a Cloud receipt failure with the failed send, through storage", () => {
+    const failure = { state: "unknown" as const, error: "Claude: service stopped owned harness (exit code 143; diagnostic 201e1ffdab0b254c-1584)" };
+    const result = failWhileTyping("next", { cleared: true, refused: false, failure });
+    expect(result.current.failed.message?.failure).toEqual(failure);
+    const [key] = failedKeys();
+    expect(JSON.parse(window.localStorage.getItem(key!) ?? "{}").failure).toEqual(failure);
+  });
+
+  it("drops a stored receipt failure in an unrecognized shape", () => {
+    const key = "room.promptbox.contents-thread-thr_bogus_failure-3";
+    window.localStorage.setItem(
+      `room.failed-messages:${key}:1`,
+      JSON.stringify({ text: "failed", attachments: [], uncertain: true, failure: { state: "bogus", error: "x" } }),
+    );
+    const { result } = renderHook(() => useFailedPromptMessages(key));
+    expect(result.current.message?.draft.text).toBe("failed");
+    expect(result.current.message?.failure).toBeUndefined();
+  });
+
   it("keeps another tab's failed message", () => {
     const result = failWhileTyping("x", { cleared: true, refused: false });
     const key = `room.failed-messages:${result.current.draft.storageKey}:zz`;

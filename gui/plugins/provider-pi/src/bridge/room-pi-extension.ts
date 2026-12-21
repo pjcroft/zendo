@@ -1,22 +1,5 @@
 import { checkCommand } from "@cloudroom/plugin-sdk/internal/command-guard";
 
-/** Uncensored takes at most 10 images and a 4.5 MiB body, but Pi resends every image a thread has read (#3829).
- *  Swaps the oldest images for a note until the request fits. Core's pi-context.ts does the same for Cloud. */
-export function fitUncensoredRequest(payload: unknown): void {
-  const messages = (payload as { messages?: unknown } | null)?.messages;
-  if (!Array.isArray(messages)) return;
-  const images: Record<string, unknown>[] = messages.flatMap((message) =>
-    Array.isArray(message?.content) ? message.content.filter((part: { type?: unknown } | null) => part?.type === "image_url") : []);
-  let left = images.length, bytes = Buffer.byteLength(JSON.stringify(payload));
-  for (const part of images) {
-    if (left-- <= 10 && bytes <= 4 * 1024 * 1024) return;
-    bytes -= JSON.stringify(part).length;
-    delete part.image_url;
-    Object.assign(part, { type: "text", text: "[Earlier image omitted to fit Uncensored's request limit.]" });
-    bytes += JSON.stringify(part).length;
-  }
-}
-
 /** Pi's extension registerProvider() ignores top-level compat; each model must carry it. */
 export function registerLocalProviders(
   pi: { registerProvider?: (name: string, config: Record<string, unknown>) => void },
@@ -195,12 +178,12 @@ export function fitLocalSystemPrompt(systemPromptOptions: unknown, model: unknow
 
 export const ROOM_PI_EXTENSION_SOURCE = String.raw`
 const inspectCloudroomCommand = (${checkCommand.toString()});
-const fitUncensoredRequest = (${fitUncensoredRequest.toString()});
 const registerLocalProviders = (${registerLocalProviders.toString()});
 const isLocalPiModel = (${isLocalPiModel.toString()});
 const stripLocalReasoningEffort = (${stripLocalReasoningEffort.toString()});
 const fitLocalMaxTokens = (${fitLocalMaxTokens.toString()});
 const fitLocalSystemPrompt = (${fitLocalSystemPrompt.toString()});
+import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, writeSync } from "node:fs";
 import { Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
@@ -375,7 +358,14 @@ export default function bbExtension(pi) {
   const guardEnabled = config.commandGuardEnabled !== false;
   if (guardEnabled) pi.on("tool_call", event => {
     if (event.toolName !== "bash") return;
-    const reason = inspectCloudroomCommand(event.input.command);
+    const reason = inspectCloudroomCommand(event.input.command, { gitState: (cwd) => {
+      if (!cwd) return null;
+      try {
+        const out = execFileSync("git", ["--no-optional-locks", "-C", cwd, "status", "--porcelain=v1", "--untracked-files=normal"], { timeout: 3000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        const lines = out.split("\n").filter(Boolean);
+        return { dirty: lines.some((l) => !l.startsWith("??")), untracked: lines.some((l) => l.startsWith("??")) };
+      } catch { return null; }
+    } });
     if (reason) return { block: true, reason };
   });
   pi.on("before_agent_start", (event, ctx) => {
@@ -384,7 +374,6 @@ export default function bbExtension(pi) {
     }
   });
   pi.on("before_provider_request", (event, ctx) => {
-    if (ctx?.model?.provider === "uncensored") fitUncensoredRequest(event.payload);
     if (isLocalPiModel(ctx?.model)) {
       stripLocalReasoningEffort(event.payload);
       fitLocalMaxTokens(event.payload, ctx.model);

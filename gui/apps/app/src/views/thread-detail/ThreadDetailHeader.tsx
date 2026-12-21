@@ -272,7 +272,10 @@ export function ThreadDetailHeader({
       compact
       isWindowDragRegion={isTopRow}
       ownsWindowTopLeft={ownsWindowTopLeft}
-      className={beginPaneDrag ? "z-[21]" : undefined}
+      // The header is its own container, so header actions can shed
+      // their words in a narrow split pane, not just a small window
+      // (the sync pill is the first to use it).
+      className={cn("@container/thread-header", beginPaneDrag && "z-[21]")}
     />
   );
 }

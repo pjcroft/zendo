@@ -35,6 +35,21 @@ const ACTIONS = [
     /^\/api\/v1\/threads\/[^/]+\/interactions\/[^/]+\/respond$/u,
   ],
   ["setup-apply", /^\/api\/v1\/cloudroom\/setup\/apply$/u],
+  // Widening a server thread's edit boundary. An agent that could reach this route could grant
+  // itself someone else's share, which is the whole thing the boundary is there to prevent.
+  ["thread-boundary", /^\/api\/v1\/cloudroom\/threads\/[^/]+\/boundary$/u],
+  // The /Volumes guard's two ways of allowing a grant folder. Same
+  // decision as the pill, so the same click: an agent that could reach
+  // either route could grant itself a share by asking nicely in JSON.
+  // Add a folder only asserts it for the grant choice, because its other
+  // choices don't widen anything.
+  ["thread-boundary", /^\/api\/v1\/mounted-drive\/allow$/u],
+  // Build 75: the small server project now stores the grant on itself,
+  // which widens every future thread in it. Without this line the
+  // desktop never signs the request and the route's own check would
+  // refuse Paul's real click.
+  ["thread-boundary", /^\/api\/v1\/mounted-drive\/server-project$/u],
+  ["thread-boundary", /^\/api\/v1\/threads\/[^/]+\/add-folder$/u],
 ] as const;
 
 export type HumanClickAction = (typeof ACTIONS)[number][0];

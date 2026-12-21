@@ -1,4 +1,5 @@
 import type { SystemExecutionOptionsModelLoadError } from "@cloudroom/server-contract";
+import { plainErrorDetail } from "@/lib/plain-error";
 
 interface FormatModelLoadErrorTextArgs {
   error: SystemExecutionOptionsModelLoadError;
@@ -22,12 +23,14 @@ export function formatModelLoadErrorText({
     return `Could not load models for ${providerLabel}: the machine is suspended. Resume it in Settings → Machines, then try again.`;
   }
   if (error.hostUnavailable === "disconnected") {
-    return `Could not load models for ${providerLabel}: the machine is offline. Check that it is awake, online and running Cloudroom, then try again.`;
+    return `Could not load models for ${providerLabel}: the machine is offline. Check that it is awake, online and running Zendo, then try again.`;
   }
 
   // The CLI's own error, e.g. a broken shim, so it isn't mistaken for a sign-out (#3519).
-  const detail =
-    error.detail === undefined ? "" : ` Its error: ${error.detail}`;
+  // Raw machine text doesn't ride along: "spawn agy ENOENT" in a tooltip
+  // names an errno, not a problem Paul can act on.
+  const plainDetail = plainErrorDetail(error.detail);
+  const detail = plainDetail === undefined ? "" : ` Its error: ${plainDetail}`;
   if (error.code === "timeout") {
     return `Timed out loading models for ${providerLabel}.${detail}`;
   }

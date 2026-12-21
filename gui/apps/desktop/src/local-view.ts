@@ -2,8 +2,10 @@ import { stripVTControlCharacters } from "node:util";
 import { escapeHtmlText } from "@cloudroom/domain";
 
 export const STARTUP_RETRY_CHANNEL = "room-desktop:retry-startup";
+export const RECOVERY_RETRY_CHANNEL = "room-desktop:recovery-try-again";
+export const RECOVERY_OPEN_LOGS_CHANNEL = "room-desktop:recovery-open-logs";
 
-export type LocalViewModel = LoadingViewModel | StartupErrorViewModel;
+export type LocalViewModel = LoadingViewModel | StartupErrorViewModel | RecoveryViewModel;
 
 interface LoadingViewModel {
   kind: "loading";
@@ -17,6 +19,14 @@ interface StartupErrorViewModel {
   logText: string;
   retryable: boolean;
   title: string;
+}
+
+interface RecoveryViewModel {
+  kind: "recovery";
+  /** The renderer's last exit reason, shown small for the log trail. */
+  reason: string;
+  /** Set while a backed-off reload is already scheduled. */
+  retryInMs?: number;
 }
 
 interface CreateLocalViewUrlArgs {
@@ -55,18 +65,46 @@ function renderErrorView(viewModel: StartupErrorViewModel): string {
   `;
 }
 
+function renderRecoveryView(viewModel: RecoveryViewModel): string {
+  if (viewModel.retryInMs) {
+    const seconds = Math.round(viewModel.retryInMs / 1000);
+    return `
+    <main class="shell shell-error">
+      <h1>This window crashed</h1>
+      <p>Zendo will reload the page you were on in about ${seconds} seconds. Your agents kept running, and your threads are where you left them.</p>
+      <p>Try again skips the wait.</p>
+      <button type="button" data-testid="room-recovery-try-again">Try again</button>
+      <button type="button" data-testid="room-recovery-open-logs">Open logs</button>
+      <p style="margin-top:18px;font-size:12px">Last exit: ${escapeHtmlText(viewModel.reason)}</p>
+    </main>
+  `;
+  }
+  return `
+    <main class="shell shell-error">
+      <h1>This window crashed repeatedly</h1>
+      <p>Zendo reloaded it a few times and it kept dying, so it stopped trying on its own. Your agents and the server weren't stopped — whatever was running is still running, and your threads are where you left them.</p>
+      <p>Try again reloads the page you were on. If it keeps crashing, the logs will say why.</p>
+      <button type="button" data-testid="room-recovery-try-again">Try again</button>
+      <button type="button" data-testid="room-recovery-open-logs">Open logs</button>
+      <p style="margin-top:18px;font-size:12px">Last exit: ${escapeHtmlText(viewModel.reason)}</p>
+    </main>
+  `;
+}
+
 function renderLocalView(viewModel: LocalViewModel): string {
   const body =
     viewModel.kind === "loading"
       ? renderLoadingView(viewModel)
-      : renderErrorView(viewModel);
+      : viewModel.kind === "recovery"
+        ? renderRecoveryView(viewModel)
+        : renderErrorView(viewModel);
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cloudroom</title>
+  <title>Zendo</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -75,8 +113,9 @@ function renderLocalView(viewModel: LocalViewModel): string {
       --loading-fg: #0a0a0a;
       --loading-depth: #0a0a0a;
       --loading-floor: rgb(10 10 10 / 12%);
-      --loading-dot: #0a0a0a;
-      --loading-dot-idle: #0a0a0a;
+      /* Dune bronze and sand, matching the enso icon (Paul, 2026-12-17: the lime boot dots go). */
+      --loading-dot: #8a6b4a;
+      --loading-dot-idle: #b49b7f;
     }
 
     @media (prefers-color-scheme: dark) {
@@ -85,8 +124,8 @@ function renderLocalView(viewModel: LocalViewModel): string {
         --loading-fg: #ededed;
         --loading-depth: #2e2e2e;
         --loading-floor: rgb(255 255 255 / 7%);
-        --loading-dot: #bfff00;
-        --loading-dot-idle: #3a3a3a;
+        --loading-dot: #c9a876;
+        --loading-dot-idle: #5a4a38;
       }
     }
 

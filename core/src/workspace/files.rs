@@ -14,7 +14,7 @@ use std::{
 };
 
 const USAGE: &str = "room-cli files wait
-Waits until Cloudroom finishes copying this project into the sandbox, up to 10 minutes. Returns at once if no copy is running, and fails if the folder is empty.";
+Waits until Zendo finishes copying this project into the sandbox, up to 10 minutes. Returns at once if no copy is running, and fails if the folder is empty.";
 const FAILURE_NOTE: &str = ".cloudroom/project-copy-failed.txt";
 const POLL: Duration = Duration::from_secs(2);
 /// The app writes the status file right after the session starts, so an agent can ask a moment before it exists.
@@ -87,8 +87,10 @@ fn check(cwd: &Path, waited: Duration) -> Option<Copy> {
         }
         (Some((folder, file)), _) if offline(&folder, &file) => Some(Copy::Offline),
         (Some(_), _) => None,
-        // Threads without a project start in the bare workspace root, where nothing is ever copied.
-        (None, _) if cwd == Path::new(ROOT) => Some(Copy::NoProject),
+        // Threads without a project start in their own chat folder (older ones in the
+        // bare workspace root), where nothing is ever copied unless a teleport marked
+        // a copy beside the folder — the status file above wins in that case.
+        (None, _) if cwd == Path::new(ROOT) || in_chats(cwd) => Some(Copy::NoProject),
         (None, _) if !looks_empty(cwd) => Some(Copy::NotRunning),
         // No status and no files: the copy never started, or its status never arrived (#337).
         (None, _) if waited >= GRACE => Some(Copy::Missing),
@@ -134,7 +136,7 @@ async fn wait(cwd: &Path) -> io::Result<i32> {
             // on purpose, so warn instead of failing.
             Some(Copy::Ready(folder)) if looks_empty(&folder) => {
                 println!(
-                    "Cloudroom finished copying, but {} is empty. If the project should have files, do not wait for them: if it is on GitHub, clone it into this folder; otherwise pull what you need from the user's Mac with `room-cli mac pull`.",
+                    "Zendo finished copying, but {} is empty. If the project should have files, do not wait for them: if it is on GitHub, clone it into this folder; otherwise pull what you need from the user's Mac with `room-cli mac pull`.",
                     folder.display()
                 );
                 return Ok(0);
@@ -160,7 +162,7 @@ async fn wait(cwd: &Path) -> io::Result<i32> {
                 match std::fs::read_to_string(folder.join(FAILURE_NOTE)) {
                     Ok(note) => println!("{}", note.trim()),
                     Err(_) => println!(
-                        "Cloudroom could not copy this project, so do not wait for more files. {reason}"
+                        "Zendo could not copy this project, so do not wait for more files. {reason}"
                     ),
                 }
                 print!("{}", checkouts(&folder, Path::new(REPOS)));
@@ -168,13 +170,13 @@ async fn wait(cwd: &Path) -> io::Result<i32> {
             }
             Some(Copy::Offline) => {
                 println!(
-                    "Cloudroom on the user's computer stopped sending this project at least 4 minutes ago: the computer may be offline or asleep, or the app closed. Do not wait for more files; any that arrive later never replace yours. If the project is on GitHub, clone it into a separate sibling folder and work there; otherwise work with the files that are here, pull what you need from the user's Mac with `room-cli mac pull` once it is back online, or ask the user to bring that computer back online with Cloudroom open."
+                    "Zendo on the user's computer stopped sending this project at least 4 minutes ago: the computer may be offline or asleep, or the app closed. Do not wait for more files; any that arrive later never replace yours. If the project is on GitHub, clone it into a separate sibling folder and work there; otherwise work with the files that are here, pull what you need from the user's Mac with `room-cli mac pull` once it is back online, or ask the user to bring that computer back online with Zendo open."
                 );
                 return Ok(1);
             }
             Some(Copy::NoProject) => {
                 println!(
-                    "This thread has no project, so Cloudroom copies nothing into it. Files sent with `room-cli vm push` stay where the sender put them, by default the agent home (~). Pull anything else from the user's Mac with `room-cli mac pull`."
+                    "This thread has no project, so Zendo copies nothing into it. Files sent with `room-cli vm push` stay where the sender put them, by default the agent home (~). Pull anything else from the user's Mac with `room-cli mac pull`."
                 );
                 return Ok(0);
             }
@@ -202,7 +204,7 @@ async fn wait(cwd: &Path) -> io::Result<i32> {
         if !announced {
             // Some harnesses hand a long command back to the agent while it runs (#588).
             println!(
-                "Waiting for Cloudroom to finish copying the project... Keep waiting until this command returns: files you write in this folder before then can be replaced."
+                "Waiting for Zendo to finish copying the project... Keep waiting until this command returns: files you write in this folder before then can be replaced."
             );
             announced = true;
         }
@@ -315,7 +317,7 @@ fn checkouts(folder: &Path, repos: &Path) -> String {
     let (to, clone) = (quote(&to), quote(&format!("{to}.clone")));
     // Literal pathspecs: a missing `a[1].txt` must never restore an edited `a1.txt` too.
     format!(
-        "\nThis sandbox already has these checkouts: {}. Cloudroom does not know whether one is this project. If one's origin is this project's repository, clone that origin beside this folder, move only its `.git` here, and restore only the files missing here, so no file here is replaced:\n    git clone <origin> {clone} && mv {clone}/.git {to}/ && rm -rf {clone} && cd {to} && git ls-files --deleted -z | xargs -0 -r git --literal-pathspecs restore -- && git status\nThen check out the branch the task needs. Don't work in `{}`, which other threads share. If you can't tell, ask the user.\n",
+        "\nThis sandbox already has these checkouts: {}. Zendo does not know whether one is this project. If one's origin is this project's repository, clone that origin beside this folder, move only its `.git` here, and restore only the files missing here, so no file here is replaced:\n    git clone <origin> {clone} && mv {clone}/.git {to}/ && rm -rf {clone} && cd {to} && git ls-files --deleted -z | xargs -0 -r git --literal-pathspecs restore -- && git status\nThen check out the branch the task needs. Don't work in `{}`, which other threads share. If you can't tell, ask the user.\n",
         found.join("; "),
         repos.display()
     )
@@ -427,6 +429,13 @@ fn go_ahead(cwd: &Path) {
 }
 
 /// The app touched this copy's heartbeat (not an earlier copy's, from before its `copying`), then went silent.
+/// A chat's own folder, or somewhere inside one: `<root>/.chats/<session>/…`.
+fn in_chats(cwd: &Path) -> bool {
+    cwd.ancestors().any(|folder| {
+        folder.parent() == Some(Path::new(ROOT).join(super::CHATS).as_path())
+    })
+}
+
 fn offline(folder: &Path, status: &Path) -> bool {
     let modified = |path: &Path| path.metadata().and_then(|meta| meta.modified()).ok();
     let (Some(alive), Some(copying)) = (modified(&heartbeat(folder)), modified(status)) else {

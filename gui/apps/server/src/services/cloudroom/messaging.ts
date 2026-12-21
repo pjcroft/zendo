@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
-import { cloudroomCommands, cloudroomThreads, type DbQueryConnection } from "@cloudroom/db";
+import { cloudroomCommands, cloudroomThreads, events, type DbQueryConnection } from "@cloudroom/db";
 import {
   cliSelectsModel,
   cloudLoginProvider,
@@ -21,6 +21,7 @@ import type { CloudAccountAuth } from "./account-auth.js";
 import { authRequiredMessages, CloudroomError } from "./client.js";
 import type { CloudChildren } from "./children.js";
 import { appRequestId } from "./cloud-threads.js";
+import { captureNewThread } from "./core-meta.js";
 import { appendStartProgress, isCloudProvider, isPi, projectFollowUp, projectInitialPrompt, retractStillQueuedPrompts, type StartStep } from "./events.js";
 import type { CloudLifecycle } from "./lifecycle.js";
 import { localProjectNote, workspaceId, workspaceName } from "./project-copy.js";
@@ -60,7 +61,7 @@ import type { CloudRuntime } from "./runtime.js";
 import { BUDGET_LIMIT, SANDBOX_PREFIX, SandboxAsleep, sandboxThread, startRefused } from "./sandboxes.js";
 import type { CloudStatusPreviews } from "./status-previews.js";
 import { cloudThreadStatus } from "./thread-status.js";
-import { binding, command, commands, queuedPrompts, saveBinding, saveCommandState, saveStatus, teleportBlocked, unstartedTurn, type Command } from "./store.js";
+import { binding, command, commands, queuedPrompts, saveBinding, saveCommandState, saveStatus, unstartedTurn, type Command } from "./store.js";
 
 export interface MessagingHooks {
   start: () => void;
@@ -170,6 +171,8 @@ export class CloudMessaging {
       created = true;
       const made = this.rt.host.createThread(tx, {
         executionTarget: "cloud", projectId: request.projectId, providerId, status: "pending", parentThreadId: parentId ?? null,
+        ...(request.shortMode !== undefined ? { shortMode: request.shortMode } : {}),
+        ...(request.leanMode !== undefined ? { leanMode: request.leanMode } : {}),
         ...(fork ? { originKind: "fork" as const, sourceThreadId: fork.sourceThreadId } : {}),
         title: request.title, titleFallback: this.rt.host.deriveTitleFallback(titleInput), pinned: request.pinned, sectionId: request.sectionId, visibility: request.visibility,
         originPluginId: request.originPluginId,
@@ -208,6 +211,7 @@ export class CloudMessaging {
         appendStartProgress(tx, thread.id, [cloudStep(Boolean(sandbox))], "active", true);
       });
     }
+    if (created) captureNewThread(this.rt.host.db, thread.id);
     if (created && sandbox) {
       this.rt.sandboxes.firstWakeHints(thread.id, { ...(request.cloudTarget ? { target: request.cloudTarget } : {}), ...(request.cloudEnvironmentId ? { environment_id: request.cloudEnvironmentId } : {}), launch: request.origin, ...(request.launcherThreadId ? { launcher: request.launcherThreadId } : {}), harness: thread.providerId });
     }
@@ -349,6 +353,19 @@ export class CloudMessaging {
     this.rt.host.notifyThread(threadId, ["execution-options-changed"], { projectId: thread?.projectId });
   }
 
+  /** The latest system/error filed for the thread's current turn: the receipt's error as events.ts recorded it. */
+  private turnError(threadId: string): string | null {
+    try {
+      const db = this.rt.host.db;
+      const started = db.select({ sequence: events.sequence }).from(events).where(and(eq(events.threadId, threadId), eq(events.type, "turn/started"))).orderBy(desc(events.sequence)).limit(1).get()?.sequence ?? -1;
+      const row = db.select({ data: events.data }).from(events).where(and(eq(events.threadId, threadId), eq(events.type, "system/error"), gt(events.sequence, started))).orderBy(desc(events.sequence)).limit(1).get();
+      const message = row ? (JSON.parse(row.data) as { message?: unknown }).message : null;
+      return typeof message === "string" && message.trim() ? message : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Check the Mac's saved command before replaying a send whose reply was lost. */
   async messageDelivery(threadId: string, rawId: string): Promise<SendMessageResponse | null> {
     const saved = binding(this.rt.host.db, threadId);
@@ -375,7 +392,6 @@ export class CloudMessaging {
   }
 
   private async sendNow(thread: Thread, payload: SendMessageRequest): Promise<SendMessageResponse> {
-    if (teleportBlocked(this.rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Messages are disabled until Teleport finishes.");
     const saved = binding(this.rt.host.db, thread.id);
     if (!saved) throw new ApiError(409, "cloudroom_missing_binding", "Cloud thread has no core binding; native execution is blocked");
     await this.rt.requireOwnThread(saved);
@@ -455,7 +471,10 @@ export class CloudMessaging {
     await delivery;
     const state = command(this.rt.host.db, id)?.state;
     if (state && ["failed", "unknown", "unknown_after_restart"].includes(state)) {
-      throw new ApiError(409, "cloudroom_command_failed", "The core reports failed or uncertain execution. Check the conversation before submitting again.");
+      // The receipt's own error text, so the app's failed-message notice can show what actually
+      // happened (a failed turn, a stopped harness) instead of only "may not have been sent".
+      const error = this.turnError(thread.id);
+      throw new ApiError(409, "cloudroom_command_failed", "The core reports failed or uncertain execution. Check the conversation before submitting again.", { details: { state, ...(error ? { error } : {}) } });
     }
     const queued = this.queue.queue(thread.id).find((item) => item.id === id);
     return queued ? { ok: true, delivery: "queued", queuedMessage: queued } : { ok: true, delivery: "sent" };

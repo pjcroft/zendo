@@ -66,7 +66,7 @@ static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Every Hermes session's progress, to tell whether a gateway restart would cut a running turn.
 static SESSIONS: Mutex<Vec<watch::Receiver<Progress>>> = Mutex::new(Vec::new());
 
-fn uses_gateway(profile: &HarnessConfig) -> bool {
+pub(crate) fn uses_gateway(profile: &HarnessConfig) -> bool {
     profile
         .home
         .join("hermes-agent/acp_adapter/gateway_server.py")
@@ -1087,7 +1087,7 @@ pub(super) async fn start(handle: &Handle) -> io::Result<String> {
                 format!("Hermes no longer has session {id} in ~/.hermes/{DATABASE}"),
             ),
             Ok(true) => io::Error::other(format!(
-                "Hermes still has session {id} but could not open it, usually because the sign-in to its provider failed. Sign in to Hermes again where its login comes from (Cloudroom copies your Mac's Hermes login to a Cloud sandbox when it next wakes; on your own server, sign in on that host), then retry. The session is kept."
+                "Hermes still has session {id} but could not open it, usually because the sign-in to its provider failed. Sign in to Hermes again where its login comes from (Zendo copies your Mac's Hermes login to a Cloud sandbox when it next wakes; on your own server, sign in on that host), then retry. The session is kept."
             )),
             Err(error) => io::Error::new(
                 error.kind(),
@@ -1113,7 +1113,7 @@ pub(super) async fn start(handle: &Handle) -> io::Result<String> {
             .await
     {
         let base = invalid(format!(
-            "Hermes model {requested} is unavailable in Cloud: {error}. Sign in to its provider with Hermes on your Mac, and Cloudroom copies that login to Cloud."
+            "Hermes model {requested} is unavailable in Cloud: {error}. Sign in to its provider with Hermes on your Mac, and Zendo copies that login to Cloud."
         ));
         return Err(explain_error(handle, base, None).await);
     }
@@ -1165,7 +1165,7 @@ pub(super) async fn send(handle: &Handle, request: &str, input: &Value) -> io::R
                 .await
             {
                 let base = invalid(format!(
-                    "Hermes model {model} is unavailable in Cloud: {error}. Sign in to its provider with Hermes on your Mac, and Cloudroom copies that login to Cloud."
+                    "Hermes model {model} is unavailable in Cloud: {error}. Sign in to its provider with Hermes on your Mac, and Zendo copies that login to Cloud."
                 ));
                 return Err(explain_error(handle, base, None).await);
             }
@@ -1383,6 +1383,7 @@ while running:
             rpc_timeout: Duration::from_secs(5),
             diagnostic_upload: Duration::from_secs(1),
             previous_exit_wait: Duration::ZERO,
+            boundary: None,
         };
         let storage = Arc::new(Guard::new(&config).unwrap());
 

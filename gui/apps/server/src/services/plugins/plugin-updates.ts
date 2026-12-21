@@ -47,7 +47,6 @@ import type {
   PluginServiceDeps,
 } from "./plugin-service-internal.js";
 
-const PLUGIN_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 const UPDATE_CHECK_CONCURRENCY = 4;
 
 function npmRunForRow(row: InstalledPluginRow): NpmResolverRun {
@@ -352,44 +351,10 @@ export function createPluginUpdates(
     };
   }
 
-  const scheduleUpdateCheck =
-    deps.scheduleUpdateCheck ??
-    ((delayMs: number, onElapsed: () => void) => {
-      const timer = setTimeout(onElapsed, delayMs);
-      timer.unref();
-      return () => clearTimeout(timer);
-    });
-  let cancelPeriodicCheck: (() => void) | null = null;
-  let periodicChecksStopped = true;
+  // Build 65 deleted the periodic sweep outright (scheduler, delay and
+  // runner), so there is nothing left to re-arm. inFlightSweep stays for
+  // the manual check's single-flight guard.
   let inFlightSweep: Promise<PluginUpdateCheckEntry[]> | null = null;
-
-  function periodicCheckDelay(): number {
-    const stamps = listInstalledPlugins(deps.db)
-      .filter(
-        (row) => row.sourceKind !== "path" && row.sourceKind !== "builtin",
-      )
-      .map((row) => row.lastUpdateCheckAt);
-    if (stamps.length === 0) return PLUGIN_UPDATE_CHECK_INTERVAL_MS;
-    if (stamps.includes(null)) return 0;
-    const oldest = Math.min(...stamps.filter((stamp) => stamp !== null));
-    return Math.max(0, PLUGIN_UPDATE_CHECK_INTERVAL_MS - (now() - oldest));
-  }
-
-  async function runPeriodicCheck(): Promise<void> {
-    if (periodicChecksStopped) return;
-    try {
-      await updates.checkForUpdates();
-    } catch (error: unknown) {
-      deps.logger.warn({ err: error }, "periodic plugin update check failed");
-    } finally {
-      if (!periodicChecksStopped) {
-        cancelPeriodicCheck = scheduleUpdateCheck(
-          PLUGIN_UPDATE_CHECK_INTERVAL_MS,
-          runPeriodicCheck,
-        );
-      }
-    }
-  }
 
   async function checkRows(
     rows: InstalledPluginRow[],
@@ -434,18 +399,14 @@ export function createPluginUpdates(
 
   const updates: PluginUpdates = {
     startPeriodicUpdateChecks() {
-      if (!periodicChecksStopped) return;
-      periodicChecksStopped = false;
-      cancelPeriodicCheck = scheduleUpdateCheck(
-        periodicCheckDelay(),
-        runPeriodicCheck,
-      );
+      // Zendo build 65: no automatic plugin update sweep. Bundled plugins
+      // ship with the build, and a catalog-installed one would have been
+      // checked against the upstream registry every six hours. Checking by
+      // hand in Plugins still works, because that's Paul asking.
+      return;
     },
 
     async stopPeriodicUpdateChecks() {
-      periodicChecksStopped = true;
-      cancelPeriodicCheck?.();
-      cancelPeriodicCheck = null;
       await inFlightSweep?.catch(() => undefined);
     },
 

@@ -996,7 +996,6 @@ describe("private data deny profile", () => {
       "/data/plugins/accounts/antigravity-local-backup.json": "deny",
       "/data/plugins/accounts/antigravity-mac-cloud": "deny",
       "/data/plugins/provider-cloudroom-agent/bridge-data/pi-home": "deny",
-      "/data/plugins/provider-uncensored/bridge-data/pi-home": "deny",
       "/data/history": "deny",
       "/data/cache": "deny",
       "/data/search": "deny",

@@ -15,6 +15,7 @@ import { getAppSettings, getInstalledPlugin, latestContextResetSequence, listThr
 import { renderTemplate } from "@cloudroom/templates";
 import { ApiError } from "../../errors.js";
 import { listPluginInstructionContributions } from "../plugins/plugin-agent-contributions.js";
+import { dueModeInstructions, markModeInstructionsLost } from "./thread-modes.js";
 
 export const CUSTOM_INSTRUCTIONS_PLUGIN_ID = "custom-instructions";
 export const PLUGIN_INSTRUCTION_MAX_CHARS = 4096;
@@ -27,9 +28,8 @@ type Context = import("@cloudroom/plugin-sdk").PluginInstructionContext;
 /**
  * The system prompt for a Local or a Cloud thread: the shared lines plus that kind's own.
  * `vps`: the account has its own VPS connected (ADR 0319), so its Cloud threads may run there.
- * `uncensored`: the thread runs the Uncensored harness, which bills Cloud Credits (docs/scopes/uncensored.md).
  */
-export function cloudroomSystemPrompt(db: DbConnection, kind: "local" | "cloud", options: { vps?: boolean; ownCore?: boolean; uncensored?: boolean } = {}): string | undefined {
+export function cloudroomSystemPrompt(db: DbConnection, kind: "local" | "cloud", options: { vps?: boolean; ownCore?: boolean } = {}): string | undefined {
   const settings = getAppSettings(db);
   return settings.systemPromptEnabled
     ? renderTemplate("standardAgentAppendInstructions", {
@@ -38,12 +38,14 @@ export function cloudroomSystemPrompt(db: DbConnection, kind: "local" | "cloud",
         // A Cloud thread runs in a Cloudroom sandbox unless it runs on the user's own Core server (#3106).
         sandbox: kind === "cloud" && !options.ownCore ? "on" : "",
         ownCore: kind === "cloud" && options.ownCore ? "on" : "",
-        bugReports: settings.bugReportsEnabled ? "on" : "",
+        // Build 65: agents are never told to message the upstream founder.
+        // `room-cli feedback` only appends to a local log now, and there's
+        // no reason to invite every agent to write to it.
+        bugReports: "",
         mac: process.platform === "win32" ? "" : "on",
         windows: process.platform === "win32" ? "on" : "",
         vps: options.vps ? "on" : "",
         director: getInstalledPlugin(db, DIRECTOR_PLUGIN_ID)?.enabled ? "on" : "",
-        uncensored: options.uncensored ? "on" : "",
       })
     : undefined;
 }
@@ -164,6 +166,28 @@ export function appendCustomInstructions(
   ];
 }
 
+/**
+ * The thread's Short / Lean block (thread-modes.ts), in the same envelope every chat already hides but as a
+ * block of its own, after the custom instructions. Modes are Zendo's words, not Paul's, and they keep their
+ * own hash and table — sharing the block above would spend his 4096 characters on them and resend his
+ * instructions every time he flipped a toggle.
+ */
+export function appendModeInstructions(
+  input: PromptInput[],
+  instructions: string,
+): PromptInput[] {
+  if (!instructions || !takesInstructions(input)) return input;
+  return [
+    ...input,
+    {
+      type: "text",
+      text: `\n${BLOCK}\n${instructions}\n</cloudroom_custom_instructions>`,
+      mentions: [],
+      visibility: "agent-only",
+    },
+  ];
+}
+
 /** `fresh`: this message starts a new agent session, which may have nothing from before. */
 export function prepareCustomInstructionInput(
   db: DbQueryConnection,
@@ -173,9 +197,15 @@ export function prepareCustomInstructionInput(
 ): Input {
   const takes = takesInstructions(original.input);
   // A new session that starts without a message gets them with its first one.
-  if (fresh && !takes) markCustomInstructionsLost(db, context.threadId);
+  if (fresh && !takes) {
+    markCustomInstructionsLost(db, context.threadId);
+    markModeInstructionsLost(db, context.threadId);
+  }
   const input = takes
-    ? appendCustomInstructions(original.input, dueCustomInstructions(db, context, fresh))
+    ? appendModeInstructions(
+        appendCustomInstructions(original.input, dueCustomInstructions(db, context, fresh)),
+        dueModeInstructions(db, context.threadId, fresh),
+      )
     : original.input;
   const groups = original.inputGroups;
   if (input === original.input) {
@@ -191,7 +221,7 @@ export function prepareCustomInstructionInput(
               ? [input]
               : [
                   ...groups.slice(0, -1),
-                  [...groups[groups.length - 1]!, input[input.length - 1]!],
+                  [...groups[groups.length - 1]!, ...input.slice(original.input.length)],
                 ],
         }),
   };
@@ -201,12 +231,16 @@ export function prepareCloudInstructionInput(
   prompt: { text: string; content?: unknown },
   instructions: string,
   limit: number,
+  modeInstructions = "",
 ): { text: string; content?: unknown } {
   const input: PromptInput[] = [
     { type: "text", text: prompt.text, mentions: [] },
   ];
-  const enriched = appendCustomInstructions(input, instructions);
-  const block = enriched === input ? null : enriched[enriched.length - 1]!;
+  const enriched = appendModeInstructions(
+    appendCustomInstructions(input, instructions),
+    modeInstructions,
+  );
+  const blocks = enriched.slice(input.length);
   const text = enriched
     .map((part) => (part.type === "text" ? part.text : ""))
     .join("\n");
@@ -224,8 +258,8 @@ export function prepareCloudInstructionInput(
       ? {}
       : {
           content:
-            block && Array.isArray(prompt.content)
-              ? [...prompt.content, block]
+            blocks.length && Array.isArray(prompt.content)
+              ? [...prompt.content, ...blocks]
               : prompt.content,
         }),
   };

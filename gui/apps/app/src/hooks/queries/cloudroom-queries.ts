@@ -1,14 +1,13 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { COMPUTER_TITLE, deriveProjectNameFromPath, reasoningLevelSchema, serviceTierSchema, type ReasoningLevel, type Thread } from "@cloudroom/domain";
-import type { CloudroomStatus, MacAccessLevel, NativeSession, RepoSuggestion, SessionImportResult } from "@cloudroom/sdk/browser";
+import { COMPUTER_TITLE, reasoningLevelSchema, serviceTierSchema, type ReasoningLevel } from "@cloudroom/domain";
+import type { CloudroomStatus, MacAccessLevel, NativeSession, SessionImportResult } from "@cloudroom/sdk/browser";
 import type { ProjectSelectorSuggestions } from "@/components/pickers/ProjectSelector";
-import { usePathPickerHost } from "@/hooks/useLocalPathPicker";
-import { useSetRootComposeProjectId } from "@/lib/root-compose-selection";
 import { relayConnectionError, OtherMacUnavailableError, viewingOtherMac } from "@/cloud/mac-connection";
 import { fetchWithAppSurface } from "@/lib/app-surface";
 import { sdk } from "@/lib/sdk";
-import { sidebarNavigationQueryKey, threadReasoningSaveKey } from "@/hooks/queries/query-keys";
+import { threadReasoningSaveKey } from "@/hooks/queries/query-keys";
 import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import { appToast } from "@/components/ui/app-toast";
 import { getMutationErrorMessage, showMutationErrorToast } from "@/lib/mutation-errors";
@@ -60,11 +59,11 @@ export const cloudroomStatusSchema = z.object({
     compact: z.boolean().optional(),
     rewind: z.boolean().optional(),
     prompt_reasoning: z.boolean().optional(),
+    boundary_enforced: z.boolean().optional(),
   })).nullable().default([]),
 });
 
-// Uncensored runs on Core's Pi (ADR 20261206-131201).
-const CORE_HARNESS_IDS: Record<string, string> = { uncensored: "pi", "acp-cursor": "cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "hermes", "acp-devin": "devin", "acp-droid": "droid", "acp-kimi": "kimi", "acp-antigravity": "antigravity", "acp-openclaw": "openclaw", "acp-agent-zero": "agent-zero" };
+const CORE_HARNESS_IDS: Record<string, string> = { "acp-cursor": "cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "hermes", "acp-devin": "devin", "acp-droid": "droid", "acp-kimi": "kimi", "acp-antigravity": "antigravity", "acp-openclaw": "openclaw", "acp-agent-zero": "agent-zero" };
 
 export function cloudHarness(status: z.infer<typeof cloudroomStatusSchema> | undefined, harness: string | undefined) {
   const id = harness === undefined ? undefined : (CORE_HARNESS_IDS[harness] ?? harness);
@@ -106,15 +105,6 @@ const CLOUD_PROMPT_REASONING_ACP = new Set(["acp-fx", "acp-antigravity", "acp-he
 
 export function cloudReasoningLevels(status: z.infer<typeof cloudroomStatusSchema> | undefined, harness: string | undefined, model: string | undefined): string[] {
   const profile = cloudHarness(status, harness);
-  if (harness === "uncensored") {
-    const modelId = model?.includes("/") ? model.slice(model.indexOf("/") + 1) : (model ?? "");
-    const allowed = modelId === "glm-5-3-flash-uncensored"
-      ? ["low", "high", "max"]
-      : ["none", "low", "high", "max"];
-    return profile?.reasoning_levels?.length
-      ? allowed.filter((level) => profile.reasoning_levels!.includes(level))
-      : allowed;
-  }
   if (profile?.models === null) return harness === "acp-antigravity" ? (profile.reasoning_levels ?? []) : [];
   const remoteModel = harness === "pi" && model ? model.slice(model.indexOf("/") + 1) : model;
   if (!profile?.models || (harness === "acp-opencode" && remoteModel === "default")) return profile?.reasoning_levels ?? [];
@@ -179,6 +169,10 @@ export function cloudOpenCodeModelIssue(
 ): { alternatives: string[]; message: string } | null {
   if (!model || model === "default" || !catalog || catalog.length === 0) return null;
   if (catalog.some((item) => item.model === model)) return null;
+  // War Room Tweak #21: OpenCode model ids are always "provider/model". A bare
+  // id (gemini-4-neon, claude-sonnet-5-5, …) is another harness's selection
+  // caught mid-switch, not an OpenCode configuration problem — no banner.
+  if (!model.includes("/")) return null;
   const slash = model.indexOf("/");
   const suffix = slash > 0 ? model.slice(slash + 1) : "";
   const alternatives = suffix
@@ -192,7 +186,10 @@ export function cloudOpenCodeModelIssue(
     : [];
   const message = alternatives.length > 0
     ? `${model} isn't available in Cloud. Available under another provider: ${alternatives.join(", ")}.`
-    : `${model} isn't configured in Cloud. Pick a Cloud model, or sign in with \`opencode auth login\` or configure ~/.config/opencode/opencode.json(c) on your computer.`;
+    // War Room Tweak #21: upstream's fallback advice (opencode auth login /
+    // a config file "on your computer") targets Mac-local installs. Paul's
+    // OpenCode is configured on his core, by Muse — the honest advice is:
+    : `${model} isn't configured in Cloud. Pick one of the Cloud models.`;
   return { alternatives, message };
 }
 
@@ -263,8 +260,48 @@ export function useCloudroomSignIn() {
 }
 
 export const cloudroomConnectionQuery = { queryKey: ["cloudroom-connection"], queryFn: async ({ signal }: { signal: AbortSignal }) => cloudroomStatusSchema.parse(await (await fetchWithAppSurface("/api/v1/cloudroom", { signal })).json()) };
+// War Room Tweak #21: the app server occasionally serves a transient
+// empty/not-ready status while its own core connection re-syncs, and every
+// picker fed by this hook used to fall back to the Mac's local catalogue for
+// those seconds — harnesses "disappearing", then returning on the next poll.
+// Hold the last complete catalogue (persisted across restarts) and serve it
+// whenever the live payload is missing, not ready, or empty. A complete live
+// payload always replaces the snapshot.
+const LAST_GOOD_CLOUDROOM_STATUS_KEY = "warroom.lastGoodCloudroomStatus";
+export type CloudroomStatusData = z.infer<typeof cloudroomStatusSchema>;
+function loadLastGoodCloudroomStatus(): CloudroomStatusData | null {
+  try {
+    const text = localStorage.getItem(LAST_GOOD_CLOUDROOM_STATUS_KEY);
+    if (!text) return null;
+    const parsed = cloudroomStatusSchema.safeParse(JSON.parse(text));
+    return parsed.success && cloudCatalogKnown(parsed.data) && (parsed.data.harnesses?.length ?? 0) > 0 ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 export function useCloudroomConnection(enabled = true) {
-  return useQuery({ ...cloudroomConnectionQuery, enabled, staleTime: 10_000, refetchInterval: 10_000 });
+  const query = useQuery({ ...cloudroomConnectionQuery, enabled, staleTime: 10_000, refetchInterval: 10_000 });
+  const lastGood = useRef<CloudroomStatusData | null>(null);
+  if (lastGood.current === null) lastGood.current = loadLastGoodCloudroomStatus();
+  const live = query.data;
+  if (live && cloudCatalogKnown(live) && (live.harnesses?.length ?? 0) > 0) {
+    if (lastGood.current !== live) {
+      lastGood.current = live;
+      try {
+        localStorage.setItem(LAST_GOOD_CLOUDROOM_STATUS_KEY, JSON.stringify(live));
+      } catch {
+        // Storage full or blocked: the in-memory hold still applies.
+      }
+    }
+    return { ...query, isStaleSnapshot: false };
+  }
+  // isStaleSnapshot: `data` is the held catalogue, not what the Core just
+  // said. Pickers that only list models can ignore it; the app thread
+  // panel can't — starting a thread against a remembered catalogue, or
+  // calling an unreachable Core "not updated yet", would both be lies.
+  return lastGood.current
+    ? { ...query, data: lastGood.current, isStaleSnapshot: true }
+    : { ...query, isStaleSnapshot: false };
 }
 /** The Cloud status right now, for code that asks at one moment instead of watching. Always fresh: a copy up to 10
  *  seconds old could miss a region block or the cloud queue. */
@@ -404,43 +441,6 @@ export function useCloudroomThreadWorkspace(threadId: string, enabled: boolean) 
   });
 }
 
-export function useTeleportThread(threadId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationKey: ["cloudroom", "teleport", threadId],
-    mutationFn: (input: "start" | "cancel" | { model: string; reasoning: string }) =>
-      typeof input === "string" ? sdk.cloudroom.teleport(threadId, input) : sdk.cloudroom.teleport(threadId, "start", input),
-    onSettled: () => client.invalidateQueries(),
-  });
-}
-
-export function useTeleportLocal(threadId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationKey: ["cloudroom", "teleport-local", threadId],
-    meta: { errorMessage: "Could not teleport to Local" },
-    mutationFn: () => sdk.cloudroom.teleportLocal(threadId),
-    onSuccess: ({ conflicts }) => appToast.success(conflicts ? `Moved to this computer. ${conflicts} files could not be merged safely; the cloud versions are in .cloudroom/teleport/.` : "Moved to this computer."),
-    onSettled: () => client.invalidateQueries(),
-  });
-}
-
-export function useTeleportDirection(thread: Pick<Thread, "id" | "teleport" | "teleportLocalStep">): "cloud" | "local" | null {
-  const toCloud = useIsMutating({ mutationKey: ["cloudroom", "teleport", thread.id], predicate: (mutation) => mutation.state.variables !== "cancel" }) > 0;
-  const toLocal = useIsMutating({ mutationKey: ["cloudroom", "teleport-local", thread.id] }) > 0;
-  if (toLocal || thread.teleportLocalStep) return "local";
-  if (toCloud || (thread.teleport && !["complete", "cancelled", "error"].includes(thread.teleport.phase))) return "cloud";
-  return null;
-}
-
-export function useCopyToMac(threadId: string) {
-  return useMutation({
-    mutationFn: () => sdk.cloudroom.copyToMac(threadId),
-    onSuccess: ({ branch }) => appToast.success(`Copied to this computer as branch ${branch}. The cloud agent keeps working.`),
-    onError: (error) => showMutationErrorToast({ error, fallbackMessage: "Could not copy to this computer" }),
-  });
-}
-
 export function useOpenCloudFile(threadId: string) {
   return useMutation({
     mutationFn: (path: string) => sdk.cloudroom.openCloudFile(threadId, path),
@@ -472,6 +472,44 @@ export function useSetMacAccess(onSaved?: (access: MacAccessChoice) => void, opt
     onSuccess: (_result, access) => onSaved?.(access),
     onError: (_error, _access, context) => { if (context?.previous) client.setQueryData(["cloudroom-account"], context.previous); },
     onSettled: () => client.invalidateQueries({ queryKey: ["cloudroom-account"] }),
+  });
+}
+
+/** War Room fork (Tweak #23): which browser agents use — the browser on
+ *  the self-hosted core ("server") or this Mac's browser ("mac"). The
+ *  value is a preference on the core itself (warroom.browserTarget), so
+ *  both of the user's apps agree; the sidebar switch is its only writer.
+ *  Unset reads as "server", the core's default. */
+export const browserTargetSchema = z.object({ target: z.enum(["server", "mac"]) });
+export type BrowserTarget = z.infer<typeof browserTargetSchema>["target"];
+export const BROWSER_TARGET_QUERY_KEY = ["cloudroom-browser-target"];
+export const BROWSER_TARGET_MUTATION_KEY = ["cloudroom-browser-target-set"];
+
+export function useBrowserTarget(enabled = true) {
+  return useQuery({
+    queryKey: BROWSER_TARGET_QUERY_KEY,
+    enabled,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => browserTargetSchema.parse(await (await fetchWithAppSurface("/api/v1/cloudroom/warroom/browser-target", { signal })).json()),
+  });
+}
+
+/** The switch flips at once and rolls back on failure; the global
+ *  mutation handler shows the error toast (see useSetMacAccess). */
+export function useSetBrowserTarget() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationKey: BROWSER_TARGET_MUTATION_KEY,
+    meta: { errorMessage: "Couldn't change the agent browser." },
+    mutationFn: async (target: BrowserTarget) => browserTargetSchema.parse(await (await fetchWithAppSurface("/api/v1/cloudroom/warroom/browser-target", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target }) })).json()),
+    onMutate: async (target) => {
+      await client.cancelQueries({ queryKey: BROWSER_TARGET_QUERY_KEY });
+      const previous = client.getQueryData<z.infer<typeof browserTargetSchema>>(BROWSER_TARGET_QUERY_KEY);
+      client.setQueryData(BROWSER_TARGET_QUERY_KEY, { target });
+      return { previous };
+    },
+    onError: (_error, _target, context) => { if (context?.previous) client.setQueryData(BROWSER_TARGET_QUERY_KEY, context.previous); },
+    onSettled: () => client.invalidateQueries({ queryKey: BROWSER_TARGET_QUERY_KEY }),
   });
 }
 
@@ -515,48 +553,11 @@ export function useNativeSessions() {
   return useQuery({ queryKey: ["cloudroom-native-sessions"], queryFn: ({ signal }) => sdk.cloudroom.nativeSessions(signal), retry: false, staleTime: 30_000 });
 }
 
-const suggestionKey = (repo: RepoSuggestion) => repo.source === "mac" ? repo.path : repo.repo;
-
-/** Repos on this Mac and GitHub that are not projects yet, newest first. Adding one makes it a project and picks it for the next thread.
- *  Mac repos come from a fast scan with no network calls, so they show while GitHub answers. */
-export function useProjectSuggestions(enabled = true): ProjectSelectorSuggestions | undefined {
-  const client = useQueryClient();
-  const { hostId } = usePathPickerHost();
-  const setProjectId = useSetRootComposeProjectId();
-  const mac = useQuery({ queryKey: ["cloudroom-repo-suggestions", "mac"], queryFn: ({ signal }) => sdk.cloudroom.macRepoSuggestions(signal), enabled, retry: false, staleTime: 60_000 });
-  const query = useQuery({ queryKey: ["cloudroom-repo-suggestions", "all"], queryFn: ({ signal }) => sdk.cloudroom.repoSuggestions(signal), enabled, retry: false, staleTime: 60_000 });
-  const add = useMutation({
-    mutationFn: async ({ hostId, repo }: { hostId: string; repo: RepoSuggestion }) => repo.source === "mac"
-      ? (await sdk.projects.create({ name: deriveProjectNameFromPath(repo.path), source: { type: "local_path", hostId, path: repo.path } })).id
-      : repo.source === "gitlab" ? (await sdk.cloudroom.addGitlabRepo({ repo: repo.repo })).projectId
-      : (await sdk.cloudroom.addGithubRepo({ repo: repo.repo, verify: true })).projectId,
-    onSuccess: async (projectId, { repo }) => {
-      // The new project replaces its suggestion as soon as the picker lists it, not after every query refreshes (#2126).
-      await client.invalidateQueries({ queryKey: sidebarNavigationQueryKey() });
-      client.setQueriesData<{ repos: RepoSuggestion[] }>({ queryKey: ["cloudroom-repo-suggestions"] }, (data) => data && { ...data, repos: data.repos.filter((other) => suggestionKey(other) !== suggestionKey(repo)) });
-      // The composer drops a selected project it can't find, so the project list refreshes first.
-      await client.invalidateQueries();
-      setProjectId(projectId);
-    },
-    onError: (error) => appToast.error(error.message),
-  });
-  if (!hostId) return undefined;
-  const adding = add.isPending ? add.variables.repo : null;
-  return {
-    hostId,
-    repos: [...(query.data ?? mac.data)?.repos ?? []].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
-    githubConnected: query.data?.githubConnected ?? true,
-    isLoading: query.isPending && mac.isPending,
-    githubLoading: query.isPending,
-    addingKey: adding ? suggestionKey(adding) : null,
-    onAdd: (repo) => add.mutateAsync({ hostId, repo }),
-  };
-}
-
-/** A project's branches on GitHub, for a project with no folder on this Mac. */
-export function useCloudProjectBranches(projectId: string, enabled: boolean) {
-  const accountId = useCloudroomAccount(enabled).data?.account?.id;
-  return useQuery({ queryKey: ["cloudroom-project-branches", accountId, projectId], queryFn: ({ signal }) => sdk.cloudroom.projectBranches(projectId, signal), enabled, retry: false, staleTime: 5 * 60_000 });
+/** Build 72 removed the git feature, repo suggestions included: the
+ *  project picker lists projects and folders, and a bot can clone a
+ *  repo when Paul asks it to. The hook stays so callers keep their shape. */
+export function useProjectSuggestions(_enabled = true): ProjectSelectorSuggestions | undefined {
+  return undefined;
 }
 
 /** Imports in batches so a big import shows progress and keeps going after its screen closes. */

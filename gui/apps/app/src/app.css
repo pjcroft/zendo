@@ -1,4 +1,9 @@
 @import "./assets/inter/inter.css";
+@import "./assets/ibm-plex-sans/ibm-plex-sans.css";
+@import "./assets/source-serif/source-serif.css";
+@import "./assets/source-sans-3/source-sans-3.css";
+@import "./assets/noto-sans/noto-sans.css";
+@import "./assets/ibm-plex-serif/ibm-plex-serif.css";
 @import "@/components/ui/theme.css";
 @import "./loop-overview.css";
 
@@ -1379,4 +1384,22 @@
   .room-sidebar-hairline-end {
     background: linear-gradient(90deg, var(--room-hairline) 40%, transparent);
   }
+}
+
+/*
+ * Assistant reading text. This used to lock replies to a serif stack while
+ * user bubbles and UI chrome kept the sans; since build 58 the one font
+ * picker sets --font-serif to the chosen family too (see lib/app-font.ts),
+ * so this rule is what carries that choice into the replies. The assistant
+ * message column is the [data-message-column] that contains no user bubble.
+ * Unlayered on purpose: it must beat the inherited body font.
+ */
+[data-message-column]:not(:has([data-user-message-bubble])) {
+  font-family: var(--font-serif);
+}
+
+/* Toasts ship with their own hard-coded sans stack (sonner); the one font
+ * picker should reach them too. Sonner's rule is :where(), so this wins. */
+[data-sonner-toaster] {
+  font-family: var(--font-sans);
 }

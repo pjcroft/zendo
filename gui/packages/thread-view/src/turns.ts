@@ -16,7 +16,7 @@ import type {
 } from "@cloudroom/server-contract";
 import type { EventMeta, ThreadEventWithMeta } from "./events.js";
 import {
-  ANTIGRAVITY_QUOTA_USED_UP,
+  startsWithAntigravityQuota,
   PROVIDER_AUTH_FAILED_TITLE,
   googleVerifyLink,
   isPlanLimitReply,
@@ -650,7 +650,7 @@ const isConvertedQuotaReply = (row: TimelineRow): boolean =>
 const isAntigravityQuotaError = (row: TimelineRow): boolean =>
   isPlanLimitRow(row) &&
   row.kind === "system" &&
-  (row.detail ?? row.title).startsWith(ANTIGRAVITY_QUOTA_USED_UP);
+  startsWithAntigravityQuota(row.detail ?? row.title);
 
 function matchesErrorEcho(replyText: string, error: TimelineRow): boolean {
   if (error.kind !== "system") return false;

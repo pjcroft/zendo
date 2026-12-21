@@ -66,6 +66,19 @@ pub(super) const CURSOR: Flavor = Flavor {
     cumulative_text: false,
 };
 
+/// A usage-limit refusal an ACP agent reports on the stream or as the prompt's error, in plain
+/// words with the way out. OpenCode's free tier is the case that bit: it schedules a retry hours
+/// away and holds the prompt open, so nothing ended the turn and the thread sat on "Working…".
+fn provider_refusal(name: &str, kind: &str, message: &str) -> Option<String> {
+    let text = format!("{kind} {message}").to_ascii_lowercase();
+    let limit = ["free usage", "usage limit", "usage_limit", "freeusagelimit", "provider.quota", "quota exceeded", "quota reached"]
+        .iter().any(|words| text.contains(words));
+    limit.then(|| format!(
+        "{name} can't use this model right now — its usage limit is reached. Switch models in the composer and send your message again. {name} said: {}",
+        message.trim()
+    ))
+}
+
 /// Cursor's own words when the account's usage is used up (its PRO_USER_USAGE_LIMIT-style errors). Not its short
 /// capacity limits, which retry on their own.
 fn cursor_plan_limit(message: &str) -> bool {
@@ -82,6 +95,9 @@ fn cursor_plan_limit(message: &str) -> bool {
     .any(|words| text.contains(words))
 }
 
+/// `command_guard` stays false here even though permission requests now go through the checker:
+/// the capability means every shell command is checked, and an ACP harness only asks about the
+/// ones its own policy flags. Claiming it would be the kind of reassurance this work exists to avoid.
 pub(crate) fn capabilities(kind: Kind) -> Value {
     // Agent Zero can't take a prompt right after a cancel, so its follow-ups queue instead of steering.
     json!({"resume":true,"interrupt":true,"system_notice":false,"interactive_dialogs":false,
@@ -144,9 +160,16 @@ pub(super) async fn attach(
     handle: &Handle,
     name: &str,
     method: &str,
-    params: Value,
+    mut params: Value,
 ) -> io::Result<(String, Value)> {
-    let session = handle.call(method, params).await?;
+    // Every ACP harness attaches here, so this one line is what gives
+    // Antigravity included the core browser as a real tool (build 57).
+    let offered = super::browser_tool::offer_acp(&mut params);
+    let session = attach_call(name, method, params, offered, |params| {
+        let handle = handle.clone();
+        async move { handle.call(method, params).await }
+    })
+    .await?;
     let id = handle.native()?;
     if handle.resume.as_ref().is_some_and(|saved| saved.id != id) {
         return Err(io::Error::other(format!(
@@ -154,6 +177,37 @@ pub(super) async fn attach(
         )));
     }
     Ok((id, session))
+}
+
+/// One attach call, with a single retry without the browser when we offered it and the harness
+/// refused. The browser is an addition to a thread, not a condition of one: an ACP harness
+/// that rejects the MCP server — a strict schema, a sandbox that can't exec the tool, a version
+/// that hates the entry's shape — used to fail every start and every resume for that harness,
+/// for good, over an optional tool. Losing the browser in that thread is the right trade, and
+/// the log names the harness so the refusal doesn't stay invisible. Only our own offer is
+/// withdrawn, only once, and a call that wasn't offered the browser keeps its original error.
+async fn attach_call<F, Fut>(
+    name: &str,
+    method: &str,
+    mut params: Value,
+    offered: bool,
+    mut call: F,
+) -> io::Result<Value>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = io::Result<Value>>,
+{
+    match call(params.clone()).await {
+        Ok(session) => Ok(session),
+        Err(error) if offered => {
+            eprintln!(
+                "zendo browser: {name} refused {method} with the core browser offered ({error}); retrying once without it"
+            );
+            super::browser_tool::withdraw_acp(&mut params);
+            call(params).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn select_model(handle: &Handle, id: &str, session: &Value) -> io::Result<()> {
@@ -223,7 +277,7 @@ pub(super) async fn send(handle: &Handle, request: &str, input: &Value) -> io::R
 pub(super) fn instructions(handle: &Handle) -> String {
     let rules = match &handle.system_prompt {
         Some(system_prompt) => {
-            format!("{PLAIN_CHAT}\n\n[Cloudroom system prompt]\n{system_prompt}")
+            format!("{PLAIN_CHAT}\n\n[Zendo system prompt]\n{system_prompt}")
         }
         None => PLAIN_CHAT.to_owned(),
     };
@@ -445,7 +499,28 @@ fn usage_update(update: &Value) -> Option<Value> {
     }
     let used = update["used"].as_u64()?;
     let size = update["size"].as_u64().filter(|&size| size > 0)?;
-    Some(json!({"contextUsage":{"tokens":used,"contextWindow":size}}))
+    let mut usage = json!({"contextUsage":{"tokens":used,"contextWindow":size}});
+    // Antigravity puts exact counts beside the context size, in every update after a model call, and
+    // Core used to keep them only in the native frame — so a Gemini session looked unmeasured
+    // instead of counted for the work it did.
+    // The counts are cumulative within one prompt, steer or compaction and start again at the next
+    // one, which is why they're carried as a named segment (`turnTokens`, named in `usage_event`) for
+    // the session layer to fold into session totals. Input is new input: cache reads sit outside it,
+    // and input + output + cache reads + cache writes is exactly `totalTokens` in all 250 readings
+    // the server's journal held on 2026-12-19. Thought tokens are already inside output there (never
+    // larger, never added again in the total), so they're kept only as a note of how much of the
+    // output was thinking; adding them would bill Gemini's thinking twice. OpenCode is the opposite
+    // way round — see opencode.rs. The other ACP harnesses send no `_meta.antigravity`, so their
+    // readings stay context-only rather than becoming a row of zeroes.
+    let turn = &update["_meta"]["antigravity"]["turnUsage"];
+    if let (Some(input), Some(output)) = (turn["inputTokens"].as_u64(), turn["outputTokens"].as_u64())
+    {
+        let count = |key: &str| turn[key].as_u64().unwrap_or(0);
+        usage["turnTokens"] = json!({"input":input,"output":output,
+            "cacheRead":count("cachedReadTokens"),"cacheWrite":count("cachedWriteTokens"),
+            "thought":count("thoughtTokens"),"total":count("totalTokens")});
+    }
+    Some(usage)
 }
 
 fn background_description(tool: &Value) -> Option<String> {
@@ -469,6 +544,12 @@ pub(super) struct Protocol {
     expected: Option<String>,
     opening: Option<u64>,
     load_usage: Option<Value>,
+    /// The segment Antigravity's token counter is counting now: a prompt's request, or a fresh name
+    /// for each steer and compaction, since each of those restarts the counter. None until Core sends
+    /// something, so a reading that arrives on resume can't be folded in as work this session did
+    /// twice. It outlives the turn on purpose — a final update that lands just after the prompt's
+    /// reply still belongs to that prompt.
+    usage_segment: Option<String>,
     prompt: Option<u64>,
     compaction: Option<u64>,
     compaction_text: String,
@@ -476,6 +557,10 @@ pub(super) struct Protocol {
     restart: Option<(u64, Value)>,
     /// Steering prompts the agent joins to the running turn; each is answered when that turn ends.
     steering: Vec<u64>,
+    /// A provider refusal seen on the stream (OpenCode schedules its own retry, sometimes hours
+    /// out, and keeps the prompt open meanwhile). Core cancels the prompt at once; the cancelled
+    /// reply then ends the turn as failed with these words, instead of "Working…" over a dead turn.
+    refusal: Option<String>,
     /// Core's own `session/list` lookups. Their replies name the agent's other chats, so they are never recorded.
     listing: Vec<u64>,
     /// The current prompt got output. A steer's new prompt starts without, so its empty end is still silent (#1721).
@@ -494,6 +579,8 @@ pub(super) struct Protocol {
     /// When this process's last prompt ended; None before any, so a resumed session's replay never opens a turn.
     ended: Option<Instant>,
     wake: Option<Wake>,
+    /// The command guard's context, when the guard is on for this thread.
+    guard: Option<String>,
 }
 impl Protocol {
     pub fn new(profile: &HarnessConfig, resume: Option<&Resume>, flavor: Flavor) -> Self {
@@ -503,12 +590,14 @@ impl Protocol {
             expected: resume.map(|saved| saved.id.clone()),
             opening: None,
             load_usage: None,
+            usage_segment: None,
             prompt: None,
             compaction: None,
             compaction_text: String::new(),
             cancel: None,
             restart: None,
             steering: Vec::new(),
+            refusal: None,
             listing: Vec::new(),
             replied: false,
             outputs: 0,
@@ -523,6 +612,7 @@ impl Protocol {
             thinking: String::new(),
             ended: None,
             wake: None,
+            guard: None,
         }
     }
     /// A new command, or a thought or message with text, once a prompt has ended: not a command finishing by itself.
@@ -550,10 +640,33 @@ impl Protocol {
             native: None,
         }
     }
+    /// Names a segment Core didn't send a request for. A counter of our own wouldn't do: the anchor
+    /// the journal keeps outlives this process, so a compaction after a restart could wear the name of
+    /// the one before it and have its work read as that segment's change.
+    fn new_usage_segment(&mut self, kind: &str) {
+        // Without randomness the old name stays, and the session layer's fallen-total rule is what
+        // catches the restart. Losing the name altogether would lose the work.
+        if let Ok(id) = super::claude::uuid() {
+            self.usage_segment = Some(format!("{kind}_{id}"));
+        }
+    }
     fn usage_event(&self, update: &Value, raw: String, state: &mut Progress) -> Vec<Event> {
-        let Some(usage) = usage_update(update).filter(|usage| *usage != state.last_usage) else {
+        let Some(mut usage) = usage_update(update) else {
             return Vec::new();
         };
+        // Counts with no segment to belong to aren't this session's to claim: nothing Core sent is
+        // being counted, so they're a replay or a leftover, and folding them in would invent work.
+        match (&self.usage_segment, usage.get_mut("turnTokens")) {
+            (Some(segment), Some(turn)) => turn["turn"] = json!(segment),
+            _ => {
+                if let Some(usage) = usage.as_object_mut() {
+                    usage.remove("turnTokens");
+                }
+            }
+        }
+        if usage == state.last_usage {
+            return Vec::new();
+        }
         state.last_usage = usage.clone();
         vec![Event::Record {
             kind: "usage",
@@ -655,6 +768,9 @@ impl Protocol {
     }
 }
 impl Adapter for Protocol {
+    fn guard_context(&mut self, context: Option<String>) {
+        self.guard = context;
+    }
     fn validate(&self, method: &str, _: &Value) -> io::Result<()> {
         let wake_active = self.wake.as_ref().is_some_and(|wake| !wake.stopped);
         if method == "cloudroom/compact"
@@ -717,7 +833,9 @@ impl Adapter for Protocol {
                 self.expected = params["sessionId"].as_str().map(str::to_owned);
             }
         }
-        if request.is_some() {
+        if let Some(request) = request {
+            // The counter starts again for this prompt, so its readings are a segment of their own.
+            self.usage_segment = Some(request.to_owned());
             self.prompt = Some(id);
             self.replied = false;
             self.outputs = 0;
@@ -730,6 +848,8 @@ impl Adapter for Protocol {
             }
         }
         if method == "cloudroom/compact" {
+            // A compaction is a prompt the agent counts separately, and it isn't free.
+            self.new_usage_segment("compact");
             self.compaction = Some(id);
             self.compaction_text.clear();
             return json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":params});
@@ -744,11 +864,16 @@ impl Adapter for Protocol {
         }
         if method == "cloudroom/join" && self.prompt.is_none() && self.wake.take().is_some() {
             // The message becomes the prompt of the turn the agent started itself; its end ends that turn.
+            self.new_usage_segment("steer");
             self.prompt = Some(id);
             state.auto = false;
             return json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":params});
         }
         if method == "cloudroom/join" {
+            // A joined message restarts Antigravity's counter inside the same request — warroom's
+            // journal has a steered turn dropping from 126,854 tokens to 33,676 — so the work after
+            // the steer is a segment of its own rather than a negative change to the work before it.
+            self.new_usage_segment("steer");
             self.steering.push(id);
             return json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":params});
         }
@@ -786,8 +911,14 @@ impl Adapter for Protocol {
                 .expected
                 .as_deref()
                 .is_some_and(|id| value["params"]["sessionId"].as_str() == Some(id))
-                && let Some(usage) = usage_update(&value["params"]["update"])
+                && let Some(mut usage) = usage_update(&value["params"]["update"])
             {
+                // Opening a session reports where its context stands, not work Core just asked for.
+                // Any counts riding along would be a segment the journal already holds, so counting
+                // them again on every resume is exactly the double charge this is here to stop.
+                if let Some(usage) = usage.as_object_mut() {
+                    usage.remove("turnTokens");
+                }
                 state.last_usage = usage.clone();
                 self.load_usage = Some(usage);
             }
@@ -880,6 +1011,8 @@ impl Adapter for Protocol {
                 auto: true,
                 ..Progress::default()
             };
+            // Work the agent started itself counts under its own turn, not the prompt it followed.
+            self.usage_segment = state.request.clone();
             self.replied = false;
             self.outputs = 0;
             self.wake = Some(Wake {
@@ -921,6 +1054,19 @@ impl Adapter for Protocol {
             }
             let update = &value["params"]["update"];
             let kind = update["sessionUpdate"].as_str().unwrap_or("");
+            // OpenCode reports a failed model call it means to retry as session_info_update with
+            // _meta["opencode/retry"] (its ACP docs). A short rate-limit retry is its business;
+            // a usage limit won't clear by waiting inside this turn, so cancel now and let the
+            // cancelled reply fail the turn with the refusal.
+            if self.prompt.is_some() && self.refusal.is_none() {
+                let retry = &update["_meta"]["opencode/retry"]["error"];
+                if let Some(words) = retry["message"].as_str().and_then(|message| {
+                    provider_refusal(self.flavor.name, retry["type"].as_str().unwrap_or_default(), message)
+                }) {
+                    self.refusal = Some(words);
+                    self.responses.push(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.expected}}));
+                }
+            }
             if matches!(
                 kind,
                 "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
@@ -1025,10 +1171,34 @@ impl Adapter for Protocol {
             );
         }
         if value["method"] == "session/request_permission" {
-            let option = value["params"]["options"]
-                .as_array()
-                .and_then(|options| options.iter().find(|option| option["kind"] == "allow_once"))
-                .and_then(|option| option["optionId"].as_str());
+            let pick = |kind: &str| {
+                value["params"]["options"]
+                    .as_array()
+                    .and_then(|options| options.iter().find(|option| option["kind"] == kind))
+                    .and_then(|option| option["optionId"].as_str())
+                    .map(str::to_owned)
+            };
+            let option = pick("allow_once");
+            // These harnesses have no shell hook to give us, so this request is the only look
+            // we get at a command before it runs — and only at the ones their own policy asks
+            // about, which is why the boundary, not this, is what bounds them. A command the
+            // guard refuses gets the reject option; ACP carries no reason back, so the reason
+            // goes in the journal where the thread can show it.
+            let refused = self.guard.as_deref().and_then(|context| {
+                let call = &value["params"]["toolCall"];
+                let raw = &call["rawInput"];
+                let command = ["command", "cmd", "script", "CommandLine", "commandLine"]
+                    .iter()
+                    .find_map(|key| raw[*key].as_str())
+                    .or_else(|| (call["kind"] == "execute").then(|| call["title"].as_str()).flatten())?;
+                super::command_guard::check_from_rust(command, Some(context))
+            });
+            if let Some(reason) = &refused {
+                events.push(self.record(
+                    "command_guard",
+                    json!({"harness":self.flavor.harness,"request_id":state.request,"reason":reason}),
+                ));
+            }
             let outcome = if self.closing
                 || self.wake.as_ref().is_some_and(|wake| wake.stopped)
                 || self.cancel.is_some()
@@ -1036,6 +1206,11 @@ impl Adapter for Protocol {
                 || value["params"]["sessionId"].as_str() != state.native.as_deref()
             {
                 json!({"outcome":"cancelled"})
+            } else if refused.is_some() {
+                pick("reject_once")
+                    .or_else(|| pick("reject_always"))
+                    .map(|id| json!({"outcome":"selected","optionId":id}))
+                    .unwrap_or_else(|| json!({"outcome":"cancelled"}))
             } else {
                 option
                     .map(|id| json!({"outcome":"selected","optionId":id}))
@@ -1097,7 +1272,8 @@ impl Adapter for Protocol {
         {
             self.finish_message(state, &mut events);
             let stop = value["result"]["stopReason"].as_str();
-            if value.get("error").is_none()
+            if self.refusal.is_none()
+                && value.get("error").is_none()
                 && matches!(stop, Some("cancelled" | "end_turn"))
                 && self.restart.is_some()
             {
@@ -1106,10 +1282,14 @@ impl Adapter for Protocol {
                     json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":params}),
                 );
                 self.acknowledgement = Some((value["id"].clone(), id));
+                // The steered prompt goes out now, so the counter restarts here and not at the cancel
+                // that ended the work before it.
+                self.new_usage_segment("steer");
                 self.prompt = Some(id);
                 self.replied = false;
                 self.outputs = 0;
-            } else if value.get("error").is_none()
+            } else if self.refusal.is_none()
+                && value.get("error").is_none()
                 && stop == Some("end_turn")
                 && !self.steering.is_empty()
             {
@@ -1146,7 +1326,14 @@ impl Adapter for Protocol {
                     }
                     events.push(limited);
                 }
+                let refusal = self.refusal.take().or_else(|| {
+                    value["error"]["message"].as_str().and_then(|message| {
+                        let data = &value["error"]["data"];
+                        provider_refusal(self.flavor.name, data["errorName"].as_str().unwrap_or_default(), message)
+                    })
+                });
                 let status = match stop {
+                    _ if refusal.is_some() => "failed",
                     _ if (silent && self.flavor.empty_turn.is_some()) || quota.is_some() => {
                         "failed"
                     }
@@ -1154,7 +1341,7 @@ impl Adapter for Protocol {
                     Some("cancelled") => "interrupted",
                     _ => "failed",
                 };
-                let error = (self.flavor.explain_stops && status == "failed").then(|| {
+                let error = refusal.or_else(|| (self.flavor.explain_stops && status == "failed").then(|| {
                     if silent && let Some(reason) = self.flavor.empty_turn {
                         return reason.to_owned();
                     }
@@ -1185,7 +1372,7 @@ impl Adapter for Protocol {
                             format!("{} ended the turn without a reason", self.flavor.name)
                         }
                     }
-                });
+                }));
                 self.promote_background(status == "completed", &mut events);
                 if let Some(request) = state.request.clone() {
                     events.extend(state.started());
@@ -1283,7 +1470,7 @@ impl Adapter for Protocol {
 
 #[cfg(test)]
 mod tests {
-    use super::{CURSOR, HELD, LEFTOVER, Protocol, QUIET, Resume};
+    use super::{CURSOR, HELD, LEFTOVER, Protocol, QUIET, Resume, attach_call};
     use crate::runtime::{Adapter, Event, Progress, antigravity};
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
@@ -1439,6 +1626,120 @@ mod tests {
             state.last_usage,
             json!({"contextUsage":{"tokens":80,"contextWindow":1000}})
         );
+    }
+
+    /// A real Gemini session, as the server's journal recorded it: Antigravity's counts ride in every
+    /// `usage_update`, cumulative within the prompt, and Core used to keep them only in the native
+    /// frame. They have to come out as a named segment, or a Gemini session goes on looking
+    /// unmeasured for work Core could have counted to the token.
+    #[test]
+    fn antigravity_counts_come_out_as_named_segments() {
+        let (mut acp, mut state) = open_session(antigravity::AGY);
+        let counted = |used: u64, input: u64, output: u64, read: u64, thought: u64| {
+            update_frame(
+                SESSION_ID,
+                json!({"sessionUpdate":"usage_update","used":used,"size":1_048_576,
+                    "_meta":{"antigravity":{"turnUsage":{"inputTokens":input,"outputTokens":output,
+                        "cachedReadTokens":read,"cachedWriteTokens":0,"thoughtTokens":thought,
+                        "totalTokens":input + output + read}}}}),
+            )
+        };
+        let send = |acp: &mut Protocol, state: &mut Progress, frame: Value| {
+            let events = acp.receive(&frame, frame.to_string(), state).unwrap();
+            match events.into_iter().next() {
+                Some(Event::Record { kind: "usage", data, .. }) => Some(data),
+                _ => None,
+            }
+        };
+
+        // Counts before Core has sent anything aren't this session's to claim.
+        let stray = send(&mut acp, &mut state, counted(16_671, 3_207, 437, 13_027, 283)).unwrap();
+        assert_eq!(stray, json!({"contextUsage":{"tokens":16_671,"contextWindow":1_048_576}}));
+
+        state.request = Some("builder".into());
+        acp.encode(2, "session/prompt", json!({}), Some("builder"), &mut state);
+        // The Builder's first and last model calls. Thought tokens sit inside output, so the total
+        // is input + output + cache reads and nothing is added for thinking.
+        let first = send(&mut acp, &mut state, counted(16_671, 3_207, 437, 13_027, 283)).unwrap();
+        assert_eq!(
+            first["turnTokens"],
+            json!({"turn":"builder","input":3_207,"output":437,"cacheRead":13_027,
+                "cacheWrite":0,"thought":283,"total":16_671})
+        );
+        let last = counted(75_960, 94_322, 19_552, 1_286_530, 13_468);
+        let usage = send(&mut acp, &mut state, last.clone()).unwrap();
+        assert_eq!(usage["turnTokens"]["total"], 1_400_404);
+        assert_eq!(usage["turnTokens"]["input"], 94_322);
+        assert_eq!(usage["turnTokens"]["cacheRead"], 1_286_530);
+        // A repeat is still a duplicate, but counts that moved under an unchanged context size aren't:
+        // dropping those is how a final reading would go missing.
+        assert!(send(&mut acp, &mut state, last).is_none());
+        let moved = send(&mut acp, &mut state, counted(75_960, 94_400, 19_600, 1_286_530, 13_468));
+        assert_eq!(moved.unwrap()["turnTokens"]["input"], 94_400);
+
+        // A steer restarts the counter inside the same request, so the work after it gets its own
+        // name. Without that, the session layer would read 33,676 after 126,854 as a negative change.
+        acp.encode(3, "cloudroom/join", json!({}), None, &mut state);
+        let steered = send(&mut acp, &mut state, counted(33_676, 2_499, 114, 31_063, 68)).unwrap();
+        let segment = steered["turnTokens"]["turn"].as_str().unwrap().to_owned();
+        assert!(segment.starts_with("steer_"), "{segment}");
+
+        // The turn ends, and a final update landing after the reply still belongs to that segment.
+        for id in [2, 3] {
+            let done = json!({"id":id,"result":{"stopReason":"end_turn"}});
+            acp.receive(&done, done.to_string(), &mut state).unwrap();
+        }
+        let _ = acp.capture().unwrap();
+        let trailing = send(&mut acp, &mut state, counted(37_729, 5_512, 2_610, 63_283, 1_903));
+        assert_eq!(trailing.unwrap()["turnTokens"]["turn"], segment);
+
+        // A compaction is counted separately again, and it isn't free.
+        acp.encode(4, "cloudroom/compact", json!({}), None, &mut state);
+        let compacted = send(&mut acp, &mut state, counted(9_000, 7_794, 736, 13, 0)).unwrap();
+        let segment = compacted["turnTokens"]["turn"].as_str().unwrap();
+        assert!(segment.starts_with("compact_"), "{segment}");
+
+        // The other ACP harnesses send a context size and a cost. That stays context-only: zeroes
+        // would read as free work where silence gets an honest assumption.
+        let (mut other, mut state) = open_session(CURSOR);
+        state.request = Some("r1".into());
+        other.encode(2, "session/prompt", json!({}), Some("r1"), &mut state);
+        let frame = update_frame(
+            SESSION_ID,
+            json!({"sessionUpdate":"usage_update","used":33_469,"size":1_048_576,
+                "cost":{"amount":0,"currency":"USD"}}),
+        );
+        let usage = send(&mut other, &mut state, frame).unwrap();
+        assert_eq!(usage, json!({"contextUsage":{"tokens":33_469,"contextWindow":1_048_576}}));
+
+        // Resuming reports where the context stands. Counts riding along there are a segment the
+        // journal already holds, so they don't come back as work to charge a second time.
+        let home = crate::config::HarnessConfig {
+            binary: "agy".into(),
+            home: "/nonexistent".into(),
+            model: "default".into(),
+            provider: None,
+        };
+        let resume = Resume {
+            id: SESSION_ID.into(),
+            path: home.home.join("conversations").join(format!("{SESSION_ID}.db")),
+            cursor: Value::Null,
+            model: None,
+            provider: None,
+            reasoning: None,
+        };
+        let mut acp = Protocol::new(&home, Some(&resume), antigravity::AGY);
+        let mut state = Progress::default();
+        acp.encode(1, "session/resume", json!({"sessionId":SESSION_ID}), None, &mut state);
+        let load = counted(75_960, 94_322, 19_552, 1_286_530, 13_468);
+        acp.receive(&load, load.to_string(), &mut state).unwrap();
+        let opened = json!({"id":1,"result":{"sessionId":SESSION_ID}});
+        let events = acp.receive(&opened, opened.to_string(), &mut state).unwrap();
+        assert!(matches!(
+            &events[1],
+            Event::Record { kind: "usage", data, .. }
+                if *data == json!({"contextUsage":{"tokens":75_960,"contextWindow":1_048_576}})
+        ));
     }
 
     #[test]
@@ -1707,5 +2008,98 @@ mod tests {
             Event::Finished { request, status, text, .. }
                 if request == "r2" && status == "completed" && text == "fresh reply"
         )));
+    }
+    /// Build 57 offered the browser in the one attach every ACP harness passes through, with no
+    /// second try: a harness that refused the MCP entry failed every start and resume it ever
+    /// attempted. It loses the browser now, not the thread.
+    #[tokio::test]
+    async fn a_harness_refusing_the_browser_still_attaches_without_it() {
+        use std::sync::{Arc, Mutex};
+        let params = json!({"cwd":"/code/p","mcpServers":[
+            {"name":"theirs","command":"x","args":[],"env":[]},
+            {"name":"warroom-browser","command":"/usr/local/bin/warroom-browser","args":["mcp"],"env":[]}
+        ]});
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = seen.clone();
+        let session = attach_call("Antigravity", "session/new", params.clone(), true, |params| {
+            let calls = calls.clone();
+            async move {
+                calls.lock().unwrap().push(params.clone());
+                if params["mcpServers"].as_array().unwrap().iter().any(|s| s["name"] == "warroom-browser") {
+                    Err(std::io::Error::other("unknown mcp server"))
+                } else {
+                    Ok(json!({"sessionId":"s1"}))
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(session["sessionId"], "s1");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "one retry, not a loop");
+        // Only our offer went; the harness's own server stayed.
+        assert_eq!(seen[1]["mcpServers"], json!([{"name":"theirs","command":"x","args":[],"env":[]}]));
+
+        // A refusal that has nothing to do with the browser still fails, with the second error.
+        let mut tries = 0;
+        let failed = attach_call("Kimi Code", "session/load", params.clone(), true, |_| {
+            tries += 1;
+            async { Err(std::io::Error::other("no such session")) }
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().to_string(), "no such session");
+        assert_eq!(tries, 2);
+
+        // And a host without the browser service never pays for a retry at all.
+        let mut tries = 0;
+        let failed = attach_call("Cursor", "session/new", params, false, |_| {
+            tries += 1;
+            async { Err(std::io::Error::other("boom")) }
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(tries, 1);
+    }
+    #[test]
+    fn an_opencode_usage_limit_retry_ends_the_turn_instead_of_holding_it_open() {
+        // Paul's chair, 2026-12-20: the Interviewer hit OpenCode's free limit at 8:18 and the
+        // thread said "Working…" for ninety minutes. OpenCode had scheduled its own retry and
+        // kept the prompt open; the retry frame is the only word Core gets, so Core must act on it.
+        let open = || {
+            let home = crate::config::HarnessConfig { binary: "opencode".into(), home: "/nonexistent".into(), model: "default".into(), provider: None };
+            let mut acp = Protocol::new(&home, None, crate::runtime::opencode::OPENCODE);
+            let mut state = Progress::default();
+            acp.encode(1, "session/new", json!({}), None, &mut state);
+            let opened = json!({"id":1,"result":{"sessionId":"ses_1234567890abcdefghijklmnop"}});
+            acp.receive(&opened, opened.to_string(), &mut state).unwrap();
+            state.request = Some("r1".into());
+            acp.encode(2, "session/prompt", json!({}), Some("r1"), &mut state);
+            (acp, state)
+        };
+        let (mut acp, mut state) = open();
+        let retry = update_frame("ses_1234567890abcdefghijklmnop", json!({"sessionUpdate":"session_info_update","_meta":{"opencode/retry":{
+            "attempt":1,"nextRetryAt":"2026-12-21T00:00:01.000Z",
+            "error":{"type":"provider.quota","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}}}}));
+        acp.receive(&retry, retry.to_string(), &mut state).unwrap();
+        assert_eq!(acp.respond(&retry)[0]["method"], "session/cancel", "Core cancels at once");
+        let cancelled = json!({"id":2,"result":{"stopReason":"cancelled"}});
+        acp.receive(&cancelled, cancelled.to_string(), &mut state).unwrap();
+        let finished = acp.capture().unwrap();
+        let Some(Event::Finished { status, error, .. }) = finished.into_iter().find(|e| matches!(e, Event::Finished{..})) else { panic!("the turn must end") };
+        assert_eq!(status, "failed");
+        let error = error.unwrap();
+        assert!(error.contains("usage limit is reached") && error.contains("Switch models"), "{error}");
+
+        // The same limit as the prompt's own JSON-RPC error gets the same plain words, and a
+        // short rate-limit retry stays OpenCode's business.
+        let (mut acp, mut state) = open();
+        let soon = update_frame("ses_1234567890abcdefghijklmnop", json!({"sessionUpdate":"session_info_update","_meta":{"opencode/retry":{
+            "attempt":1,"error":{"type":"provider.rate-limit","message":"Rate limit exceeded","status":429}}}}));
+        acp.receive(&soon, soon.to_string(), &mut state).unwrap();
+        assert!(acp.respond(&soon).is_empty());
+        let failed = json!({"id":2,"error":{"code":-32603,"message":"Free usage limit reached","data":{"errorName":"FreeUsageLimitError","status":429,"retryAfterMs":41031000}}});
+        acp.receive(&failed, failed.to_string(), &mut state).unwrap();
+        let finished = acp.capture().unwrap();
+        assert!(finished.iter().any(|e| matches!(e, Event::Finished{status,error:Some(error),..} if status=="failed" && error.contains("Switch models"))));
     }
 }

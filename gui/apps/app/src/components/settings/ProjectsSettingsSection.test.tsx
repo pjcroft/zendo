@@ -382,9 +382,14 @@ describe("ProjectsSettingsSection", () => {
 
     renderSection();
     await openProjectMenu("ingest");
+    // The delete confirmation asks the server what the project holds (build 66); these are local projects.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ server: null, blocked: null, serverThreads: 0, sandboxThreads: 0 }), { status: 200 })));
+
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Delete project" }),
     );
+    // The confirmation checks the server before it offers the button (build 66).
+    await screen.findByText(/folder on this Mac is not touched/);
     fireEvent.click(
       await screen.findByRole("button", { name: "Delete project" }),
     );

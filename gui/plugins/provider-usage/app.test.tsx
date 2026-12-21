@@ -62,6 +62,48 @@ function threadOnMachine(
   };
 }
 
+// Tweak #32: the footer item is registered by the plugin definition alone —
+// no snapshot needs to land for the button to exist — and the card renders
+// its loading state while the first read is still in flight. This runs
+// first in the file: the usage store is a module singleton, and the test
+// needs it still empty.
+describe("provider usage first paint", () => {
+  it("registers the footer item and shows the loading state before any snapshot lands", async () => {
+    // A read that never answers; like a real fetch it rejects when the
+    // caller's signal aborts (dispose), so no refresh leaks into later tests.
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) return reject(new Error("aborted"));
+          signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await loadPluginApp(() => import("./app"));
+    const item = app.experimentalSidebarFooterItems[0];
+    expect(item).toMatchObject({
+      kind: "disclosure",
+      id: "usage",
+      label: "Provider usage",
+      icon: "ChartColumn",
+    });
+    if (item?.kind !== "disclosure") throw new Error("missing disclosure");
+    const mounted = await mountPluginContentScripts(app, {
+      pluginId: "provider-usage",
+    });
+    const slot = renderSlot(item, { dismiss: vi.fn() });
+    await waitFor(() =>
+      expect(slot.getByText("Loading usage…")).toBeTruthy(),
+    );
+    await mounted.lifecycle.dispose();
+  }, 15_000);
+});
+
 describe("provider usage footer disclosure", () => {
   it("aggregates every machine and shows every provider at once", async () => {
     const pooledAccounts: UsageProvider[] = (
@@ -518,3 +560,81 @@ it.each([
   }
   await mounted.lifecycle.dispose();
 });
+
+// War Room (Item 0): a refresh that returns HTTP 200 with a snapshot
+// reporting no usage at all — the server inventory momentarily empty
+// during a connection blip — must not discard the last-good numbers,
+// exactly like a failed refresh already does not.
+it("keeps the last-good usage when a refresh returns an empty snapshot (Item 0)", async () => {
+  const account: UsageProvider = {
+    id: "account",
+    providerId: "codex",
+    accountLabel: "keeper@example.com",
+    displayName: "Codex",
+    logoUrl: null,
+    icon: null,
+    strings: { iconTint: null },
+    signInHint: "Sign in.",
+    expiredHint: "Sign in again.",
+    usage: {
+      status: "ok",
+      accountEmail: "keeper@example.com",
+      planLabel: "Plus",
+      windows: [
+        { label: "Weekly limit", usedPercent: 42, resetsAt: null, cost: null },
+      ],
+    },
+  };
+  const goodSnapshot = {
+    ok: true,
+    result: {
+      machines: [
+        {
+          id: "host-keep",
+          displayName: "Keep",
+          status: "connected",
+          error: null,
+          providers: [account],
+        },
+      ],
+    },
+  };
+  const fetchMock = vi.fn(async () => Response.json(goodSnapshot));
+  vi.stubGlobal("fetch", fetchMock);
+  const app = await loadPluginApp(() => import("./app"));
+  const mounted = await mountPluginContentScripts(app, {
+    pluginId: "provider-usage",
+  });
+  const item = app.experimentalSidebarFooterItems[0];
+  if (item?.kind !== "disclosure") throw new Error("missing disclosure");
+  const slot = renderSlot(item, { dismiss: vi.fn() });
+  await waitFor(() => expect(slot.getByText("42%")).toBeTruthy());
+
+  const reloadButton = () =>
+    slot.getByRole("button", { name: "Reload provider usage" });
+  await waitFor(() =>
+    expect(reloadButton().hasAttribute("disabled")).toBe(false),
+  );
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ ok: true, result: { machines: [] } }),
+  );
+  fireEvent.click(reloadButton());
+  await waitFor(() =>
+    expect(slot.getByText("Refresh failed · Showing saved usage")).toBeTruthy(),
+  );
+  expect(slot.getByText("42%")).toBeTruthy();
+  expect(slot.getByText("keeper@example.com")).toBeTruthy();
+
+  // The next refresh that actually reports usage replaces the saved
+  // snapshot and clears the refresh-failed line.
+  await waitFor(() =>
+    expect(reloadButton().hasAttribute("disabled")).toBe(false),
+  );
+  fireEvent.click(reloadButton());
+  await waitFor(() =>
+    expect(slot.queryByText("Refresh failed · Showing saved usage")).toBeNull(),
+  );
+  expect(slot.getByText("42%")).toBeTruthy();
+  await mounted.lifecycle.dispose();
+});
+

@@ -214,7 +214,7 @@ export function useCommandSuggestions(
         args.commandScope !== "thread" &&
         suggestion.source === "command" &&
         suggestion.origin === "builtin" &&
-        (suggestion.name === "compact" || suggestion.name === "teleport")
+        suggestion.name === "compact"
       ) {
         continue;
       }

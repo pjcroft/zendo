@@ -18,10 +18,6 @@
       "https://www.cloudroom.dev/marketplace/official/automations-sidebar.png"
     ]
   },
-  "connect": {
-    "category": "cloud-and-remote",
-    "screenshots": []
-  },
   "director": {
     "category": "tasks-and-workflows",
     "screenshots": []
@@ -55,10 +51,6 @@
     "screenshots": []
   },
   "provider-cloudroom-agent": {
-    "category": "agents-and-providers",
-    "screenshots": []
-  },
-  "provider-uncensored": {
     "category": "agents-and-providers",
     "screenshots": []
   },

@@ -212,8 +212,6 @@ function GeneralSettingsStory({
         onStreamerModeChange={state.setStreamerMode}
         telemetryEnabled={state.telemetryEnabled}
         onTelemetryEnabledChange={state.setTelemetryEnabled}
-        bugReportsEnabled
-        onBugReportsEnabledChange={() => {}}
         streamerMode={state.streamerMode}
         disabled={false}
         enabled={state.showDiagnosticEvents}
@@ -244,6 +242,9 @@ function AppearanceSettingsStory() {
       onCreatePalette={() => undefined}
       onFaviconColorChange={(faviconColor) =>
         state.setAppearance((current) => ({ ...current, faviconColor }))
+      }
+      onFontChange={(font) =>
+        state.setAppearance((current) => ({ ...current, font }))
       }
       onThemePreferenceChange={state.setThemePreference}
       themePreference={state.themePreference}

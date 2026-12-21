@@ -20,7 +20,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: cloudroom fs COMMAND
-The file reads and writes behind the Cloudroom app's file tree, viewer, and editor.
+The file reads and writes behind the Zendo app's file tree, viewer, and editor.
 
   read | read-relative | metadata | write | list | mkdir | move | remove | exists
       One JSON request on stdin, one JSON reply on stdout
@@ -95,7 +95,7 @@ fn denied_or(error: io::Error) -> Refusal {
         return error.into();
     }
     let message = if cfg!(target_os = "macos") && error.raw_os_error() == Some(1) {
-        "macOS blocked Cloudroom from reading this folder. Quit and reopen Cloudroom; if it keeps happening, check Cloudroom's access in System Settings > Privacy & Security.".to_owned()
+        "macOS blocked Zendo from reading this folder. Quit and reopen Zendo; if it keeps happening, check Zendo's access in System Settings > Privacy & Security.".to_owned()
     } else {
         error.to_string()
     };
@@ -1075,7 +1075,7 @@ pub(crate) fn unbase64(text: &str) -> Vec<u8> {
 }
 
 /// SHA-256 (FIPS 180-4) as lowercase hex: the app's file version, so no crate for it.
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,

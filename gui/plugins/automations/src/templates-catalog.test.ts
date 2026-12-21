@@ -155,4 +155,15 @@ describe("createTemplatesCatalog", () => {
     await reader.get({ refresh: true });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
+  it("never touches the network without an injected fetch (build 65)", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("should not be called"));
+    try {
+      const reader = createTemplatesCatalog({ kv: memoryKv().kv, appVersion: "v150" });
+      expect((await reader.get()).catalog).toEqual(BUNDLED_LOOP_TEMPLATES_CATALOG);
+      expect((await reader.get({ refresh: true })).catalog).toEqual(BUNDLED_LOOP_TEMPLATES_CATALOG);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

@@ -1,8 +1,11 @@
 const DESKTOP_RELEASE_CHANNEL_ENV_NAME = "ROOM_DESKTOP_RELEASE_CHANNEL";
 const LEGACY_DESKTOP_RELEASE_CHANNEL_ENV_NAME = "BB_DESKTOP_RELEASE_CHANNEL";
 
+// War Room: updates are disabled by pointing the feed at a dead loopback
+// address. This is a personal fork — it must never auto-update into a
+// stock upstream Cloudroom build. Rebuilds ship by hand (see build-on-mac.sh).
 export const CLOUDROOM_UPDATE_BASE_URL =
-  "https://github.com/davidondrej/cloudroom/releases/latest/download/";
+  "https://127.0.0.1:9/war-room-updates-disabled/";
 
 export function resolveDesktopReleaseChannel(env) {
   const rawChannel =
@@ -61,8 +64,8 @@ export function createDesktopReleaseConfig(channel) {
   }
 
   return {
-    appId: "dev.cloudroom.gui",
-    applicationName: "Cloudroom",
+    appId: "com.pjcroft.warroom",
+    applicationName: "Zendo",
     artifactName: "${productName}-${version}-${arch}.${ext}",
     iconFileName: "icon.png",
     linuxDesktopName: "cloudroom.desktop",
@@ -74,6 +77,6 @@ export function createDesktopReleaseConfig(channel) {
       macos: "latest-mac.yml",
       windows: "latest.yml",
     },
-    windowsInstallName: "Cloudroom",
+    windowsInstallName: "Zendo",
   };
 }

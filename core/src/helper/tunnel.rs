@@ -535,7 +535,7 @@ async fn forward(
             return deny(
                 403,
                 &format!(
-                    "Preview origin is not allowed\nCloudroom's preview helper uses this port. Open http://{expected}/ for the preview, or run your own app on another port"
+                    "Preview origin is not allowed\nZendo's preview helper uses this port. Open http://{expected}/ for the preview, or run your own app on another port"
                 ),
             );
         }

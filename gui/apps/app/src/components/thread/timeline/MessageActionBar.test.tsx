@@ -118,6 +118,101 @@ describe("MessageActionBar", () => {
     expect(onSendToMain).toHaveBeenCalledTimes(1);
   });
 
+  it("offers quick reactions and fires the picked emoji", async () => {
+    const onReact = vi.fn();
+    render(
+      <MessageActionBar
+        messageText="An answer worth reacting to."
+        alignment="start"
+        mobileActionDisplay="inline"
+        onReact={onReact}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "React to message" }),
+    );
+    const thumbsUp = await screen.findByRole("button", {
+      name: "React with 👍",
+    });
+    fireEvent.click(thumbsUp);
+    expect(onReact).toHaveBeenCalledTimes(1);
+    expect(onReact).toHaveBeenCalledWith("👍");
+  });
+
+  it("offers Humanize with a quill and fires its handler", () => {
+    const onHumanize = vi.fn();
+    const { container } = render(
+      <MessageActionBar
+        messageText="Here's a draft you can send."
+        alignment="start"
+        mobileActionDisplay="inline"
+        onReact={vi.fn()}
+        onHumanize={onHumanize}
+        onAddToChat={vi.fn()}
+        onFork={vi.fn()}
+      />,
+    );
+
+    const button = screen.getByRole("button", {
+      name: "Humanize this message",
+    });
+    expect(button.querySelector('[data-icon="Quill"]')).not.toBeNull();
+    // Beside the reactions, right after copy, as the mockup had it.
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>("button[aria-label]")]
+        .map((candidate) => candidate.getAttribute("aria-label"))
+        .filter((label) => label !== "Message actions"),
+    ).toEqual([
+      "React to message",
+      "Copy message",
+      "Humanize this message",
+      "Include context",
+      "Fork into new thread",
+    ]);
+
+    fireEvent.click(button);
+    expect(onHumanize).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Humanize reachable in the mobile overflow", () => {
+    const onHumanize = vi.fn();
+    mockMobileCoarsePointer();
+    render(
+      <MessageActionBar
+        messageText="Here's a draft you can send."
+        alignment="start"
+        mobileActionDisplay="overflow"
+        onHumanize={onHumanize}
+        onFork={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+    const content =
+      document.body.querySelector<HTMLElement>('[data-side="top"]');
+    if (!content) throw new Error("Missing mobile message action menu");
+    fireEvent.click(
+      within(content).getByRole("button", { name: /Humanize this message/ }),
+    );
+    expect(onHumanize).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no Humanize button without a handler", () => {
+    render(
+      <MessageActionBar
+        messageText="My own message."
+        alignment="end"
+        mobileActionDisplay="inline"
+        onEdit={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Humanize this message" }),
+    ).toBeNull();
+  });
+
   it("orders agent actions as copy, add, then fork", () => {
     const { container } = render(
       <MessageActionBar

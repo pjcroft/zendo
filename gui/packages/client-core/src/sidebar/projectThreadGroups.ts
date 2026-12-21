@@ -189,6 +189,14 @@ function buildSortedItems(
   return nodes.map(buildThreadItem);
 }
 
+function buildSortedChildItems(
+  nodes: ProjectThreadNode[],
+  compareThreads: ThreadComparator,
+): ProjectThreadItem[] {
+  nodes.sort((left, right) => compareThreads(left.thread, right.thread));
+  return nodes.map(buildThreadItem);
+}
+
 function buildThreadNode({
   ancestorThreadIds,
   childrenByParentId,
@@ -220,7 +228,7 @@ function buildThreadNode({
     );
   }
 
-  const children = buildSortedItems(childNodes, compareThreads);
+  const children = buildSortedChildItems(childNodes, compareThreads);
   return reuseUnchangedNode({
     thread,
     children,

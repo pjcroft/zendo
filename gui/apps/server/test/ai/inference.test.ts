@@ -217,7 +217,13 @@ describe("inferenceComplete", () => {
             timeoutMs: 5000,
           }),
         ).rejects.toMatchObject({
-          body: { code: "ai_service_auth_required", retryable: false },
+          // The service id rides along so the app can say "Codex needs
+          // sign-in" instead of showing raw text or blaming the server.
+          body: {
+            code: "ai_service_auth_required",
+            retryable: false,
+            details: { serviceId: "codex" },
+          },
           status: 502,
         });
       },

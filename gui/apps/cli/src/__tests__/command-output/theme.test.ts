@@ -16,7 +16,11 @@ describe("room-cli theme commands", () => {
   const register: CommandRegistrar = (program) =>
     registerThemeCommands(program, () => "http://server");
 
-  function stubAppearance(themeId = "dracula", faviconColor = "purple") {
+  function stubAppearance(
+    themeId = "dracula",
+    faviconColor = "purple",
+    font = "georgia",
+  ) {
     const put = vi.fn(async ({ json }) => ({
       ...json,
       customCss: null,
@@ -31,6 +35,7 @@ describe("room-cli theme commands", () => {
         appearance: {
           themeId,
           faviconColor,
+          font,
           customCss: null,
           resolvedCodeTheme: {
             dark: "pierre-dark",
@@ -44,13 +49,13 @@ describe("room-cli theme commands", () => {
     return put;
   }
 
-  it("preserves the favicon color for a theme-only update", async () => {
+  it("preserves the favicon color and font for a theme-only update", async () => {
     const put = stubAppearance();
 
     await runCommand(["theme", "set", "nord"], register);
 
     expect(put).toHaveBeenCalledWith({
-      json: { themeId: "nord", faviconColor: "purple" },
+      json: { themeId: "nord", faviconColor: "purple", font: "georgia" },
     });
   });
 
@@ -63,13 +68,14 @@ describe("room-cli theme commands", () => {
     );
 
     expect(put).toHaveBeenCalledWith({
-      json: { themeId: "nord", faviconColor: "teal" },
+      json: { themeId: "nord", faviconColor: "teal", font: "georgia" },
     });
     expect(collectLogPayloads(vi.mocked(console.log))).toEqual([
       JSON.stringify(
         {
           themeId: "nord",
           faviconColor: "teal",
+          font: "georgia",
           customCss: null,
           resolvedCodeTheme: {
             dark: "pierre-dark",
@@ -90,21 +96,58 @@ describe("room-cli theme commands", () => {
     await runCommand(["theme", "favicon", "reset"], register);
 
     expect(put).toHaveBeenNthCalledWith(1, {
-      json: { themeId: "plugin:palette:ocean", faviconColor: "blue" },
+      json: {
+        themeId: "plugin:palette:ocean",
+        faviconColor: "blue",
+        font: "georgia",
+      },
     });
     expect(put).toHaveBeenNthCalledWith(2, {
-      json: { themeId: "plugin:palette:ocean", faviconColor: "default" },
+      json: {
+        themeId: "plugin:palette:ocean",
+        faviconColor: "default",
+        font: "georgia",
+      },
     });
   });
 
-  it("resets the theme without resetting the favicon color", async () => {
+  it("resets the theme without resetting the favicon color or font", async () => {
     const put = stubAppearance("nord", "pink");
 
     await runCommand(["theme", "reset"], register);
 
     expect(put).toHaveBeenCalledWith({
-      json: { themeId: "default", faviconColor: "pink" },
+      // War Room: the fork's default palette is Catppuccin, so reset lands
+      // there, not on the upstream "default" palette.
+      json: { themeId: "catppuccin", faviconColor: "pink", font: "georgia" },
     });
+  });
+
+  it("sets and resets the font without changing the theme", async () => {
+    const put = stubAppearance("dracula", "purple", "default");
+
+    await runCommand(["theme", "font", "set", "inter"], register);
+    await runCommand(["theme", "font", "reset"], register);
+
+    expect(put).toHaveBeenNthCalledWith(1, {
+      json: { themeId: "dracula", faviconColor: "purple", font: "inter" },
+    });
+    expect(put).toHaveBeenNthCalledWith(2, {
+      json: { themeId: "dracula", faviconColor: "purple", font: "default" },
+    });
+  });
+
+  it("rejects invalid fonts before writing", async () => {
+    const put = stubAppearance();
+
+    await expect(
+      runCommand(["theme", "font", "set", "comic-sans"], register),
+    ).rejects.toThrow("process.exit:1");
+
+    expect(put).not.toHaveBeenCalled();
+    expect(collectLogLines(vi.mocked(console.error)).join("\n")).toContain(
+      "Invalid font 'comic-sans'",
+    );
   });
 
   it("rejects invalid favicon colors before writing", async () => {
@@ -130,11 +173,15 @@ describe("room-cli theme commands", () => {
     const themeHelp = await getHelpOutput(["theme"], register);
     const setHelp = await getHelpOutput(["theme", "set"], register);
     const faviconHelp = await getHelpOutput(["theme", "favicon"], register);
+    const fontHelp = await getHelpOutput(["theme", "font"], register);
 
     expect(themeHelp).toContain("favicon");
+    expect(themeHelp).toContain("font");
     expect(themeHelp).not.toContain("code-theme");
     expect(setHelp).toContain("--favicon-color <color>");
     expect(faviconHelp).toContain("set [options] <color>");
     expect(faviconHelp).toContain("reset");
+    expect(fontHelp).toContain("set [options] <font>");
+    expect(fontHelp).toContain("reset");
   });
 });

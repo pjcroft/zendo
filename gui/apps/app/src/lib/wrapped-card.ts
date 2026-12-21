@@ -275,10 +275,10 @@ function drawWordmark(ctx: CanvasRenderingContext2D, cloud: CanvasImageSource, x
   ctx.fillStyle = LIME;
   ctx.fillRect(x, baselineY - 16, 20, 20);
   ctx.drawImage(cloud, x + 1, baselineY - 15, 18, 18);
-  line(ctx, "cloudroom", x + 27, baselineY, { size: 16, weight: 650, color: ink, spacing: -0.03 });
+  line(ctx, "zendo", x + 27, baselineY, { size: 16, weight: 650, color: ink, spacing: -0.03 });
   ctx.fillStyle = LIME;
-  ctx.fillRect(x + 27 + ctx.measureText("cloudroom").width, baselineY - 3.5, 3.5, 3.5);
-  line(ctx, "cloudroom.dev/wrapped", rightX, baselineY - 1, { size: 10.5, weight: 400, color: ink, mono: true, right: true });
+  ctx.fillRect(x + 27 + ctx.measureText("zendo").width, baselineY - 3.5, 3.5, 3.5);
+  void rightX;
 }
 
 function panel(ctx: CanvasRenderingContext2D, index: number, fill: string, ink: string, label: string, labelColor: string, draw: () => void): void {
@@ -302,7 +302,6 @@ function yearlyTopModels(wrapped: Wrapped): WrappedTopModel[] {
 
 function yearlyBrag(wrapped: Wrapped): [string, string, string] {
   const cloudShare = wrapped.agents > 0 ? Math.round((wrapped.cloud / wrapped.agents) * 100) : 0;
-  if (wrapped.top !== null) return [`Top ${wrapped.top}%`, "of Cloudroom users", `RANKED BY ${wrapped.month} AGENTS STARTED`];
   if (cloudShare > 0) return [`${cloudShare}%`, "ran in the cloud", `${count(wrapped.cloud)} CLOUD AGENTS IN ${wrapped.month}`];
   return [count(wrapped.prompts), "prompts sent", `ACROSS ${count(wrapped.agents)} AGENTS IN ${wrapped.month}`];
 }
@@ -486,7 +485,7 @@ function drawYearlyCard(
       }, true);
     } else {
       line(ctx, `${count(wrapped.agents)} agents`, PAD_OUT + 40, PAD_OUT + 240, { size: 84, weight: 800, color: INK, spacing: -0.06 });
-      line(ctx, `Your ${wrapped.month} output in Cloudroom.`, PAD_OUT + 40, PAD_OUT + 292, { size: 24, weight: 600, color: "#4E4B43" });
+      line(ctx, `Your ${wrapped.month} output in Zendo.`, PAD_OUT + 40, PAD_OUT + 292, { size: 24, weight: 600, color: "#4E4B43" });
     }
     return;
   }
@@ -851,10 +850,9 @@ export function drawWrappedCard(
         ctx.restore();
       }
     });
-    // The brag box: the rank when the website knows it, else the cloud share.
+    // The brag box: the cloud share, from this computer's own history (build 65).
     const cloudShare = wrapped.agents > 0 ? Math.round((wrapped.cloud / wrapped.agents) * 100) : 0;
-    const [big, small] = wrapped.top !== null ? [`Top ${wrapped.top}%`, "of Cloudroom users"]
-      : cloudShare > 0 ? [`${cloudShare}%`, "ran in the cloud"]
+    const [big, small] = cloudShare > 0 ? [`${cloudShare}%`, "ran in the cloud"]
       : [count(wrapped.prompts), "prompts sent"];
     const top = PANEL_H - 160;
     ctx.fillStyle = INK;

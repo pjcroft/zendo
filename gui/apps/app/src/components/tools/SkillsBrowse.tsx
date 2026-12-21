@@ -62,7 +62,7 @@ function RegistrySkillActions({
   }
   return (
     <ResourceInstallControl
-      accessibleLabel={`Add ${skillName} to Cloudroom`}
+      accessibleLabel={`Add ${skillName} to Zendo`}
       label="Add"
       icon="Plus"
       pendingLabel="Adding"
@@ -79,6 +79,9 @@ function RegistrySkillActions({
 }
 
 // David's most-used public skills, pinned above the skills.sh list (David, 2026-12-05).
+// War Room tweak #12: dormant in War Room — the Skills page is pinned to
+// "My skills" (SkillsLibrary.tsx), so this starter pack is never fetched or
+// rendered. Kept for restore.
 export const FEATURED_SKILLS_REPOSITORY = "davidondrej/skills";
 export const FEATURED_SKILLS: readonly {
   id: string;

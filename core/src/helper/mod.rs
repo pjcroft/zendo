@@ -30,7 +30,7 @@ const PAIR: Duration = Duration::from_secs(60);
 // Show only problems that outlast the next minute's sandbox list (net::AWAKE + 15 s).
 const PROBLEM: Duration = Duration::from_secs(75);
 const LOGIN_ITEMS: &str =
-    "Wait a minute, or allow Cloudroom in System Settings > General > Login Items";
+    "Wait a minute, or allow Zendo in System Settings > General > Login Items";
 // Runs the helper under the signed Cloudroom app, so macOS applies Cloudroom's Desktop/Documents/Downloads permission.
 const LAUNCHER: &str = "const e={...process.env};delete e.ELECTRON_RUN_AS_NODE;\
 const c=require('child_process').spawn(process.argv[1],process.argv.slice(2),{stdio:'inherit',env:e});\

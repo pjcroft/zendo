@@ -50,6 +50,24 @@ export type ThreadTimelineSendToMainMessageHandler = (
   target: ThreadTimelineSendToMainMessageTarget,
 ) => void;
 
+export interface ThreadTimelineReactMessageTarget {
+  emoji: string;
+  messageText: string;
+}
+
+export type ThreadTimelineReactMessageHandler = (
+  target: ThreadTimelineReactMessageTarget,
+) => void;
+
+export interface ThreadTimelineHumanizeMessageTarget {
+  /** The tapped reply exactly as it was sent, so the agent revises that version. */
+  messageText: string;
+}
+
+export type ThreadTimelineHumanizeMessageHandler = (
+  target: ThreadTimelineHumanizeMessageTarget,
+) => void;
+
 /** Set when the text comes from a chat message; `messageNumber` counts user and agent messages from 1. */
 export interface ThreadTimelineAddToChatSource {
   messageNumber: number | null;

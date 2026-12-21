@@ -66,12 +66,12 @@ export function pluginIsLocalSource(plugin: PluginListItem): boolean {
 }
 
 export function pluginRemovalLabel(plugin: PluginListItem): string {
-  return pluginIsLocalSource(plugin) ? "Remove from Cloudroom" : "Uninstall";
+  return pluginIsLocalSource(plugin) ? "Remove from Zendo" : "Uninstall";
 }
 
 export function pluginRemovalDescription(plugin: PluginListItem): string {
   return pluginIsLocalSource(plugin)
-    ? `Remove "${plugin.id}" from Cloudroom and delete its settings, secrets, and schedules? Its source files stay on disk. To move it to another directory, install the new path instead; that keeps its settings.`
+    ? `Remove "${plugin.id}" from Zendo and delete its settings, secrets, and schedules? Its source files stay on disk. To move it to another directory, install the new path instead; that keeps its settings.`
     : `Uninstall "${plugin.id}" and delete its managed files, settings, secrets, and schedules?`;
 }
 
@@ -158,7 +158,7 @@ export function CatalogPluginDetailBanner({
     <DetailBanner
       tone="warning"
       icon="AlertTriangle"
-      title="Update Cloudroom to install this plugin"
+      title="Update Zendo to install this plugin"
       detail={entry.incompatibleReason}
     />
   );
@@ -273,7 +273,7 @@ export function PluginDetail({
   const updatesWithRoom = plugin.source.startsWith("builtin:");
   const installedAt = sourceQuery.data?.installedAt ?? null;
   const installedValue = updatesWithRoom
-    ? "Updates with Cloudroom"
+    ? "Updates with Zendo"
     : installedAt !== null
       ? formatAbsoluteDate(installedAt)
       : hasUpdateManagement && sourceQuery.isPending
@@ -313,9 +313,9 @@ export function PluginDetail({
       tone: "destructive" as const,
       disabled: pending || plugin.provenance === "builtin",
       disabledReason: plugin.alwaysEnabled
-        ? "Built into Cloudroom; always on."
+        ? "Built into Zendo; always on."
         : plugin.provenance === "builtin"
-          ? "Included with Cloudroom; disable this plugin instead."
+          ? "Included with Zendo; disable this plugin instead."
           : undefined,
       onSelect: () => onDelete(plugin),
     },

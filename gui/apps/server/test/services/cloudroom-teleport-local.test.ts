@@ -577,3 +577,27 @@ it.skipIf(process.platform !== "linux")("Teleport to Local lands a Cloud-only ed
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform !== "linux")("Teleport packs a chat's own folder whole, initial Git commit included, and never /code", async () => {
+  const home = await mkdtemp(join(tmpdir(), "teleport-chat-"));
+  try {
+    const chat = join(home, "code", ".chats", "cr_one");
+    const sibling = join(home, "code", "Other");
+    const mac = join(home, "mac");
+    await mkdir(chat, { recursive: true }); await mkdir(sibling, { recursive: true }); await mkdir(mac);
+    spawnSync("git", ["init", "-q", chat]);
+    await writeFile(join(chat, "committed.md"), "initial\n");
+    spawnSync("git", ["-C", chat, "add", "."]);
+    spawnSync("git", ["-C", chat, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "initial"]);
+    await writeFile(join(chat, "loose.md"), "loose\n");
+    await mkdir(join(chat, ".cloudroom")); await writeFile(join(chat, ".cloudroom", "history.md"), "service\n");
+    await writeFile(join(sibling, "other.md"), "other\n");
+    const changes = await cloudChanges(localCloud(home), chat, null, 0);
+    await applyChanges(mac, changes.archive, "run", null);
+    expect(readFileSync(join(mac, "committed.md"), "utf8")).toBe("initial\n");
+    expect(readFileSync(join(mac, "loose.md"), "utf8")).toBe("loose\n");
+    expect(existsSync(join(mac, "other.md"))).toBe(false);
+    expect(existsSync(join(mac, ".git"))).toBe(false);
+    await expect(cloudChanges(localCloud(home), "/code", null, 0)).rejects.toThrow("Give it a folder first");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

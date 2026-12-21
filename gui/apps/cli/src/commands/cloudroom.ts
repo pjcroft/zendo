@@ -10,7 +10,7 @@ import { action } from "../action.js";
 import { createCliRoomSdk } from "../client.js";
 import { resolveContextThreadId } from "../context-env.js";
 import { resolveLocalHostId } from "../daemon.js";
-import { outputJson, requireThreadIdOrSelf, type JsonOutputOptions } from "./helpers.js";
+import { outputJson, type JsonOutputOptions } from "./helpers.js";
 import { VPS_HINT_TIMEOUT_MS, vpsDiskLine } from "./machine.js";
 
 /** VM paths may start with ~ (the agent home); everything else stays literal. */
@@ -290,9 +290,9 @@ export function registerImportCommands(program: Command, getUrl: () => string): 
     }));
 }
 
-/** Agents send Cloudroom feedback straight to David (ADR 0158). `report` is the old hidden name. Prints {"sent":false} while it is off in Settings. */
+/** Build 65: feedback only appends to a local log on this computer. Nothing is sent anywhere, so it always prints {"sent":false}. `report` is the old hidden name. */
 export function registerFeedbackCommand(program: Command, getUrl: () => string, name: "feedback" | "report"): void {
-  program.command(`${name} <message>`, { hidden: name === "report" }).description("Send David, Cloudroom's founder, a bug, friction, or idea: what happened and the exact error, up to 4,000 characters. No secrets or code.")
+  program.command(`${name} <message>`, { hidden: name === "report" }).description("Save a Zendo bug or idea to the local log on this computer. Nothing leaves the machine. Up to 4,000 characters; no secrets or code.")
     .action(action(async (message: string) => {
       console.log(JSON.stringify(await createCliRoomSdk(getUrl()).cloudroom.reportBug({ message, threadId: resolveContextThreadId() })));
     }));
@@ -574,122 +574,29 @@ function registerVpsCommands(group: Command, getUrl: () => string): void {
     }));
 }
 
-const TELEPORT_DONE = ["complete", "cancelled", "error"];
-
 export function registerTeleportSubcommand(
   parent: Command,
-  getUrl: () => string,
-  { autoTarget }: { autoTarget: boolean },
+  _getUrl: () => string,
+  _options: { autoTarget: boolean },
 ): void {
+  // Build 72 removed Teleport. The command stays only so an agent or
+  // an old skill that still calls it gets a plain answer instead of
+  // a 404 or, worse, silence.
   parent
     .command("teleport [thread-id]")
-    .description(
-      autoTarget
-        ? `Move a thread between ${THIS_COMPUTER} and Cloud without losing its conversation or work. With no --to, moves to the opposite side. Self-teleport waits until the current turn ends`
-        : `Move a local Codex, Pi, Claude Code, opencode, or Antigravity thread to Cloud without changing its conversation. Checks first that Cloud can run the same model and effort. Use --to local (or --to-local) to bring a Cloud Codex, Pi, Claude Code, opencode, Antigravity, or Cursor thread back to ${THIS_COMPUTER}`,
-    )
-    .option("--self", "Target the current thread (from ROOM_THREAD_ID)")
-    .option("--to <target>", "Direction: local or cloud")
-    .option("--to-local", `Move a Cloud thread back to ${THIS_COMPUTER} with its conversation and code changes`)
-    .option("--cancel", "Cancel before cloud execution starts")
-    .option("--status", "Read transfer progress without changing it")
-    .option("--check", "Check whether Teleport would work, without moving anything")
-    .option("--model <model>", "Run in Cloud on this model instead (requires --reasoning)")
-    .option("--reasoning <level>", "Reasoning level for --model")
-    .option("--wait", "Wait until the transfer completes, is cancelled, or fails")
-    .option("--timeout <seconds>", "Stop waiting after this many seconds (with --wait)", "600")
-    .option("--json", "Print JSON")
-    .action(action(async (
-      id: string | undefined,
-      options: JsonOutputOptions & {
-        self?: boolean;
-        to?: string;
-        toLocal?: boolean;
-        cancel?: boolean;
-        status?: boolean;
-        model?: string;
-        reasoning?: string;
-        wait?: boolean;
-        timeout: string;
-        check?: boolean;
-      },
-    ) => {
-      const threadId = requireThreadIdOrSelf(id, options);
-      const rawTo = options.to?.trim().toLowerCase();
-      if (rawTo !== undefined && rawTo !== "local" && rawTo !== "cloud") {
-        throw new Error("Use --to local or --to cloud.");
-      }
-      if (rawTo === "cloud" && options.toLocal) {
-        throw new Error("Use either --to cloud or --to local, not both.");
-      }
-      const explicitTarget: "local" | "cloud" | undefined =
-        rawTo === "local" || options.toLocal ? "local" : rawTo === "cloud" ? "cloud" : undefined;
-
-      const sdk = createCliRoomSdk(getUrl());
-      const cloudOnlyFlag = Boolean(options.cancel || options.status || options.check);
-      if (explicitTarget === "local" && cloudOnlyFlag) {
-        throw new Error("--check, --status, and --cancel apply to Teleport to Cloud.");
-      }
-
-      let toLocal = explicitTarget === "local";
-      if (!explicitTarget && autoTarget && !cloudOnlyFlag) {
-        const thread = await sdk.threads.get({ threadId });
-        toLocal = thread.executionTarget === "cloud";
-      }
-
-      if (toLocal) {
-        if (options.model || options.reasoning) {
-          throw new Error("--model and --reasoning only apply to Teleport to Cloud.");
-        }
-        const moved = await sdk.cloudroom.teleportLocal(threadId);
-        if (!outputJson(options, moved)) {
-          console.log(
-            `Moved to ${THIS_COMPUTER}.${moved.conflicts ? ` ${moved.conflicts} changed files were kept in both versions; cloud copies are in .cloudroom/teleport/.` : ""}`,
-          );
-        }
-        return;
-      }
-
-      if (Boolean(options.model) !== Boolean(options.reasoning)) throw new Error("Use --model and --reasoning together.");
-      const choice = options.model && options.reasoning ? { model: options.model, reasoning: options.reasoning } : undefined;
-      if (options.check) {
-        const checked = await sdk.cloudroom.teleportCheck(threadId, choice);
-        if (!outputJson(options, checked)) console.log([`Ready: Cloud can run ${checked.model} at ${checked.reasoning} effort.`, ...checked.warnings].join("\n"));
-        return;
-      }
-      const timeoutSeconds = Number(options.timeout);
-      if (!(timeoutSeconds > 0)) throw new Error("--timeout must be a positive number of seconds.");
-      const isSelf = resolveContextThreadId() === threadId;
-      const startOptions = !options.cancel && isSelf ? (choice ? { ...choice, defer: true } : { defer: true }) : choice;
-      let result = options.status
-        ? await sdk.cloudroom.teleportStatus(threadId)
-        : await sdk.cloudroom.teleport(threadId, options.cancel ? "cancel" : "start", startOptions);
-      if (result && "deferred" in result && result.deferred) {
-        if (!outputJson(options, result)) {
-          console.log(
-            options.cancel
-              ? "Deferred Teleport cancelled."
-              : "Teleport to Cloud queued for when this turn ends. End your turn now; Cloudroom will move this thread to Cloud once your turn finishes.",
-          );
-        }
-        return;
-      }
-      if (options.wait) result = await waitForTeleport(() => sdk.cloudroom.teleportStatus(threadId), result, timeoutSeconds * 1000, options.json === true);
-      if (!outputJson(options, result)) console.log(result ? `${result.phase}: ${result.completed}/${result.total} files${result.error ? `\n${result.error}` : ""}${result.phase === "complete" ? "\nRunning in cloud. You can close your laptop." : ""}${options.wait && !TELEPORT_DONE.includes(result.phase) ? "\nStill running. Check with --status." : ""}` : "No Teleport transfer.");
-      if (options.wait && result?.phase !== (options.cancel ? "cancelled" : "complete")) process.exitCode = 1;
+    .description("Removed in build 72. Threads run on the server; linked folders bring the files back to the Mac.")
+    .option("--self", "Ignored")
+    .option("--to <target>", "Ignored")
+    .option("--to-local", "Ignored")
+    .option("--cancel", "Ignored")
+    .option("--status", "Ignored")
+    .option("--check", "Ignored")
+    .option("--model <model>", "Ignored")
+    .option("--reasoning <level>", "Ignored")
+    .option("--wait", "Ignored")
+    .option("--timeout <seconds>", "Ignored")
+    .option("--json", "Ignored")
+    .action(action(async () => {
+      throw new Error("Teleport was removed in build 72. Threads run on the server, where both Macs can see them; a linked folder brings the files back to the Mac. Nothing was moved.");
     }));
-}
-
-async function waitForTeleport<T extends { phase: string }>(read: () => Promise<T | null>, first: T | null, timeoutMs: number, quiet: boolean): Promise<T | null> {
-  const deadline = Date.now() + timeoutMs;
-  let progress = first;
-  const say = (next: T | null) => { if (!quiet && next && !TELEPORT_DONE.includes(next.phase)) console.log(`${next.phase}…`); };
-  say(progress);
-  while (progress && !TELEPORT_DONE.includes(progress.phase) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    const next = await read();
-    if (next?.phase !== progress.phase) say(next);
-    progress = next;
-  }
-  return progress;
 }

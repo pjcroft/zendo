@@ -7,7 +7,7 @@ import { STATE_CHANNEL, type Invite, type Person, type SharedMessage, type Share
 
 // Shared projects (docs/scopes/shared-projects.md): "Share project" in every project's menu, the page it opens, the
 // lock button on threads in shared projects, and the invite card in the sidebar.
-const PAGE = "share", BILLING_URL = "https://www.cloudroom.dev/billing?from=shared_projects";
+const PAGE = "share";
 const button = "inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs disabled:opacity-50 enabled:hover:bg-muted";
 const primary = "inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50";
 const card = "overflow-hidden rounded-xl border border-border bg-surface-raised";
@@ -69,7 +69,6 @@ function ShareProjectPage({ projectId }: { projectId: string }) {
             {limit?.max === 0 ? (
               <div className={`${card} flex items-center justify-between gap-3 px-4 py-3`}>
                 <span className="text-sm">Sharing a project needs a paid plan. The people you invite don't need one.</span>
-                <button type="button" className={primary} onClick={() => navigate.openUrl(BILLING_URL)}>See plans</button>
               </div>
             ) : (
               <form onSubmit={(event) => void invite(event)} className={`${card} space-y-2 px-4 py-3`}>
@@ -90,8 +89,7 @@ function ShareProjectPage({ projectId }: { projectId: string }) {
                   <button type="submit" className={primary} disabled={busy || full || !email.trim()}>Share</button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {full ? `${limit.used} of ${limit.max} shares used. Remove one, or ` : "They get an email, and accept in the Cloudroom app."}
-                  {full && <button type="button" className="underline hover:text-foreground" onClick={() => navigate.openUrl(BILLING_URL)}>upgrade for more</button>}
+                  {full ? `${limit.used} of ${limit.max} shares used. Remove one to share again` : "They get an email, and accept in the Cloudroom app."}
                   {full ? "." : limit && limit.max !== null ? ` ${limit.used} of ${limit.max} shares used.` : ""}
                 </p>
               </form>

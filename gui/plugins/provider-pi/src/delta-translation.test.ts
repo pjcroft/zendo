@@ -2003,6 +2003,31 @@ describe("pi delta translation equivalence", () => {
   });
 
   it.each([
+    '404 {"error":{"message":"No endpoints found for meta/muse-spark-1.3-contributor.","code":"model_not_found"}}',
+    '404: {"error":{"message":"Model meta/gone not found","code":404}}',
+    "Unknown model: meta/gone",
+  ])("tags a dead model model_not_found, so no retry replays it: %s", (detail) => {
+    const harness = createHarness();
+    harness.translate(loadFixture("agent-start.json"));
+    // Pi retries inside its own CLI; both attempts carry the tag.
+    for (const willRetry of [true, false]) {
+      expect(
+        harness.translate(createPiAgentErrorEvent(detail, willRetry)),
+      ).toContainEqual(
+        expect.objectContaining({
+          type: "provider/error",
+          detail,
+          errorInfo: {
+            category: "bad-request",
+            providerCode: "model_not_found",
+            httpStatusCode: detail.startsWith("404") ? 404 : null,
+          },
+        }),
+      );
+    }
+  });
+
+  it.each([
     '400: {"code":400,"message":"request (33235 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error"}',
     '400: {"message":"the prompt is longer than the context length currently available to the model; shorten the prompt","type":"invalid_request_error"}',
     "Context size has been exceeded.",

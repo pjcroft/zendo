@@ -27,8 +27,11 @@ import {
   getThread,
   listThreadIdsWithLatestHostDaemonRestartInterruption,
   listThreadTurnInterruptionEventStates,
+  getProject,
   markThreadDeleted,
   markThreadStorageDeleted,
+  purgeThreadRows,
+  recordDeletedThread,
   runAfterTransactionCommit,
   threads,
   type DbConnection,
@@ -101,6 +104,7 @@ import {
   carriesCustomInstructions,
   markCustomInstructionsLost,
 } from "./custom-instructions.js";
+import { markModeInstructionsLost } from "./thread-modes.js";
 import { ApiError } from "../../errors.js";
 import { DEFAULT_ENVIRONMENT_PROVIDER_ID } from "../environments/environment-provider-ids.js";
 import { ensureHostSessionReadyForWork } from "../hosts/host-lifecycle.js";
@@ -143,6 +147,8 @@ import { scheduleThreadProvisioningAdvance } from "./thread-provisioning.js";
 import { pendingImportFork } from "./thread-fork-history.js";
 import { isPreStartThreadStatus } from "./thread-status.js";
 import { deleteLocalChatFileCopies } from "./thread-storage.js";
+import { captureGone, directBinding, syncRow } from "../cloudroom/core-meta.js";
+import { deleteThreadAttachments } from "../projects/attachments.js";
 import { settleDanglingBackgroundTasksForStoppedThreadInTransaction } from "./background-task-reconciliation.js";
 
 type ThreadStartCommand = Awaited<ReturnType<typeof buildThreadStartCommand>>;
@@ -912,6 +918,7 @@ function settleThreadCommandFailure(
   // The failed message may never have reached the agent, so the next one carries the custom instructions again.
   if (carriesCustomInstructions(args.command.input)) {
     markCustomInstructionsLost(args.deps.db, thread.id);
+    markModeInstructionsLost(args.deps.db, thread.id);
   }
   if (
     args.command.type === "turn.submit" &&
@@ -1016,6 +1023,7 @@ export function settleThreadStartCommandResult(
       if (queued === null) return emptyCommandResultSideEffects();
       if (carriesCustomInstructions(args.command.input)) {
         markCustomInstructionsLost(args.deps.db, thread.id);
+        markModeInstructionsLost(args.deps.db, thread.id);
       }
       postCommitActions.push({
         run: (deps) => {
@@ -1142,6 +1150,7 @@ export function settleTurnSubmitCommandResult(
       args.deps.hub.notifyThread(thread.id, ["events-appended"]);
       if (carriesCustomInstructions(args.command.input)) {
         markCustomInstructionsLost(args.deps.db, thread.id);
+        markModeInstructionsLost(args.deps.db, thread.id);
       }
       const queued = requeueRefusedTurnRequest(args.deps, {
         requestId: args.command.requestId,
@@ -1366,19 +1375,112 @@ export function requestThreadStorageDeletion(
     });
 }
 
-export function deleteThreadOnMac(deps: AppDeps, thread: Thread): void {
+/** The ledger entry for a delete, under every ID sync might later offer
+ *  the thread back as. The local ID alone isn't enough: a thread this Mac
+ *  adopted under its own ID is known to the Core by a canonical one, and
+ *  the purge below removes the sync row that mapped the two. The session ID
+ *  covers a binding sync hasn't reconciled yet. */
+function recordDeletedThreadIds(deps: Pick<AppDeps, "db">, threadId: string, deletedAt?: number): void {
+  const ids = new Set<string>([threadId]);
+  const synced = syncRow(deps.db, threadId);
+  if (synced?.coreThreadId) ids.add(synced.coreThreadId);
+  const saved = directBinding(deps.db, threadId);
+  if (saved?.sessionId) ids.add(saved.sessionId);
+  for (const id of ids) recordDeletedThread(deps.db, id, deletedAt);
+}
+
+/**
+ * Real delete on this Mac. The thread's content goes now — rows, history journal, search index,
+ * cloud cache, attachments nobody else references, cached chat images — online or off, and whatever
+ * hasn't confirmed yet doesn't hold the content hostage. Two things may outlive the call, neither of
+ * them readable: the outbox tombstone (an ID, so the Core and the other Mac learn about it), and for
+ * a thread with a host environment a blanked skeleton row, so the sweep keeps asking the daemon to
+ * remove its thread-storage folder and the row itself goes when the daemon confirms. A worktree
+ * isn't touched here at all: it may hold work no thread owns, and its existing retirement sweep
+ * decides when it's due, exactly as it did before.
+ *
+ * Resolves once the attachment files are gone; the database half is already done when it returns
+ * the promise, so callers that don't await still delete at once.
+ */
+export function deleteThreadOnMac(deps: AppDeps, thread: Thread): Promise<void> {
+  const current = getThread(deps.db, thread.id);
+  // Build 56: the ledger entry lands first, for every target — children,
+  // auto-deletes and Core-driven removals all come through here — so no
+  // window exists where the row is gone but a retry can't be answered.
+  recordDeletedThreadIds(deps, thread.id);
+  if (!current) return Promise.resolve();
   const deleted = markThreadDeleted(deps.db, deps.hub, { threadId: thread.id });
   if (deleted) emitPluginThreadDeleted(deleted);
   void stopSharingDeleted(deps);
-  cancelAbandonedProviderCreations(deps, thread.id);
-  deps.terminalSessions.closeDeletedThreadTerminals({ threadId: thread.id });
-  requestThreadStorageDeletion(
-    deps,
-    thread,
-    thread.environmentId === null
-      ? null
-      : getEnvironment(deps.db, thread.environmentId),
+  return purgeDeletedThreadContent(deps, current);
+}
+
+function purgeDeletedThreadContent(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+  current: Thread,
+): Promise<void> {
+  // References are read before anything is purged; the files themselves go asynchronously.
+  const attachments = deleteThreadAttachments(deps, {
+    projectId: current.projectId,
+    threadId: current.id,
+  }).then(
+    () => undefined,
+    () => undefined,
   );
+  cancelAbandonedProviderCreations(deps, current.id);
+  deps.terminalSessions.closeDeletedThreadTerminals({ threadId: current.id });
+  const environment =
+    current.environmentId === null
+      ? null
+      : getEnvironment(deps.db, current.environmentId);
+  if (environment) {
+    // The daemon stops the runtime before it removes the storage, so this goes out first.
+    requestThreadStorageDeletion(deps, current, environment);
+  } else {
+    deps.pendingInteractions.interruptPendingInteractionsForThreadIds({
+      threadIds: [current.id],
+      reason: "thread-deleted",
+    });
+    deleteLocalChatFileCopies(deps, current.id);
+  }
+  purgeThreadRows(deps.db, deps.hub, {
+    skeleton: environment !== null && deps.db.select({ at: threads.storageDeletedAt }).from(threads).where(eq(threads.id, current.id)).get()?.at == null,
+    threadId: current.id,
+  });
+  checkpointAfterPurge(deps);
+  return attachments;
+}
+
+/** The WAL keeps the pages a purge just zeroed in the main file, so a delete isn't finished on disk
+ *  until the checkpoint truncates it. Deletes are rare and the checkpoint is the cheap kind. */
+function checkpointAfterPurge(deps: Pick<AppDeps, "db" | "logger">): void {
+  try {
+    deps.db.$client.pragma("wal_checkpoint(TRUNCATE)");
+  } catch (error) {
+    deps.logger.warn({ err: error }, "Could not checkpoint the database after a thread purge");
+  }
+}
+
+/**
+ * Threads deleted before delete was real. A soft-deleted row that never finished its old cleanup —
+ * a daemon that was offline, provider work still pending, a duplicate the sync merge marked — still
+ * holds its whole conversation, and the sweep that retries storage deletion now purges the content
+ * on its way past. A direct-Core binding gets its tombstone first, because the backfill that used to
+ * speak for pre-sync deletes reads exactly the row this is about to blank. Threads in a project
+ * that's being deleted are left alone: that flow archives Cloud threads rather than deleting them,
+ * and it owns their timing.
+ */
+export function purgeLegacyDeletedThread(
+  deps: LoggedPendingInteractionWorkSessionDeps,
+  threadId: string,
+): Promise<void> {
+  const thread = getThread(deps.db, threadId);
+  if (!thread || thread.deletedAt === null) return Promise.resolve();
+  if (getProject(deps.db, thread.projectId)?.deletedAt) return Promise.resolve();
+  recordDeletedThreadIds(deps, threadId, thread.deletedAt);
+  const saved = directBinding(deps.db, threadId);
+  if (saved?.sessionId) captureGone(deps.db, threadId, "deleted", saved.sessionId);
+  return purgeDeletedThreadContent(deps, thread);
 }
 
 /**

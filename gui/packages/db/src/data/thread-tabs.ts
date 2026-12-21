@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { DbConnection } from "../connection.js";
 import { threadTabs } from "../schema.js";
+import { jsonDocumentsEqual } from "./json-equal.js";
 
 export interface StoredThreadTabs {
   revision: number;
@@ -9,6 +10,7 @@ export interface StoredThreadTabs {
 
 export type ReplaceThreadTabsResult =
   | { outcome: "updated"; revision: number }
+  | { outcome: "unchanged"; revision: number }
   | { outcome: "conflict"; revision: number };
 
 export function getStoredThreadTabs(
@@ -37,7 +39,7 @@ export function replaceStoredThreadTabs(
 ): ReplaceThreadTabsResult {
   return db.transaction((tx) => {
     const current = tx
-      .select({ revision: threadTabs.revision })
+      .select({ revision: threadTabs.revision, tabsJson: threadTabs.tabsJson })
       .from(threadTabs)
       .where(eq(threadTabs.threadId, args.threadId))
       .get();
@@ -46,6 +48,12 @@ export function replaceStoredThreadTabs(
       return { outcome: "conflict", revision: currentRevision };
     }
 
+    // Build 56: the same tabs again keep their revision and earn no
+    // broadcast. Clients re-save on every layout settle, and each save
+    // used to invalidate every other surface.
+    if (current && jsonDocumentsEqual(current.tabsJson, args.tabsJson)) {
+      return { outcome: "unchanged", revision: currentRevision };
+    }
     const revision = currentRevision + 1;
     const updatedAt = Date.now();
     tx.insert(threadTabs)

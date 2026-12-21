@@ -331,7 +331,7 @@ fn expand_with(
     }
     if !missing.is_empty() {
         sections.push(format!(
-            "The user selected {}, but Cloudroom could not load it on this machine. If the project is still being copied here, wait briefly, then read its SKILL.md from .claude/skills/. Otherwise the skill is probably only on the user's computer: tell the user and ask before copying it over. Answer the request either way.",
+            "The user selected {}, but Zendo could not load it on this machine. If the project is still being copied here, wait briefly, then read its SKILL.md from .claude/skills/. Otherwise the skill is probably only on the user's computer: tell the user and ask before copying it over. Answer the request either way.",
             missing.join(", ")
         ));
     }

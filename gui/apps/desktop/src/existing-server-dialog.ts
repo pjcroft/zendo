@@ -48,7 +48,7 @@ export function formatStartedAt(startedAt: string, now: Date): string {
 }
 
 export function formatSurface(surface: string): string {
-  return surface === "desktop" ? "the Cloudroom desktop app" : "a terminal";
+  return surface === "desktop" ? "the Zendo desktop app" : "a terminal";
 }
 
 function buildDetailRows(args: {
@@ -104,7 +104,7 @@ export function renderExistingServerDialogHtml(
     : "";
   const introText = canReplace
     ? "This app can use the copy that is already running, or you can stop it and start a new one."
-    : "This app can use the copy that is already running. Cloudroom cannot identify that copy, so it cannot stop it for you.";
+    : "This app can use the copy that is already running. Zendo cannot identify that copy, so it cannot stop it for you.";
 
   return `<!doctype html>
 <html>
@@ -179,7 +179,7 @@ export function openExistingServerDialog(
   const dialogWindow = createDesktopDialogWindow({
     parentWindow: args.parentWindow,
     preloadPath: args.preloadPath,
-    title: "Cloudroom is already running",
+    title: "Zendo is already running",
     width: 460,
   });
 

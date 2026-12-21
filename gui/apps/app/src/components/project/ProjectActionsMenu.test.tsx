@@ -33,6 +33,15 @@ vi.mock("@/hooks/queries/thread-queries", async (importOriginal) => ({
   useThreads: () => ({ data: undefined }),
 }));
 
+const mockUpdateProject = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  isPending: false,
+}));
+
+vi.mock("@/hooks/mutations/project-mutations", () => ({
+  useUpdateProject: () => mockUpdateProject,
+}));
+
 vi.mock("./ProjectActionsProvider", () => ({
   useProjectActions: () => mockProjectActions,
 }));
@@ -81,6 +90,60 @@ describe("ProjectActionsMenu", () => {
     );
 
     expect(mockProjectActions.requestDelete).toHaveBeenCalledWith(project);
+  });
+
+  it("sets a project's standing Short and Lean defaults, checked when it says nothing", async () => {
+    render(
+      <MemoryRouter>
+        <ProjectActionsMenu
+          project={makeProjectResponse({
+            shortModeDefault: null,
+            leanModeDefault: false,
+          })}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Test project actions" }),
+      { button: 0 },
+    );
+    const short = await screen.findByRole("menuitemcheckbox", {
+      name: "New threads start Short",
+    });
+    const lean = screen.getByRole("menuitemcheckbox", {
+      name: "New threads start Lean",
+    });
+    expect(short.getAttribute("aria-checked")).toBe("true");
+    expect(lean.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(short);
+    expect(mockUpdateProject.mutate).toHaveBeenCalledWith({
+      id: "proj_test",
+      shortModeDefault: false,
+    });
+    // The menu stays open, so both can be set in one visit.
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "New threads start Lean" }),
+    );
+    expect(mockUpdateProject.mutate).toHaveBeenCalledWith({
+      id: "proj_test",
+      leanModeDefault: true,
+    });
+  });
+
+  it("offers the personal project no defaults it couldn't save", async () => {
+    render(
+      <MemoryRouter>
+        <ProjectActionsMenu
+          project={makeProjectResponse({ kind: "personal" })}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Test project actions" }),
+      { button: 0 },
+    );
+    await screen.findByRole("menuitem", { name: "Rename" });
+    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
   });
 
   it("focuses Cancel, not Delete, when the delete dialog opens", async () => {

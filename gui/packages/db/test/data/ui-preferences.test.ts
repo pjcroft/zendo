@@ -76,7 +76,7 @@ describe("ui preferences data", () => {
         key: "sidebar.chronologicalSort",
         valueJson: '"alpha"',
       }),
-    ).toEqual({ revision: 1 });
+    ).toEqual({ changed: true, revision: 1 });
     replaceStoredUiPreference(db, {
       expectedRevision: 1,
       key: "sidebar.chronologicalSort",
@@ -87,7 +87,7 @@ describe("ui preferences data", () => {
         key: "sidebar.chronologicalSort",
         valueJson: '"updated"',
       }),
-    ).toEqual({ revision: 3 });
+    ).toEqual({ changed: true, revision: 3 });
     expect(listStoredUiPreferences(db)).toEqual([
       {
         key: "sidebar.chronologicalSort",

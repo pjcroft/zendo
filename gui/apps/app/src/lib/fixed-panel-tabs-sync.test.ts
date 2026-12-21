@@ -27,11 +27,28 @@ import {
 } from "@/components/right-panel/store/panel-atoms";
 import { RoomHttpError } from "./sdk";
 import { setCachedThreadTabs } from "@/hooks/cache-owners/thread-tabs-cache-owner";
-import { scheduleThreadTabsPersistence } from "./thread-tabs-sync";
+import {
+  scheduleLocalThreadTabsMigration,
+  scheduleThreadTabsPersistence,
+} from "./thread-tabs-sync";
 
 const apiMocks = vi.hoisted(() => ({
   getThreadTabs: vi.fn(),
   updateThreadTabs: vi.fn(),
+}));
+
+const toastMocks = vi.hoisted(() => ({
+  error: vi.fn(),
+}));
+
+vi.mock("@/components/ui/app-toast", () => ({
+  appToast: {
+    dismiss: vi.fn(),
+    error: toastMocks.error,
+    info: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+  },
 }));
 
 vi.mock("./sdk", async (importOriginal) => {
@@ -69,6 +86,7 @@ afterEach(() => {
   cleanup();
   apiMocks.getThreadTabs.mockReset();
   apiMocks.updateThreadTabs.mockReset();
+  toastMocks.error.mockReset();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -448,6 +466,113 @@ describe("fixed panel tab server sync", () => {
         concurrentTab,
       ]);
     });
+    expect(apiMocks.updateThreadTabs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("thread tabs sync failure handling", () => {
+  it("retries a transport failure quietly and never toasts when the retry lands", async () => {
+    const threadId = "sync-transport-retry";
+    const savedTab = createThreadInfoFixedPanelTab();
+    const queryClient = createTestQueryClient();
+    setCachedThreadTabs(queryClient, threadId, { revision: 2, tabs: [] });
+    apiMocks.updateThreadTabs
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ revision: 3, tabs: [savedTab] });
+
+    scheduleThreadTabsPersistence({
+      previousTabs: [],
+      queryClient,
+      tabs: [savedTab],
+      threadId,
+    });
+
+    await waitFor(
+      () => expect(apiMocks.updateThreadTabs).toHaveBeenCalledTimes(2),
+      { timeout: 5_000 },
+    );
+    // Give the failure path a chance to fire if it were going to.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it("retries the local-tabs migration after a transport failure too", async () => {
+    const threadId = "sync-migration-retry";
+    const savedTab = createThreadInfoFixedPanelTab();
+    const queryClient = createTestQueryClient();
+    apiMocks.getThreadTabs.mockResolvedValue({ revision: 0, tabs: [] });
+    apiMocks.updateThreadTabs
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ revision: 1, tabs: [savedTab] });
+
+    scheduleLocalThreadTabsMigration({
+      queryClient,
+      tabs: [savedTab],
+      threadId,
+    });
+
+    await waitFor(
+      () => expect(apiMocks.updateThreadTabs).toHaveBeenCalledTimes(2),
+      { timeout: 5_000 },
+    );
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it("still toasts when a transport failure outlasts the retries", async () => {
+    const threadId = "sync-transport-exhausted";
+    const savedTab = createThreadInfoFixedPanelTab();
+    const queryClient = createTestQueryClient();
+    setCachedThreadTabs(queryClient, threadId, { revision: 2, tabs: [] });
+    apiMocks.updateThreadTabs.mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+
+    scheduleThreadTabsPersistence({
+      previousTabs: [],
+      queryClient,
+      tabs: [savedTab],
+      threadId,
+    });
+
+    await waitFor(
+      () =>
+        expect(toastMocks.error).toHaveBeenCalledWith(
+          "Couldn’t sync tabs",
+          expect.objectContaining({
+            description: "Failed to fetch",
+          }),
+        ),
+      { timeout: 5_000 },
+    );
+    // Initial attempt plus the two quiet retries.
+    expect(apiMocks.updateThreadTabs).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry an HTTP error — the server answered, so it surfaces at once", async () => {
+    const threadId = "sync-http-error";
+    const savedTab = createThreadInfoFixedPanelTab();
+    const queryClient = createTestQueryClient();
+    setCachedThreadTabs(queryClient, threadId, { revision: 2, tabs: [] });
+    apiMocks.updateThreadTabs.mockRejectedValue(
+      new RoomHttpError({
+        body: null,
+        code: "internal",
+        message: "boom",
+        status: 500,
+      }),
+    );
+
+    scheduleThreadTabsPersistence({
+      previousTabs: [],
+      queryClient,
+      tabs: [savedTab],
+      threadId,
+    });
+
+    await waitFor(
+      () => expect(toastMocks.error).toHaveBeenCalledTimes(1),
+      { timeout: 5_000 },
+    );
     expect(apiMocks.updateThreadTabs).toHaveBeenCalledTimes(1);
   });
 });

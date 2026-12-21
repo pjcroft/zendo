@@ -261,6 +261,37 @@ function claudeExecutionOptionsResponse(): SystemExecutionOptionsResponse {
   };
 }
 
+function codexExecutionOptionsResponse(): SystemExecutionOptionsResponse {
+  return {
+    providers: [
+      makeProviderInfo({
+        id: "codex",
+        displayName: "Codex",
+        logoUrl: null,
+        maintenance: { health: true, usage: true, installation: false },
+        composerActions: [],
+        capabilities: {
+          supportsThreadArchive: true,
+          supportsThreadRename: true,
+          supportsServiceTier: true,
+          supportsNativeUserQuestion: true,
+          supportsFork: true,
+          supportsSessionRewind: true,
+          modelCatalogScope: "workspace",
+          permissionModes: ["accept-edits", "auto", "full"],
+        },
+      }),
+    ],
+    // Paul's Mac: the Codex provider is registered but its catalog fails —
+    // there is no Codex CLI on the machine ("could not find the Codex CLI
+    // on this machine"), so the local list is empty and carries the error.
+    models: [],
+    selectedOnlyModels: [],
+    permissionCeiling: "full",
+    modelLoadError: { providerId: "codex", code: "failed" },
+  };
+}
+
 function claudeThreadCreationArgs(resetKey: string, initialModel: string) {
   return {
     scope: "component-local" as const,
@@ -1502,6 +1533,319 @@ describe("useThreadCreationOptions", () => {
     await waitFor(() => {
       expect(local.result.current.selectedModel).toBe("pc/b");
     });
+  });
+
+  it("shows the Core's Pi model without waiting for the Mac catalog (2026-12-17)", async () => {
+    // The Mac execution-options call never answers (cold Pi bridge, or a
+    // sleeping gpu-box behind another harness's probe). The Core profile
+    // alone must put hosted Pi models in the picker.
+    vi.mocked(sdk.system.executionOptions).mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const status = {
+      ready: true,
+      selfHosted: true,
+      projectId: null,
+      repository: null,
+      model: null,
+      error: null,
+      harnesses: [
+        { id: "pi", model: "vps-model", provider: "vps", reasoning_levels: ["none", "medium"] },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(status))),
+    );
+    const { wrapper } = createQueryClientTestHarness();
+    const cloud = renderHook(
+      () =>
+        useThreadCreationOptions({
+          scope: "new-thread" as const,
+          initialProviderId: "pi",
+          cloud: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => {
+      // Paul's curated hosted selection, synthesized locally.
+      expect(cloud.result.current.modelOptions.length).toBeGreaterThan(0);
+      expect(cloud.result.current.modelOptions[0]!.value).toContain("openrouter/");
+    });
+    expect(cloud.result.current.isLoadingModels).toBe(false);
+  });
+
+  it("tweak #22: pins a Core-listed provider the Mac omits and reconciles a crossed model pair", async () => {
+    const levels = ["low", "medium", "high"];
+    // The Mac's ordinary list has no OpenCode; it answers OpenCode by
+    // name only (installed-only there), like the real Mac.
+    vi.mocked(sdk.system.executionOptions).mockImplementation(
+      async (query) => ({
+        ...executionOptionsResponse(),
+        providers: [
+          ...executionOptionsResponse().providers,
+          ...(query?.providerId === "acp-opencode"
+            ? [makeProviderInfo({ id: "acp-opencode" })]
+            : []),
+        ],
+      }),
+    );
+    const status = {
+      ready: true,
+      selfHosted: true,
+      projectId: null,
+      repository: null,
+      model: null,
+      error: null,
+      harnesses: [
+        { id: "claude-code", reasoning_levels: levels },
+        {
+          id: "opencode",
+          reasoning_levels: levels,
+          models: [
+            { model: "prov/a", reasoning_levels: levels },
+            { model: "prov/b", reasoning_levels: levels },
+          ],
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(status))),
+    );
+    const { result } = renderHook(
+      () =>
+        useThreadCreationOptions({
+          cloud: true,
+          scope: "component-local",
+          resetKey: "tweak-22-opencode",
+          // The crossed pair from Paul's report: OpenCode selected with
+          // a Claude model.
+          initialProviderId: "acp-opencode",
+          initialModel: "claude-sonnet-5-5",
+        }),
+      { wrapper: createQueryClientTestHarness().wrapper },
+    );
+    // Fix 2 + Fix 1: the provider stays pinned on the Core's say-so and
+    // its tab is built from the Core's harness list.
+    await waitFor(() => {
+      expect(result.current.selectedProviderId).toBe("acp-opencode");
+      expect(
+        result.current.providerOptions.map((option) => option.value),
+      ).toContain("acp-opencode");
+    });
+    // Fix 4: the Claude model is not in the Core's OpenCode catalogue,
+    // so the Core profile's default takes its place.
+    await waitFor(() => {
+      expect(result.current.selectedModel).toBe("prov/a");
+    });
+  });
+
+  it("tweak #27: a Core harness the Mac never describes still gets a stable picker tab", async () => {
+    // Start from an empty ProviderInfo registry: the Mac has never
+    // answered with Kimi's ProviderInfo (and no by-name query exists
+    // for it), so tweak #22's registry path would drop its tab.
+    localStorage.removeItem("warroom.providerInfoById");
+    const levels = ["low", "medium", "high"];
+    vi.mocked(sdk.system.executionOptions).mockResolvedValue(
+      claudeExecutionOptionsResponse(),
+    );
+    const status = {
+      ready: true,
+      selfHosted: true,
+      projectId: null,
+      repository: null,
+      model: null,
+      error: null,
+      harnesses: [
+        { id: "claude-code", reasoning_levels: levels },
+        {
+          id: "kimi",
+          reasoning_levels: levels,
+          models: [{ model: "kimi-a", reasoning_levels: levels }],
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(status))),
+    );
+    const { result } = renderHook(
+      () =>
+        useThreadCreationOptions({
+          cloud: true,
+          scope: "component-local",
+          resetKey: "tweak-27-kimi",
+          initialProviderId: "claude-code",
+        }),
+      { wrapper: createQueryClientTestHarness().wrapper },
+    );
+    // The tab list is the Core's harness list: Kimi's tab is present
+    // with its Core-catalogue name even though no Mac response ever
+    // described it, next to Claude Code's Mac-built option.
+    await waitFor(() => {
+      expect(
+        result.current.providerOptions.map((option) => option.value),
+      ).toContain("acp-kimi");
+    });
+    const kimi = result.current.providerOptions.find(
+      (option) => option.value === "acp-kimi",
+    );
+    expect(kimi?.label).toBe("Kimi Code");
+    expect(kimi?.icon).toBeDefined();
+    expect(
+      result.current.providerOptions.map((option) => option.value),
+    ).toContain("claude-code");
+  });
+
+  it("offers a self-hosted Core's full Claude model list for Cloud, on top of the Mac catalog (tweak #14)", async () => {
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    vi.mocked(sdk.system.executionOptions).mockResolvedValue(
+      claudeExecutionOptionsResponse(),
+    );
+    const coreModels = [
+      "default",
+      "claude-opus-5-5",
+      "opus",
+      "sonnet",
+      "claude-sonnet-5-5",
+      "fable",
+      "haiku",
+      "claude-haiku-5-5",
+      "claude-haiku-4-5-20251001",
+      "claude-sonnet-5",
+      "claude-opus-4-6",
+      "claude-sonnet-4-6",
+    ].map((model) => ({ model, reasoning_levels: levels }));
+    const status = (selfHosted: boolean) =>
+      new Response(
+        JSON.stringify({
+          ready: true,
+          selfHosted,
+          projectId: null,
+          repository: null,
+          model: null,
+          error: null,
+          harnesses: [
+            { id: "claude-code", reasoning_levels: levels, models: coreModels },
+          ],
+        }),
+      );
+    const fetchMock = vi.fn(async () => status(true));
+    vi.stubGlobal("fetch", fetchMock);
+    const args = {
+      cloud: true,
+      scope: "component-local" as const,
+      resetKey: "claude-core-catalog",
+      initialProviderId: "claude-code",
+    };
+    const cloud = renderHook(() => useThreadCreationOptions(args), {
+      wrapper: createQueryClientTestHarness().wrapper,
+    });
+    await waitFor(() => {
+      expect(
+        cloud.result.current.modelOptions.map((option) => option.value),
+      ).toContain("claude-sonnet-5-5");
+    });
+    const values = cloud.result.current.modelOptions.map(
+      (option) => option.value,
+    );
+    // The Mac catalog's own entries survive (labels + [1m] forms)…
+    expect(values).toContain("claude-opus-4-8[1m]");
+    expect(values).toContain("claude-sonnet-5");
+    // …and every named Core model joins them.
+    for (const model of [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-haiku-4-5-20251001",
+      "claude-opus-4-6",
+      "claude-sonnet-4-6",
+    ]) {
+      expect(values).toContain(model);
+    }
+    // The Core's bare aliases stay out: they are selected-only duplicates.
+    for (const alias of ["default", "opus", "sonnet", "haiku", "fable"]) {
+      expect(values).not.toContain(alias);
+    }
+    const sonnet55 = cloud.result.current.modelOptions.find(
+      (option) => option.value === "claude-sonnet-5-5",
+    );
+    expect(sonnet55?.label).toBe("Sonnet 5.5");
+    cloud.unmount();
+
+    // A managed (not self-hosted) Core changes nothing: the Mac catalog stands.
+    fetchMock.mockImplementation(async () => status(false));
+    const managed = renderHook(() => useThreadCreationOptions(args), {
+      wrapper: createQueryClientTestHarness().wrapper,
+    });
+    await waitFor(() => {
+      expect(
+        managed.result.current.modelOptions.map((option) => option.value),
+      ).toEqual(["claude-opus-4-8[1m]", "claude-sonnet-5"]);
+    });
+  });
+
+  it("offers the self-hosted Core's Codex models when this machine has no Codex CLI (tweak #26)", async () => {
+    const levels = ["low", "medium", "high"];
+    vi.mocked(sdk.system.executionOptions).mockResolvedValue(
+      codexExecutionOptionsResponse(),
+    );
+    const status = (selfHosted: boolean) =>
+      new Response(
+        JSON.stringify({
+          ready: true,
+          selfHosted,
+          projectId: null,
+          repository: null,
+          model: null,
+          error: null,
+          harnesses: [
+            {
+              id: "codex",
+              reasoning_levels: levels,
+              models: [
+                { model: "gpt-5.6-sol", reasoning_levels: levels },
+                { model: "gpt-5.6-luna", reasoning_levels: levels },
+              ],
+            },
+          ],
+        }),
+      );
+    const fetchMock = vi.fn(async () => status(true));
+    vi.stubGlobal("fetch", fetchMock);
+    const args = {
+      cloud: true,
+      scope: "component-local" as const,
+      resetKey: "codex-core-catalog",
+      initialProviderId: "codex",
+    };
+    const cloud = renderHook(() => useThreadCreationOptions(args), {
+      wrapper: createQueryClientTestHarness().wrapper,
+    });
+    await waitFor(() => {
+      expect(
+        cloud.result.current.modelOptions.map((option) => option.value),
+      ).toEqual(expect.arrayContaining(["gpt-5.6-sol", "gpt-5.6-luna"]));
+    });
+    // The Mac's failed Codex catalog must not surface: on the self-hosted
+    // Core its list is authoritative, so there is no load error to toast.
+    expect(cloud.result.current.modelLoadFailed).toBe(false);
+    expect(cloud.result.current.modelLoadError).toBeNull();
+    expect(cloud.result.current.selectedModel).toBe("gpt-5.6-sol");
+    cloud.unmount();
+
+    // A managed (not self-hosted) Core changes nothing: the Mac's failed
+    // catalog stands, error included.
+    fetchMock.mockImplementation(async () => status(false));
+    const managed = renderHook(() => useThreadCreationOptions(args), {
+      wrapper: createQueryClientTestHarness().wrapper,
+    });
+    await waitFor(() => {
+      expect(managed.result.current.modelLoadFailed).toBe(true);
+    });
+    expect(managed.result.current.modelOptions).toEqual([]);
+    expect(managed.result.current.modelLoadError?.providerId).toBe("codex");
   });
 
   it("routes reusable root-composer worktrees through their environment", async () => {

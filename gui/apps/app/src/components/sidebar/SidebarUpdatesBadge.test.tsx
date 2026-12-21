@@ -201,40 +201,17 @@ describe("SidebarUpdatesBadge", () => {
     expect(screen.queryByTestId("sidebar-updates-badge-providers")).toBeNull();
   });
 
-  it("shows only the provider chip when bb itself is current", () => {
-    renderBadge({
-      machines: [
-        machine({ issues: [providerIssue("claude-code", "Claude Code")] }),
-      ],
-    });
-
-    expect(screen.queryByTestId("sidebar-updates-badge-bb")).toBeNull();
-    expect(
-      screen
-        .getByTestId("sidebar-updates-badge-providers")
-        .getAttribute("aria-label"),
-    ).toBe("Claude Code update available");
-  });
-
-  it("shows loading while a provider update runs and restores the download icon when it settles", () => {
-    providerCliInstallRunnerState.runningJobKey = "host-1:claude-code";
+  // War Room (Tweak #34): the provider-CLI update chip was removed from the
+  // footer — a provider-only update no longer renders anything here.
+  it("renders nothing when only a provider CLI update is available", () => {
     const result = renderBadge({
       machines: [
         machine({ issues: [providerIssue("claude-code", "Claude Code")] }),
       ],
     });
 
-    const providerChip = screen.getByTestId("sidebar-updates-badge-providers");
-    const loadingIcon = providerChip.querySelector('[data-icon="Loading"]');
-    expect(loadingIcon).toBeTruthy();
-    expect(loadingIcon?.classList.contains("animate-spin")).toBe(true);
-    expect(providerChip.querySelector('[data-icon="Download"]')).toBeNull();
-
-    providerCliInstallRunnerState.runningJobKey = null;
-    result.rerender(<BadgeHarness />);
-
-    expect(providerChip.querySelector('[data-icon="Loading"]')).toBeNull();
-    expect(providerChip.querySelector('[data-icon="Download"]')).toBeTruthy();
+    expect(result.container.innerHTML).toBe("");
+    expect(screen.queryByTestId("sidebar-updates-badge-providers")).toBeNull();
   });
 
   it("renders no provider chip when a CLI is not installed", () => {
@@ -262,62 +239,6 @@ describe("SidebarUpdatesBadge", () => {
 
     expect(screen.getByTestId("sidebar-updates-badge-bb")).toBeTruthy();
     expect(screen.queryByTestId("sidebar-updates-badge-providers")).toBeNull();
-  });
-
-  it("offers Reinstall for a CLI found on disk that can't run (#3403)", async () => {
-    const issue = missingInstallIssue("codex", "Codex");
-    issue.status.executablePath = "/usr/local/bin/codex";
-    issue.action = { kind: "install", label: "Install", command: "npm i -g x" };
-    renderBadge({ machines: [machine({ issues: [issue] })] });
-
-    const chip = screen.getByTestId("sidebar-updates-badge-providers");
-    expect(chip.getAttribute("aria-label")).toBe("Codex needs a reinstall");
-    fireEvent.click(chip);
-    const row = await screen.findByTestId("sidebar-provider-update-row");
-    expect(row.textContent).toContain("Install is broken");
-    expect(screen.getByRole("button", { name: "Reinstall" })).toBeTruthy();
-  });
-
-  it("renders one mark per provider in a stable order when the same CLI is stale on several machines", async () => {
-    renderBadge({
-      appUpdateAvailable: true,
-      machines: [
-        machine({
-          host: host("host-1"),
-          issues: [providerIssue("claude-code", "Claude Code")],
-        }),
-        machine({
-          host: host("host-2"),
-          issues: [
-            providerIssue("claude-code", "Claude Code"),
-            providerIssue("codex", "Codex"),
-          ],
-        }),
-      ],
-    });
-
-    const providerChip = screen.getByTestId("sidebar-updates-badge-providers");
-    expect(providerChip.getAttribute("aria-label")).toBe(
-      "Claude Code and Codex updates available",
-    );
-    await waitFor(() =>
-      expect(
-        providerChip.querySelectorAll(
-          "[data-provider-icon] [data-provider-logo]",
-        ).length,
-      ).toBe(2),
-    );
-    expect(
-      [...providerChip.querySelectorAll("[data-provider-icon]")].map((node) =>
-        node.getAttribute("data-provider-icon"),
-      ),
-    ).toEqual(["claude-code", "codex"]);
-    expect(
-      [...providerChip.querySelectorAll("[data-provider-icon]")].every((node) =>
-        node.classList.contains("flex"),
-      ),
-    ).toBe(true);
-    expect(screen.getByTestId("sidebar-updates-badge-bb")).toBeTruthy();
   });
 
   it("opens a confirmation popover for a ready desktop update and restarts on confirm", async () => {

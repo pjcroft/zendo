@@ -2555,6 +2555,83 @@ describe("buildThreadTimelineFromEvents", () => {
     ]);
   });
 
+  it("says a dead model plainly once, however many attempts Pi recorded", () => {
+    const raw =
+      '404 {"error":{"message":"No endpoints found for meta/muse-spark-1.3-contributor.","code":"model_not_found"}}';
+    const plain = {
+      systemKind: "error",
+      status: "error",
+      title: "Model isn't available",
+      detail:
+        "meta/muse-spark-1.3-contributor isn't available right now — the provider's endpoint is down or the model was retired. Pick another model.",
+    };
+
+    // Local Pi: its own CLI retries, so the retrying attempt and the final
+    // failure arrive as two identical provider errors.
+    expect(
+      collectSystemRows(
+        buildTimelineRows([
+          turnStartedEvent({ seq: 1 }),
+          providerErrorEvent({ detail: raw, seq: 2, willRetry: true }),
+          providerErrorEvent({ detail: raw, seq: 3 }),
+        ]),
+      ),
+    ).toEqual([expect.objectContaining(plain)]);
+
+    // Core records each Pi attempt as a system error, then its receipt.
+    expect(
+      collectSystemRows(
+        buildTimelineRows([
+          systemErrorEvent({ message: raw, seq: 1 }),
+          systemErrorEvent({ message: raw, seq: 2 }),
+          systemErrorEvent({ message: raw, seq: 3 }),
+        ]),
+      ),
+    ).toEqual([expect.objectContaining(plain)]);
+
+    // A providerCode alone is enough, and an unnamed model still reads well.
+    expect(
+      collectSystemRows(
+        buildTimelineRows([
+          turnStartedEvent({ seq: 1 }),
+          providerErrorEvent({
+            detail: "The requested thing was rejected",
+            errorInfo: {
+              category: "bad-request",
+              providerCode: "model_not_found",
+              httpStatusCode: 404,
+            },
+            seq: 2,
+          }),
+        ]),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        title: "Model isn't available",
+        detail: expect.stringContaining("That model isn't available"),
+      }),
+    ]);
+  });
+
+  it("gives a fresh dead-model row when the user sends again on it", () => {
+    const raw = '404 {"error":{"code":"model_not_found","message":"gone"}}';
+    const event = createTimelineEventFactory({ threadId: "thread-1" });
+    const rows = buildTimelineRows(
+      fromRows([
+        event.clientTurnRequested({ text: "first try" }),
+        event.systemError({ message: raw }),
+        event.systemError({ message: raw }),
+        event.clientTurnRequested({ text: "again" }),
+        event.systemError({ message: raw }),
+      ]),
+    );
+    expect(
+      collectSystemRows(rows).filter(
+        (row) => row.title === "Model isn't available",
+      ),
+    ).toHaveLength(2);
+  });
+
   it("falls back to a generic title and keeps the full message in the body when an error is too long to read inline", () => {
     const longMessage =
       "There's an issue with the selected model (opus-4.7). It may not exist or you may not have access to it. Run --model to pick a different model.";

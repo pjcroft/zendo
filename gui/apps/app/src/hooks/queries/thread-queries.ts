@@ -44,6 +44,7 @@ import type { PathListOptions } from "@/lib/path-list-options";
 import type { ThreadStorageFileListOptions } from "@/lib/thread-storage-files";
 import * as api from "@/lib/api";
 import { sdk } from "@/lib/sdk";
+import { runInBackgroundLane } from "@/lib/request-policy";
 import {
   useThreadDetailRealtimeSubscription,
   useThreadListRealtimeSubscription,
@@ -715,8 +716,12 @@ export async function prefetchThreadDetailBootstrap(
   if (!threadId) return;
   const queryKey = threadDetailBootstrapQueryKey(threadId);
   if (queryClient.getQueryData(queryKey) !== undefined) return;
-  await queryClient.prefetchQuery({
+  // Build 56: prefetches share the background lane. The query isn't even
+  // registered until a slot frees, so a real click on this thread starts
+  // its own critical fetch instead of joining a queued prefetch.
+  await runInBackgroundLane(() => queryClient.prefetchQuery({
     queryKey,
+    retry: false,
     staleTime: Infinity,
     ...(options?.gcTime === undefined ? {} : { gcTime: options.gcTime }),
     queryFn: async ({ signal }) => {
@@ -728,7 +733,7 @@ export async function prefetchThreadDetailBootstrap(
       ingestThreadDetailBootstrap({ queryClient, thread });
       return thread;
     },
-  });
+  }), { deadlineMs: 15_000 }).catch(() => {});
 }
 
 export function useThreadDetailBootstrap(
@@ -1025,14 +1030,21 @@ export async function prefetchThreadTimeline(
   if (!options?.refresh && queryClient.getQueryData(queryKey) !== undefined) {
     return;
   }
-  await queryClient.prefetchQuery({
-    queryKey,
-    staleTime:
-      options?.refresh === "force" ? 0 : THREAD_PREFETCH_TIMELINE_STALE_MS,
-    ...(options?.gcTime === undefined ? {} : { gcTime: options.gcTime }),
-    queryFn: ({ signal }) =>
-      fetchThreadTimeline({ queryClient, signal, threadId }),
-  });
+  await runInBackgroundLane(
+    () =>
+      queryClient.prefetchQuery({
+        queryKey,
+        retry: false,
+        staleTime:
+          options?.refresh === "force" ? 0 : THREAD_PREFETCH_TIMELINE_STALE_MS,
+        ...(options?.gcTime === undefined ? {} : { gcTime: options.gcTime }),
+        queryFn: ({ signal }) =>
+          fetchThreadTimeline({ queryClient, signal, threadId }),
+      }),
+    // A delta that won't merge fetches the full timeline too: two
+    // twenty-second reads, and no more than that.
+    { deadlineMs: 45_000 },
+  ).catch(() => {});
 }
 
 export function usePrefetchThreadOnHover(threadId: string) {

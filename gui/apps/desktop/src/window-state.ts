@@ -14,7 +14,11 @@ import {
 } from "./types.js";
 
 const WINDOW_STATE_FILE_NAME = "window-state.json";
-const MIN_VISIBLE_AREA = 10_000;
+// A corner peeking in by a few pixels isn't a visible window, and neither
+// is a tall thin strip — the old area-only check passed both. Paul has to
+// be able to grab the thing, so the overlap needs real width and height.
+const MIN_VISIBLE_WIDTH = 100;
+const MIN_VISIBLE_HEIGHT = 60;
 let writeCounter = 0;
 
 const windowBoundsSchema = z.object({
@@ -136,7 +140,10 @@ function parsePersistedWindowStateFile(
   };
 }
 
-function intersectionArea(args: IntersectingAreaArgs): number {
+function intersectionSize(args: IntersectingAreaArgs): {
+  height: number;
+  width: number;
+} {
   const left = Math.max(args.bounds.x, args.workArea.x);
   const right = Math.min(
     args.bounds.x + args.bounds.width,
@@ -147,19 +154,47 @@ function intersectionArea(args: IntersectingAreaArgs): number {
     args.bounds.y + args.bounds.height,
     args.workArea.y + args.workArea.height,
   );
-  const width = Math.max(0, right - left);
-  const height = Math.max(0, bottom - top);
-  return width * height;
+  return {
+    height: Math.max(0, bottom - top),
+    width: Math.max(0, right - left),
+  };
 }
 
 export function hasVisibleArea(args: HasVisibleAreaArgs): boolean {
-  return args.displayWorkAreas.some(
-    (workArea) =>
-      intersectionArea({
-        bounds: args.bounds,
-        workArea,
-      }) >= MIN_VISIBLE_AREA,
-  );
+  return args.displayWorkAreas.some((workArea) => {
+    const overlap = intersectionSize({ bounds: args.bounds, workArea });
+    return (
+      overlap.width >= Math.min(MIN_VISIBLE_WIDTH, args.bounds.width) &&
+      overlap.height >= Math.min(MIN_VISIBLE_HEIGHT, args.bounds.height)
+    );
+  });
+}
+
+/**
+ * Saved bounds that don't land on any display the system reports, centered
+ * on the primary display instead. Paul hit this live on 2026-12-17: Zendo
+ * restored at x=5144, y=1488 inside a hidden virtual display, so he got a
+ * Dock dot and no window while the app sat there healthy. The saved size
+ * survives — only the position was nonsense — unless it's larger than the
+ * primary work area, in which case it shrinks to fit rather than spilling
+ * off both edges.
+ *
+ * `displayWorkAreas[0]` is the primary display; `getDisplayWorkAreas`
+ * puts it first, and callers that inject their own list owe the same order.
+ */
+function clampToPrimaryDisplay(args: HasVisibleAreaArgs): WindowBounds | null {
+  const primary = args.displayWorkAreas[0];
+  if (primary === undefined) {
+    return null;
+  }
+  const width = Math.min(args.bounds.width, primary.width);
+  const height = Math.min(args.bounds.height, primary.height);
+  return {
+    height,
+    width,
+    x: Math.round(primary.x + (primary.width - width) / 2),
+    y: Math.round(primary.y + (primary.height - height) / 2),
+  };
 }
 
 export function restoreWindowState(
@@ -170,15 +205,32 @@ export function restoreWindowState(
   }
 
   if (
-    !hasVisibleArea({
+    hasVisibleArea({
       bounds: args.persistedState.bounds,
       displayWorkAreas: args.displayWorkAreas,
     })
   ) {
-    return DEFAULT_WINDOW_STATE;
+    // On a real display, including a second monitor: exactly as saved.
+    // This fix must not start rearranging windows Paul placed on purpose.
+    return args.persistedState;
   }
 
-  return args.persistedState;
+  const clamped = clampToPrimaryDisplay({
+    bounds: args.persistedState.bounds,
+    displayWorkAreas: args.displayWorkAreas,
+  });
+  if (clamped === null) {
+    return DEFAULT_WINDOW_STATE;
+  }
+  // The marker string doubles as the installer's bundle gate for R08:
+  // esbuild strips comments, so a comment couldn't prove the clamp shipped.
+  const saved = args.persistedState.bounds;
+  process.stderr.write(
+    `window-clamp: rescued off-screen window from x=${saved.x} y=${saved.y} ` +
+      `${saved.width}x${saved.height} to x=${clamped.x} y=${clamped.y} ` +
+      `${clamped.width}x${clamped.height} on the primary display\n`,
+  );
+  return { ...args.persistedState, bounds: clamped };
 }
 
 export async function readPersistedWindowState(
@@ -241,8 +293,58 @@ export async function writePersistedWindowStateEntries(
   }
 }
 
+export interface DisplayLike {
+  detected: boolean;
+  id: number;
+  workArea: DisplayWorkArea;
+}
+
+/**
+ * Work areas worth trusting a window to, primary first.
+ *
+ * Electron's `Display` carries more than bounds, but not enough to settle
+ * the case Paul hit on 2026-12-17. Two fields are real signals and both
+ * get used here: `detected` is false for a display the system isn't
+ * currently detecting (Chromium keeps such an entry around when every
+ * display drops, for example), and a negative `id` is never a real
+ * monitor — Electron documents -1 as invalid/unknown and -10 as a virtual
+ * display for a unified desktop. A non-primary display failing either
+ * test doesn't count as somewhere a window can live. The primary always
+ * stays, whatever it reports: it's the rescue target, and a headless or
+ * curtained session may report nothing better.
+ *
+ * What this can't tell apart, stated plainly: a macOS virtual display
+ * another app creates (the CGVirtualDisplay kind) comes back as an
+ * ordinary external monitor — detected, positive display id, plausible
+ * size and refresh rate. Electron doesn't expose the vendor, model, or
+ * serial CoreGraphics knows, `internal` is false for every real external
+ * monitor too, and `label` is free text the creating app or the user
+ * chose, so guessing from it would misfire on real hardware. If a hidden
+ * virtual display is still enumerated at launch, a window saved inside
+ * it looks legitimately placed and the clamp won't move it. The clamp
+ * covers the display having gone away, plus corners and slivers; it
+ * doesn't cover a display that's present but invisible.
+ */
+export function displayWorkAreasFromDisplays(args: {
+  displays: DisplayLike[];
+  primary: DisplayLike;
+}): DisplayWorkArea[] {
+  return [
+    args.primary,
+    ...args.displays.filter(
+      (display) =>
+        display.id !== args.primary.id && display.detected && display.id >= 0,
+    ),
+  ].map((display) => display.workArea);
+}
+
 export function getDisplayWorkAreas(): DisplayWorkArea[] {
-  return screen.getAllDisplays().map((display) => display.workArea);
+  // Primary first: `restoreWindowState` centers off-screen windows on
+  // entry zero, and `getAllDisplays` order isn't a promise.
+  return displayWorkAreasFromDisplays({
+    displays: screen.getAllDisplays(),
+    primary: screen.getPrimaryDisplay(),
+  });
 }
 
 function browserWindowBounds(

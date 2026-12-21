@@ -30,7 +30,7 @@ import {
   ThreadArchiveQuickAction,
 } from "@/components/thread/ThreadActionsMenu";
 import { useThreadActions } from "@/components/thread/ThreadActionsProvider";
-import { useTeleportDirection, useThreadCreditBurn } from "@/hooks/queries/cloudroom-queries";
+import { useThreadCreditBurn } from "@/hooks/queries/cloudroom-queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invalidateEnvironmentWorkspaceStateQueries } from "@/hooks/cache-owners/environment-cache-effects";
 import { usePrefetchThreadOnHover } from "@/hooks/queries/thread-queries";
@@ -726,7 +726,8 @@ function ThreadRowComponent({
         : `Using a lot of credits · ${burn.credits.toLocaleString("en-US")}/hr`
       : null;
   // A two-line row would break the pinned stack, so it scrolls like a normal row.
-  const stickyLevel = waiting || burnLine ? undefined : parentOptions?.stickyLevel;
+  const stickyLevel =
+    waiting || burnLine ? undefined : parentOptions?.stickyLevel;
   const trailingIndicatorState: ThreadListIndicatorState = {
     hasPendingInteraction:
       hasPendingInteraction || (hasHiddenChildren && childActivity.pending),
@@ -788,7 +789,7 @@ function ThreadRowComponent({
     : null;
   const linkLabel = waiting
     ? `Open ${labelTitle} (${waiting.label})`
-    : needsYou
+      : needsYou
       ? `Open ${labelTitle} (needs you)`
       : computerUseLabel
         ? `Open ${labelTitle} (${computerUseLabel})`
@@ -887,9 +888,9 @@ function ThreadRowComponent({
   );
 
   const rowLinkRef = useRef<HTMLAnchorElement>(null);
-  const showCloudIcon = thread.executionTarget === "cloud" && (!thread.teleport || ["complete", "cancelled"].includes(thread.teleport.phase));
+  const showCloudIcon = thread.executionTarget === "cloud";
   const wakeOnHover = useCloudThreadRowWake(thread.id, showCloudIcon && !isEditing, isActive);
-  const teleportDirection = useTeleportDirection(thread);
+  const teleportDirection = null;
   const locationIcon = teleportDirection ? (
     <span
       role="img"

@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { ThreadListEntry } from "@cloudroom/domain";
+import { type ThreadListEntry } from "@cloudroom/domain";
 import { Button } from "@cloudroom/shared-ui/button";
 import {
   DropdownMenu,
@@ -18,7 +18,7 @@ import { useStopThread } from "@/hooks/mutations/thread-runtime-mutations";
 import { getThreadRoutePath } from "@/lib/route-paths";
 import { getThreadDisplayTitle } from "@/lib/thread-title";
 
-type SubagentState = "working" | "waiting" | "done" | "failed";
+type SubagentState = "working" | "waiting" | "done" | "failed" | "stopped";
 
 interface Subagent {
   thread: ThreadListEntry;
@@ -30,6 +30,7 @@ const STATE_LABEL: Record<SubagentState, string> = {
   waiting: "needs you",
   done: "done",
   failed: "failed",
+  stopped: "stopped by you",
 };
 
 /** Finished agents shown as chips; older ones fold into "+N". */
@@ -84,10 +85,20 @@ export function SubagentGrid({
 function StatusIcon({ state }: { state: SubagentState }) {
   return (
     <Icon
-      name={state === "failed" ? "CircleX" : "CircleCheck"}
+      name={
+        state === "failed"
+          ? "CircleX"
+          : state === "stopped"
+            ? "Square"
+            : "CircleCheck"
+      }
       className={cn(
         "size-3 shrink-0",
-        state === "failed" ? "text-destructive-text" : "text-primary-text",
+        state === "failed"
+          ? "text-destructive-text"
+          : state === "stopped"
+            ? "text-muted-foreground"
+            : "text-primary-text",
       )}
     />
   );
@@ -221,9 +232,16 @@ export function SubagentBar({
 
   const live = agents
     .filter(({ state }) => state === "working" || state === "waiting")
-    .sort((a, b) => a.thread.createdAt - b.thread.createdAt);
+    .sort(
+      (a, b) =>
+        a.thread.createdAt -
+        b.thread.createdAt,
+    );
   const finished = agents
-    .filter(({ state }) => state === "done" || state === "failed")
+    .filter(
+      ({ state }) =>
+        state === "done" || state === "failed" || state === "stopped",
+    )
     .sort((a, b) => b.thread.updatedAt - a.thread.updatedAt);
   const folded = finished.slice(MAX_FINISHED_CHIPS);
   const failed = finished.filter(({ state }) => state === "failed").length;

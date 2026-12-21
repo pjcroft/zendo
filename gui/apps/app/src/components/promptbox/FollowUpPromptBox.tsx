@@ -174,6 +174,8 @@ export interface FollowUpPromptBoxProps {
   executionReadOnly?: boolean;
   permissionReadOnly?: boolean;
   permissionInToolbar?: boolean;
+  /** A server thread's edit boundary pill, beside the permission picker that cloud disables. */
+  boundaryControl?: ReactNode;
   typeahead: TypeaheadConfig;
   promptActions?: readonly PromptBoxAction[];
   suppressPluginComposerCustomizations?: boolean;
@@ -251,6 +253,7 @@ function FollowUpPromptBoxWithComposer({
   executionReadOnly,
   permissionReadOnly,
   permissionInToolbar = false,
+  boundaryControl,
   typeahead,
   promptActions,
   suppressPluginComposerCustomizations,
@@ -819,6 +822,7 @@ function FollowUpPromptBoxWithComposer({
             {environmentSummary}
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {boundaryControl}
             {permissionControl}
             {contextWindowUsage ? (
               <ThreadContextWindowIndicator

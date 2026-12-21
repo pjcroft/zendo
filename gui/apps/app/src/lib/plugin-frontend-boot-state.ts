@@ -36,6 +36,11 @@ export function setServerPluginsStarting(starting: boolean): void {
   notify();
 }
 
+/** War Room: whether the last plugin list showed an enabled plugin still "starting" on the server. */
+export function getServerPluginsStarting(): boolean {
+  return serverPluginsStarting;
+}
+
 export function setPluginFrontendReconcilePending(pending: boolean): void {
   if (reconcilePending === pending) return;
   reconcilePending = pending;

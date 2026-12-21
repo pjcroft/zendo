@@ -65,7 +65,7 @@ const SETUP_METHODS = [
   {
     value: "ssh" as const,
     label: "SSH",
-    description: "Cloudroom connects with your SSH keys.",
+    description: "Zendo connects with your SSH keys.",
   },
 ];
 
@@ -389,7 +389,7 @@ export function ManualMachineSetupView({
           }
         >
           {errorMessage ??
-            "Run this command on the machine you want to add. It installs Cloudroom and keeps the machine connected to this server."}
+            "Run this command on the machine you want to add. It installs Zendo and keeps the machine connected to this server."}
         </DialogDescription>
       </DialogHeader>
       {methodPicker}
@@ -505,7 +505,7 @@ export function SshMachineSetup({
       <DialogHeader>
         <DialogTitle>Add a machine</DialogTitle>
         <DialogDescription>
-          Cloudroom connects with your SSH keys, installs itself, and keeps the
+          Zendo connects with your SSH keys, installs itself, and keeps the
           machine connected to this server.
         </DialogDescription>
       </DialogHeader>

@@ -11,6 +11,7 @@ use std::{
 };
 use tokio::{process::Command, sync::mpsc};
 mod agent_zero;
+mod browser_tool;
 pub(crate) mod antigravity;
 pub(crate) mod auth;
 mod claude;
@@ -466,6 +467,9 @@ trait Adapter: Send {
     fn tick(&mut self, _progress: &mut Progress) -> Vec<Event> {
         Vec::new()
     }
+    /// The command guard's context for this launch, or None when the guard is off. Harnesses
+    /// with a shell hook of their own read it from the environment instead.
+    fn guard_context(&mut self, _context: Option<String>) {}
     fn capture(&mut self) -> io::Result<Vec<Event>>;
     fn capture_pending(&self) -> bool {
         false
@@ -501,7 +505,7 @@ fn strip_ai_co_authors_env(command: &mut Command, session: Option<&Path>) {
         )
     });
     let hook = format!(
-        r#"cloudroom_strip_ai_co_authors() {{ grep -qiE {PATTERN} "$1" || return 0; {scope}t=$(mktemp) || return 0; grep -viE {PATTERN} "$1" > "$t"; [ $? -le 1 ] && cat "$t" > "$1" && echo 'Cloudroom removed AI Co-authored-by lines (turn off for new threads in the Cloudroom app: Settings > Defaults > Remove AI co-authors, or room-cli mac run --write "~/.local/bin/room-cli settings general stripAiCoAuthorsEnabled false")' >&2; rm -f "$t"; return 0; }}; cloudroom_strip_ai_co_authors"#
+        r#"cloudroom_strip_ai_co_authors() {{ grep -qiE {PATTERN} "$1" || return 0; {scope}t=$(mktemp) || return 0; grep -viE {PATTERN} "$1" > "$t"; [ $? -le 1 ] && cat "$t" > "$1" && echo 'Zendo removed AI Co-authored-by lines (turn off for new threads in the Zendo app: Settings > Defaults > Remove AI co-authors, or room-cli mac run --write "~/.local/bin/room-cli settings general stripAiCoAuthorsEnabled false")' >&2; rm -f "$t"; return 0; }}; cloudroom_strip_ai_co_authors"#
     );
     command.envs([
         ("GIT_CONFIG_COUNT", "3"),
@@ -814,6 +818,18 @@ impl Handle {
             }
         };
         let mut command = command;
+        let mut adapter = adapter;
+        adapter.guard_context(command_guard_enabled.then(|| {
+            config
+                .boundary
+                .as_ref()
+                .map(|plan| plan.guard_context(&config.repository, &config.account_home).to_string())
+                .unwrap_or_else(|| {
+                    json!({"cwd": config.repository, "workspace": config.repository,
+                           "home": config.account_home, "grants": ["/code/grants"]})
+                    .to_string()
+                })
+        }));
         if strip_ai_co_authors {
             strip_ai_co_authors_env(&mut command, Some(&config.repository));
         }
@@ -824,7 +840,7 @@ impl Handle {
                 None => command.env_remove(name),
             };
         }
-        let (process, events) = process::Process::spawn(config, command, adapter)?;
+        let (process, events) = process::Process::spawn(config, command, adapter, Some(&profile.home))?;
         let live_model = Arc::new(Mutex::new(profile.model.clone()));
         Ok((
             Self {
@@ -889,6 +905,10 @@ impl Handle {
 
     pub fn pid(&self) -> u32 {
         self.process.pid()
+    }
+    /// Granted folders this process's ruleset couldn't include at launch.
+    pub fn boundary_skipped(&self) -> Vec<PathBuf> {
+        self.process.boundary_skipped()
     }
     /// Snapshot of recent harness stderr for classifying opaque startup errors. Never emit raw.
     pub(super) fn stderr_tail(&self) -> String {
@@ -1224,14 +1244,30 @@ impl Handle {
                 .filter(|usage| !usage.is_null())),
             Kind::Pi => pi::usage(self).await,
             Kind::Claude => Ok(Some(self.process.progress.borrow().last_usage.clone())),
+            // Antigravity streams its counts as it goes, so by the time a turn ends the journal
+            // already holds them. The snapshot still matters: it's what reports a loop run's turn,
+            // and re-appending the last segment reading folds in nothing, because the anchor already
+            // stands there. A context-only reading — an older agy, or a session that hasn't run a
+            // prompt yet — stays silence rather than becoming a duplicate record on every poll.
+            Kind::Antigravity => {
+                let mut usage = self.process.progress.borrow().last_usage.clone();
+                if usage.get("turnTokens").is_none() {
+                    return Ok(None);
+                }
+                if let Ok(native) = self.native() {
+                    usage["sessionId"] = json!(native);
+                }
+                Ok(Some(usage))
+            }
+            // OpenCode's ACP updates carry a context size and a cost, never token counts, so its own
+            // database is the only exact source there is.
+            Kind::OpenCode => Ok(opencode::usage(self).await),
             Kind::Cursor
             | Kind::Fx
-            | Kind::OpenCode
             | Kind::Hermes
             | Kind::Devin
             | Kind::Droid
             | Kind::Kimi
-            | Kind::Antigravity
             | Kind::OpenClaw
             | Kind::AgentZero => Ok(None),
         }
@@ -1546,9 +1582,26 @@ pub async fn wait_for_exit(pid: u32) -> io::Result<()> {
 }
 
 /// Every plan-limit error says this, so a parent's notice can tell it from a crash.
-pub(crate) const PLAN_LIMIT: &str = "plan limit (not Cloudroom's).";
+pub(crate) const PLAN_LIMIT: &str = "plan limit (not Zendo's).";
 /// Every rejected-login error says this, so the app offers sign-in instead of the provider's raw words.
-pub(crate) const LOGIN_REJECTED: &str = "login was rejected (not Cloudroom's).";
+pub(crate) const LOGIN_REJECTED: &str = "login was rejected (not Zendo's).";
+/// Stored errors keep whichever name the Core had when it wrote them, so matchers accept every form.
+pub(crate) const PLAN_LIMIT_FORMS: [&str; 3] = [
+    PLAN_LIMIT,
+    "plan limit (not War Room's).",
+    "plan limit (not Cloudroom's).",
+];
+pub(crate) const LOGIN_REJECTED_FORMS: [&str; 3] = [
+    LOGIN_REJECTED,
+    "login was rejected (not War Room's).",
+    "login was rejected (not Cloudroom's).",
+];
+pub(crate) fn contains_plan_limit(error: &str) -> bool {
+    PLAN_LIMIT_FORMS.iter().any(|form| error.contains(form))
+}
+pub(crate) fn contains_login_rejected(error: &str) -> bool {
+    LOGIN_REJECTED_FORMS.iter().any(|form| error.contains(form))
+}
 /// Core resumes a limited thread at the reset only if it is this soon (provider-retry's rule).
 pub(crate) const RESUME_WITHIN_MS: u64 = 6 * 60 * 60 * 1000;
 

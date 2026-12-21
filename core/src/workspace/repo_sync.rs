@@ -177,10 +177,11 @@ impl RepoSync {
 
     /// The synced repos, or none without the file (RepoSync off, or a Core outside our sandboxes).
     pub fn repos() -> Vec<Repo> {
-        std::fs::read(CONFIG)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-            .map_or_else(Vec::new, |s| s.repos)
+        // Build 72 removed Zendo's git feature, RepoSync included. The
+        // machinery stays compiled but inert: with no repos it never
+        // runs git, never pushes, and never adds a line to a prompt,
+        // even if an old config file is still lying around.
+        Vec::new()
     }
 
     /// A turn ended in `folder`: it syncs at the next check instead of waiting for its interval.
@@ -220,7 +221,7 @@ impl RepoSync {
             return prompt;
         };
         let line = format!(
-            "RepoSync is on for this repo: when you finish a turn, Cloudroom commits your changes and pushes them to `{}` on GitHub, from any branch. Don't commit or push yourself. Never put secrets in tracked files.",
+            "RepoSync is on for this repo: when you finish a turn, Zendo commits your changes and pushes them to `{}` on GitHub, from any branch. Don't commit or push yourself. Never put secrets in tracked files.",
             repo.branch
         );
         Some(prompt.map_or(line.clone(), |p| format!("{p}\n\n{line}")))

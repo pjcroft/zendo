@@ -29,6 +29,8 @@ import { emitPluginThreadDeleted } from "../plugins/plugin-thread-events.js";
 
 interface ProjectDeletionArgs {
   projectId: string;
+  /** Threads the server already purged (build 66). Archiving them now would queue edits for tombstoned sessions and tell the other Mac a delete was an archive. */
+  serverPurgedThreadIds?: string[];
 }
 
 interface ProjectDeletionThread {
@@ -95,7 +97,8 @@ function tombstoneProjectThreadsForDeletion(
     cancelAbandonedProviderCreations(deps, thread.id);
   }
   // Every computer follows a Cloud thread (#237): each is archived there, one at a time, and its running work stops.
-  cloudroom(deps).archiveInTurn(result.deletedThreads.filter((thread) => thread.executionTarget === "cloud" && !thread.archivedAt).map((thread) => thread.id));
+  const purged = new Set(args.serverPurgedThreadIds ?? []);
+  cloudroom(deps).archiveInTurn(result.deletedThreads.filter((thread) => thread.executionTarget === "cloud" && !thread.archivedAt && !purged.has(thread.id)).map((thread) => thread.id));
   // Its rows are never adopted back, even if those archives don't all land (cloudDeletedProjects).
   void cloudroom(deps).sync.projectDeleted(args.projectId);
   void cloudroom(deps).pauseProjectLoops(args.projectId);

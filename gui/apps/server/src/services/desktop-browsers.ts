@@ -192,12 +192,12 @@ export function persistDesktopBrowserTab(
   if (index < 0) tabs.push(next);
   else tabs[index] = next;
   const parsed = threadTabsSchema.parse(tabs);
-  replaceStoredThreadTabs(deps.db, {
+  const result = replaceStoredThreadTabs(deps.db, {
     threadId: scope.threadId,
     expectedRevision: stored?.revision ?? 0,
     tabsJson: JSON.stringify(parsed),
   });
-  deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
+  if (result.outcome === "updated") deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
 }
 
 export function removeDesktopBrowserTab(
@@ -211,12 +211,12 @@ export function removeDesktopBrowserTab(
     (tab) => !(tab.id === tabId && sameDesktopTarget(tab, scope)),
   );
   if (filtered.length === tabs.length) return;
-  replaceStoredThreadTabs(deps.db, {
+  const result = replaceStoredThreadTabs(deps.db, {
     threadId: scope.threadId,
     expectedRevision: stored.revision,
     tabsJson: JSON.stringify(filtered),
   });
-  deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
+  if (result.outcome === "updated") deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
 }
 
 export async function listDesktopBrowserInstances(
@@ -551,11 +551,11 @@ export function syncDesktopBrowserTabs(
   }
   const tabsJson = JSON.stringify(threadTabsSchema.parse(next));
   if (tabsJson !== JSON.stringify(tabs)) {
-    replaceStoredThreadTabs(deps.db, {
+    const result = replaceStoredThreadTabs(deps.db, {
       threadId: scope.threadId,
       expectedRevision: stored?.revision ?? 0,
       tabsJson,
     });
-    deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
+    if (result.outcome === "updated") deps.hub.notifyThread(scope.threadId, ["tabs-changed"]);
   }
 }

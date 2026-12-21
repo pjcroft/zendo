@@ -582,6 +582,10 @@ export function createConnection(
   sqlite.pragma("auto_vacuum = INCREMENTAL");
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
+  // Delete means gone, so SQLite zeroes deleted content instead of leaving it readable in free
+  // pages until something reuses them. The cost is writing those zeroes, which a thread delete can
+  // afford and ordinary row churn barely notices.
+  sqlite.pragma("secure_delete = ON");
   sqlite.pragma("synchronous = NORMAL");
   sqlite.pragma(`cache_size = -${SQLITE_CACHE_SIZE_KIB}`);
   sqlite.pragma(`mmap_size = ${SQLITE_MMAP_SIZE_BYTES}`);

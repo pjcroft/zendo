@@ -24,6 +24,7 @@ export interface AcpSessionExecutionOptions {
   envVars?: Record<string, string> | undefined;
   permissionMode: PermissionMode;
   skillRoots?: readonly AcpSkillRoot[] | undefined;
+  providerOptions?: Record<string, unknown> | undefined;
 }
 
 export interface AcpSkillRoot {
@@ -78,6 +79,8 @@ export interface AcpSessionParams {
   permissionCli?: AcpBridgePermissionCli;
   permissionEnv?: AcpBridgePermissionEnv;
   permissionMode: "accept-edits" | "full";
+  /** The shared command guard, applied to the commands an ACP agent asks about. On unless turned off. */
+  commandGuardEnabled?: boolean;
   workspaceWriteRoots: string[];
   envVars?: Record<string, string>;
   instructions?: string;
@@ -393,6 +396,7 @@ export function buildAcpSessionParams(
       ? { permissionEnv: launchSpec.permissionEnv }
       : {}),
     permissionMode,
+    ...(options.providerOptions?.["commandGuardEnabled"] === false ? { commandGuardEnabled: false } : {}),
     workspaceWriteRoots: [cwd, ...args.additionalWorkspaceWriteRoots],
     ...(Object.keys(envVars).length > 0 ? { envVars } : {}),
     ...(instructions ? { instructions } : {}),

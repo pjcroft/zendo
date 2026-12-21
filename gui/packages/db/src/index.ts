@@ -20,6 +20,7 @@ export {
   createEventId,
   eventIdTime,
   createHostId,
+  createProjectId,
   createThreadProvisioningId,
 } from "./ids.js";
 

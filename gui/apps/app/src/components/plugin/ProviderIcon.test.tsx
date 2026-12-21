@@ -218,3 +218,32 @@ it("allows a provider override to render another kind with the same id", () => {
     view.container.querySelector('[data-cross-kind="machine"]'),
   ).not.toBeNull();
 });
+
+it("paints OpenCode yellow at the door, whatever tint arrived with it", () => {
+  // The ACP plugin declares a blue and a Core-synthesized tab declares
+  // nothing, which is how the same </> was blue in the picker and grey in
+  // the sidebar. Paul's yellow wins over both, and nobody else moves.
+  for (const provider of [
+    { id: "acp-opencode", strings: { iconTint: { light: "#2563EB", dark: "#2563EB" } } },
+    { id: "acp-opencode" },
+    { id: "opencode" },
+  ]) {
+    const view = render(
+      <ProviderIcon providerKind="agent" provider={provider} aria-label="opencode" />,
+    );
+    expect(view.getByRole("img").style.color).toBe(
+      "light-dark(rgb(140, 106, 0), rgb(255, 214, 10))",
+    );
+    view.unmount();
+  }
+  const other = render(
+    <ProviderIcon
+      providerKind="agent"
+      provider={{ id: "codex", strings: { iconTint: { light: "#10A37F", dark: "#10A37F" } } }}
+      aria-label="Codex"
+    />,
+  );
+  expect(other.getByRole("img").style.color).toBe(
+    "light-dark(rgb(16, 163, 127), rgb(16, 163, 127))",
+  );
+});

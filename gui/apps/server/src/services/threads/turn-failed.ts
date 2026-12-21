@@ -28,7 +28,7 @@ import {
 import os from "node:os";
 import type { PluginTurnFailedEvent } from "@cloudroom/plugin-sdk";
 import { z } from "zod";
-import { CORE_PLAN_LIMIT } from "../system/plan-limit-telemetry.js";
+import { includesCorePlanLimit } from "../system/plan-limit-telemetry.js";
 import { parseStoredTurnRequestEvent } from "./thread-events.js";
 
 /** The message shapes the fallback query can return, by event type. */
@@ -316,7 +316,7 @@ function cloudPlanLimitErrorInfo(
   });
   if (row === null) return null;
   const parsed = systemErrorEventDataSchema.safeParse(parseRowData(row));
-  if (!parsed.success || !parsed.data.message.includes(CORE_PLAN_LIMIT)) {
+  if (!parsed.success || !includesCorePlanLimit(parsed.data.message)) {
     return null;
   }
   return {

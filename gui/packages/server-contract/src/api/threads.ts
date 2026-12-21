@@ -61,7 +61,10 @@ export const sendMessageModeSchema = z.enum([
   "steer",
 ]);
 
-export { threadCreateOriginSchema, type ThreadCreateOrigin } from "@cloudroom/domain";
+export {
+  threadCreateOriginSchema,
+  type ThreadCreateOrigin,
+} from "@cloudroom/domain";
 import { threadCreateOriginSchema } from "@cloudroom/domain";
 
 export const executionInputFieldSourceSchema = callerExecutionInputSourceSchema;
@@ -111,13 +114,23 @@ export const createThreadRequestSchema = z
   .object({
     projectId: z.string().min(1),
     executionTarget: z.enum(["local", "cloud"]).optional(),
-    requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),
+    requestId: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+      .optional(),
     /** Cloud only: the GitHub branch the sandbox starts from. Omitted means the default branch. */
-    baseBranch: z.string().regex(/^(?!-)[\w./-]{1,255}$/).optional(),
+    baseBranch: z
+      .string()
+      .regex(/^(?!-)[\w./-]{1,255}$/)
+      .optional(),
     /** Cloud only: the user picked their own VPS or Cloud (ADR 0319). Omitted lets the account's VPS setting decide. */
     cloudTarget: z.enum(["vps", "cloud"]).optional(),
     /** Cloud only: optional named Cloud environment override (ADR 20261201-163000). Omitted auto-matches by repo/org. */
-    cloudEnvironmentId: z.string().regex(/^cenv_[a-z0-9]{12,32}$/).nullable().optional(),
+    cloudEnvironmentId: z
+      .string()
+      .regex(/^cenv_[a-z0-9]{12,32}$/)
+      .nullable()
+      .optional(),
     providerId: z.string().min(1).optional(),
     origin: threadCreateOriginSchema,
     originPluginId: z.string().min(1).optional(),
@@ -128,6 +141,9 @@ export const createThreadRequestSchema = z
     model: z.string().min(1).optional(),
     serviceTier: serviceTierSchema.optional(),
     reasoningLevel: reasoningLevelSchema.optional(),
+    /** Picked in the new-thread composer. Left out, the project's defaults decide (on when it says nothing). */
+    shortMode: z.boolean().optional(),
+    leanMode: z.boolean().optional(),
     permissionMode: permissionModeInputSchema.optional(),
     executionInputSources: createExecutionInputSourcesSchema.optional(),
     environment: createThreadEnvironmentArgsSchema,
@@ -138,7 +154,10 @@ export const createThreadRequestSchema = z
     sourceSeqEnd: z.number().int().nonnegative().optional(),
     startedOnBehalfOf: startedOnBehalfOfSchema.nullable().default(null),
     /** The agent thread whose `room-cli` call made this thread, logged with a Cloud thread's first start (docs/scopes/credit-burn.md). */
-    launcherThreadId: z.string().regex(/^thr_[a-z0-9]{1,40}$/).optional(),
+    launcherThreadId: z
+      .string()
+      .regex(/^thr_[a-z0-9]{1,40}$/)
+      .optional(),
     originKind: threadOriginKindSchema.nullable().default(null),
     /**
      * Epoch ms at which this thread's first message should dispatch. Present ⇒
@@ -285,7 +304,10 @@ export type ForkThreadRequest = z.infer<typeof forkThreadRequestSchema>;
 
 const sendMessageRequestFieldsSchema = z.object({
   input: z.array(promptInputSchema).min(1),
-  requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),
+  requestId: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+    .optional(),
   model: z.string().optional(),
   serviceTier: serviceTierSchema.optional(),
   reasoningLevel: reasoningLevelSchema.optional(),
@@ -347,7 +369,12 @@ export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 // `sendAt` is deliberately dropped: an edit rewrites a message that has
 // already been dispatched, so there is nothing left to schedule.
 export const editMessageRequestSchema = sendMessageRequestFieldsSchema
-  .omit({ mode: true, sendAt: true, pluginSubmission: true, fromComposer: true })
+  .omit({
+    mode: true,
+    sendAt: true,
+    pluginSubmission: true,
+    fromComposer: true,
+  })
   .extend({
     operationId: z.string().min(1),
     expectedRequestSequence: z.number().int().nonnegative().optional(),
@@ -683,6 +710,8 @@ export type ThreadQueuedMessageListResponse = z.infer<
 >;
 
 export const threadChildSummaryResponseSchema = z.object({
+  /** Everything a permanent delete takes with the thread: children, grandchildren and side chats. */
+  descendantCount: z.number().int().nonnegative().optional(),
   nonDeletedChildCount: z.number().int().nonnegative(),
   runningThreadCount: z.number().int().nonnegative(),
 });
@@ -722,17 +751,22 @@ export const updateThreadRequestSchema = z
     /** Model shortcut: the named harness must still own this stopped session. */
     idleSessionOnly: z.literal(true),
     reasoningLevel: reasoningLevelSchema.nullable(),
+    shortMode: z.boolean(),
+    leanMode: z.boolean(),
     visibility: threadVisibilitySchema,
     /** After a harness switch, the new agent continues the conversation right away. */
     resend: z.boolean(),
   })
   .partial()
   .refine(
-    (value) => !value.idleSessionOnly || (value.providerId && typeof value.model === "string" && !value.resend),
+    (value) =>
+      !value.idleSessionOnly ||
+      (value.providerId && typeof value.model === "string" && !value.resend),
     "An idle-session model pick needs a harness and model and cannot resend.",
   )
   .refine(
-    (value) => value.providerId === undefined || typeof value.model === "string",
+    (value) =>
+      value.providerId === undefined || typeof value.model === "string",
     "providerId needs a model",
   )
   .refine(
@@ -747,6 +781,8 @@ export const updateThreadRequestSchema = z
       value.providerId !== undefined ||
       value.model !== undefined ||
       value.reasoningLevel !== undefined ||
+      value.shortMode !== undefined ||
+      value.leanMode !== undefined ||
       value.visibility !== undefined,
     "At least one field must be provided",
   );

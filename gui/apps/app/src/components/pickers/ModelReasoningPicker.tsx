@@ -45,6 +45,7 @@ import {
   PopoverTrigger,
 } from "@cloudroom/shared-ui/popover";
 import { Skeleton } from "@cloudroom/shared-ui/skeleton";
+import { Switch } from "@cloudroom/shared-ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@cloudroom/shared-ui/toggle-group";
 import {
   Tooltip,
@@ -76,12 +77,8 @@ import {
   OPTION_TRIGGER_CONTENT_CLASS_NAME,
 } from "@cloudroom/shared-ui/option-display";
 import { type PickerOption } from "./OptionPicker";
+import { GpuBoxWakeRow } from "./GpuBoxWakeRow";
 import { ModelPickerHarnessStrip, useEdgeFade } from "./ModelPickerHarnessStrip";
-import {
-  UncensoredGateDialog,
-  checkUncensoredGate,
-  type UncensoredGateState,
-} from "./UncensoredGateDialog";
 import { ModelInfoHoverTrigger } from "./ModelInfoHoverCard";
 import { PickerLoadingRows } from "./PickerLoadingRows";
 import {
@@ -98,8 +95,10 @@ import {
 import { useProviderLogin } from "@/components/settings/ProviderLoginButton";
 import { appToast } from "@/components/ui/app-toast";
 import { sdk } from "@/lib/sdk";
-import { macIsOff } from "@/cloud/cloud-mode";
-import type { ModelPickerOption } from "./model-picker-option";
+import type {
+  ModelPickerOption,
+  ModelPreviewCatalogLookup,
+} from "./model-picker-option";
 import { searchPickerOptions } from "./picker-search";
 import { useResetPickerScroll } from "./useResetPickerScroll";
 import { formatModelLoadErrorText } from "./model-load-error-message";
@@ -149,6 +148,10 @@ export interface ModelReasoningPickerSelection {
 
 const FAILED_TO_LOAD_MODELS_LABEL = "Failed to load models";
 const EMPTY_MODEL_OPTIONS: readonly ModelPickerOption[] = [];
+// War Room tweak #3: no "Download local model…" row in the picker —
+// Paul's models live on his Core/gpu-box, never on the Mac. Set to true
+// to bring the row (and the local-model installer entry) back.
+const SHOW_LOCAL_MODEL_DOWNLOAD = false;
 const preserveModelLabel = (displayName: string): string => displayName;
 const MODEL_CYCLE_COMMANDS = [
   "modelPicker.cycleModel",
@@ -186,21 +189,17 @@ function splitModelLabelTag(label: string): ModelLabelParts {
   return { base: label, tag: null };
 }
 
-type ModelNavRow =
-  | { kind: "model"; option: ModelPickerOption }
-  | { kind: "more-toggle" };
+type ModelNavRow = { kind: "model"; option: ModelPickerOption };
 
 export function buildModelNavRows({
   modelOptions,
   moreModelOptions,
   isSearching,
-  showMoreModels,
   mostUsed = [],
 }: {
   modelOptions: readonly ModelPickerOption[];
   moreModelOptions: readonly ModelPickerOption[];
   isSearching: boolean;
-  showMoreModels: boolean;
   /** Model ids the user picks most, in order: the first few it offers are listed first, even from More models. */
   mostUsed?: readonly string[];
 }): ModelNavRow[] {
@@ -233,16 +232,23 @@ export function buildModelNavRows({
     ...modelOptions.filter(isRest),
   ].map(toRow);
   const more = moreModelOptions.filter(isRest);
-  if (isSearching) return [...rows, ...more.map(toRow)];
-  if (more.length === 0) return rows;
-
-  rows.push({ kind: "more-toggle" });
-  if (showMoreModels) rows.push(...more.map(toRow));
-  return rows;
+  // War Room tweak #9: no hidden "More models" tier. The extra models are
+  // always listed, right after the primary block, in the order the server
+  // reported them — one scrollable list with everything the harness offers.
+  // (Upstream hid them behind a "More models" expander Paul never found;
+  // claude-sonnet-5-5 and both Haikus were invisible to him.)
+  return [...rows, ...more.map(toRow)];
 }
 
 interface ModelReasoningPickerProps {
   providerRouting?: SystemExecutionOptionsQuery;
+  /**
+   * War Room tweak #15: caller-supplied preview catalogues (in a Cloud
+   * thread, the connected Core's models per harness). When a previewed
+   * provider resolves through this lookup, the picker never asks this
+   * machine for that provider's models.
+   */
+  previewCatalogForProvider?: ModelPreviewCatalogLookup;
   providerOptions: readonly ProviderPickerOption[];
   selectedProviderId: string;
   onSelectedProviderChange?: (value: string) => void;
@@ -293,6 +299,15 @@ interface ModelReasoningPickerProps {
   hideLocalOnly?: boolean;
   /** The caller's own button opens the picker, with no model and effort split (the plan-limit card). */
   customTrigger?: ReactElement;
+  /** Short / Lean for the thread this composer will send to. Absent where there's no thread to set them on
+   *  (settings pickers, plugin pickers), and the rows simply don't appear. */
+  modes?: ThreadModesConfig;
+}
+
+export interface ThreadModesConfig {
+  short: boolean;
+  lean: boolean;
+  onChange: (mode: "short" | "lean", on: boolean) => void;
 }
 
 interface ExtraChoice {
@@ -304,6 +319,7 @@ interface ExtraChoice {
 export function ModelReasoningPicker({
   providerOptions,
   providerRouting,
+  previewCatalogForProvider,
   selectedProviderId,
   onSelectedProviderChange,
   onProviderPreviewResolved,
@@ -339,6 +355,7 @@ export function ModelReasoningPicker({
   extraChoice,
   hideLocalOnly = false,
   customTrigger,
+  modes,
 }: ModelReasoningPickerProps) {
   const showUltraEfforts = useAtomValue(showUltraEffortsAtom);
   const reasoningOptions = useMemo(
@@ -380,16 +397,26 @@ export function ModelReasoningPicker({
   const [previewProviderId, setPreviewProviderId] = useState<string | null>(
     null,
   );
-  const [showMoreModels, setShowMoreModels] = useState(false);
   const [trackedSelectedProviderId, setTrackedSelectedProviderId] =
     useState(selectedProviderId);
 
   if (trackedSelectedProviderId !== selectedProviderId) {
     setTrackedSelectedProviderId(selectedProviderId);
     setPreviewProviderId(null);
-    setShowMoreModels(false);
     setSearchQuery("");
     setActiveIndex(-1);
+  }
+  // War Room tweak #22: a preview that names the selected provider, or
+  // one whose provider has fallen out of the provider list while it
+  // flickered, is stale — a model picked under it would be committed
+  // under the wrong provider id (the crossed-pair writer). Drop it; the
+  // selected provider's own list is what stays on screen.
+  if (
+    previewProviderId !== null &&
+    (previewProviderId === selectedProviderId ||
+      !providerOptions.some((option) => option.value === previewProviderId))
+  ) {
+    setPreviewProviderId(null);
   }
 
   const activeProviderId = previewProviderId ?? selectedProviderId;
@@ -483,6 +510,13 @@ export function ModelReasoningPicker({
     if (!open || !canSwitchProviders || siblingIdsKey.length === 0) {
       return;
     }
+    // War Room tweak #15: the caller owns previews (a Cloud thread's Core
+    // catalogues) — prefetching this machine's options for the sibling
+    // providers would probe CLIs the thread doesn't run on (and, for
+    // Antigravity, spawn a missing `agy`).
+    if (previewCatalogForProvider !== undefined) {
+      return;
+    }
     prefetchSystemExecutionOptions(queryClient, {
       routing: {
         environmentId: prefetchRoutingEnvironmentId,
@@ -497,6 +531,7 @@ export function ModelReasoningPicker({
     prefetchRoutingEnvironmentId,
     prefetchRoutingHostId,
     prefetchRoutingProjectId,
+    previewCatalogForProvider,
     queryClient,
     siblingIdsKey,
   ]);
@@ -549,17 +584,27 @@ export function ModelReasoningPicker({
 
   const isPreviewing =
     previewProviderId !== null && previewProviderId !== selectedProviderId;
+  // War Room tweak #15: a caller-supplied catalogue for the previewed
+  // provider (a Cloud thread's Core list) replaces the local probe below —
+  // the machine's execution options are never asked for that provider.
+  const previewCatalog =
+    isPreviewing && previewProviderId !== null
+      ? previewCatalogForProvider?.(previewProviderId)
+      : undefined;
+  const hasPreviewCatalog = previewCatalog !== undefined;
   const previewQuery = useSystemExecutionOptions({
-    enabled: isPreviewing,
+    enabled: isPreviewing && !hasPreviewCatalog,
     ...providerRouting,
     providerId: isPreviewing ? previewProviderId : undefined,
   });
   const previewCatalogIsVerified =
     isPreviewing &&
-    previewQuery.data !== undefined &&
-    !previewQuery.isPlaceholderData &&
-    !previewQuery.isError &&
-    previewQuery.data.modelLoadError === null;
+    (hasPreviewCatalog
+      ? !previewCatalog.isLoading && !previewCatalog.loadFailed
+      : previewQuery.data !== undefined &&
+        !previewQuery.isPlaceholderData &&
+        !previewQuery.isError &&
+        previewQuery.data.modelLoadError === null);
   const previewSelectionBlocked =
     requireVerifiedProviderPreview && isPreviewing && !previewCatalogIsVerified;
 
@@ -575,24 +620,39 @@ export function ModelReasoningPicker({
   const previewSelection = useMemo(
     () =>
       isPreviewing
-        ? resolveModelCatalogSelection({
-            models: hideLocalOnly
-              ? (previewQuery.data?.models ?? []).filter((model) => !model.localOnly)
-              : (previewQuery.data?.models ?? []),
-            selectedOnlyModels: hideLocalOnly
-              ? (previewQuery.data?.selectedOnlyModels ?? []).filter((model) => !model.localOnly)
-              : (previewQuery.data?.selectedOnlyModels ?? []),
-            selectedModel: "",
-            preferredReasoningLevel: reasoningValue,
-            provider: previewProvider,
-            catalogIsVerified: previewCatalogIsVerified,
-            formatModelLabel: formatModelLabel ?? preserveModelLabel,
-          })
+        ? hasPreviewCatalog
+          ? {
+              selectedModel: previewCatalog.modelOptions[0]?.value ?? "",
+              activeModel: previewCatalog.activeModel,
+              modelOptions: [...previewCatalog.modelOptions],
+              moreModelOptions: [...previewCatalog.moreModelOptions],
+              reasoningLevel: resolveModelReasoningLevel(
+                previewCatalog.activeModel,
+                reasoningValue,
+              ),
+              reasoningOptions: [],
+              isUnavailableModelRecovery: false,
+            }
+          : resolveModelCatalogSelection({
+              models: hideLocalOnly
+                ? (previewQuery.data?.models ?? []).filter((model) => !model.localOnly)
+                : (previewQuery.data?.models ?? []),
+              selectedOnlyModels: hideLocalOnly
+                ? (previewQuery.data?.selectedOnlyModels ?? []).filter((model) => !model.localOnly)
+                : (previewQuery.data?.selectedOnlyModels ?? []),
+              selectedModel: "",
+              preferredReasoningLevel: reasoningValue,
+              provider: previewProvider,
+              catalogIsVerified: previewCatalogIsVerified,
+              formatModelLabel: formatModelLabel ?? preserveModelLabel,
+            })
         : null,
     [
       formatModelLabel,
+      hasPreviewCatalog,
       hideLocalOnly,
       isPreviewing,
+      previewCatalog,
       previewCatalogIsVerified,
       previewProvider,
       previewQuery.data?.models,
@@ -627,7 +687,9 @@ export function ModelReasoningPicker({
     previewSelection,
   ]);
   const activeModelLoadError = isPreviewing
-    ? (previewQuery.data?.modelLoadError ?? null)
+    ? hasPreviewCatalog
+      ? null
+      : (previewQuery.data?.modelLoadError ?? null)
     : (modelLoadError ?? null);
   const activeProvider = providerOptions.find(
     (p) => p.value === activeProviderId,
@@ -636,7 +698,9 @@ export function ModelReasoningPicker({
   const activeModelLoadErrorMatches =
     activeModelLoadError?.providerId === activeProviderId;
   const activeModelLoadFailed = isPreviewing
-    ? previewQuery.isError || activeModelLoadErrorMatches
+    ? hasPreviewCatalog
+      ? previewCatalog.loadFailed
+      : previewQuery.isError || activeModelLoadErrorMatches
     : modelLoadFailed || activeModelLoadErrorMatches;
   const canRestartModelDiscovery =
     activeModelLoadErrorMatches && activeModelLoadError?.canRestart === true;
@@ -647,7 +711,11 @@ export function ModelReasoningPicker({
     ? extendModelOptions?.(activeProviderId, baseOptions, previewMoreModelOptions) ?? baseOptions
     : selectedOptions;
   const activeModelIsLoading =
-    (isPreviewing ? previewQuery.isLoading : modelIsLoading) &&
+    (isPreviewing
+      ? hasPreviewCatalog
+        ? previewCatalog.isLoading
+        : previewQuery.isLoading
+      : modelIsLoading) &&
     !(extendModelOptions && activeModelOptions.length > 0);
   const activeMoreModelOptions =
     previewSelectionBlocked || canRestartModelDiscovery
@@ -694,16 +762,9 @@ export function ModelReasoningPicker({
         modelOptions: filteredModelOptions,
         moreModelOptions: filteredMoreModelOptions,
         isSearching,
-        showMoreModels,
         mostUsed,
       }),
-    [
-      mostUsed,
-      filteredModelOptions,
-      filteredMoreModelOptions,
-      isSearching,
-      showMoreModels,
-    ],
+    [mostUsed, filteredModelOptions, filteredMoreModelOptions, isSearching],
   );
 
   const highlightedIndex =
@@ -739,7 +800,6 @@ export function ModelReasoningPicker({
   const [showLocalInstaller, setShowLocalInstaller] = useState(false);
   const resetBrowseState = useCallback(() => {
     setPreviewProviderId(null);
-    setShowMoreModels(false);
     setShowLocalInstaller(false);
     setSearchQuery("");
     setActiveIndex(-1);
@@ -753,21 +813,7 @@ export function ModelReasoningPicker({
     [resetBrowseState],
   );
 
-  const [uncensoredGate, setUncensoredGate] = useState<UncensoredGateState | null>(null);
   const [agyCloudMode, setAgyCloudMode] = useState<AntigravityCloudDialogMode | null>(null);
-  const uncensoredReqRef = useRef(0);
-  const uncensoredReadyRef = useRef(false);
-  const pendingUncensoredModelRef = useRef<
-    (ModelReasoningPickerSelection & { close: boolean }) | null
-  >(null);
-  useEffect(
-    () => () => {
-      uncensoredReqRef.current += 1;
-      pendingUncensoredModelRef.current = null;
-    },
-    [],
-  );
-
   const commitModelSelect = useCallback(
     (selection: ModelReasoningPickerSelection & { close: boolean }) => {
       if (selection.close) setOpen(false);
@@ -801,6 +847,9 @@ export function ModelReasoningPicker({
                 [
                   ...(previewQuery.data?.models ?? []),
                   ...(previewQuery.data?.selectedOnlyModels ?? []),
+                  // War Room tweak #15: the previewed provider's Core
+                  // catalogue rows, when the preview came from one.
+                  ...(previewCatalog?.models ?? []),
                 ].find((candidate) => candidate.model === model) ??
                   previewSelection?.activeModel,
                 reasoningValue,
@@ -808,32 +857,14 @@ export function ModelReasoningPicker({
             }
           : {}),
       };
-      if (
-        activeProviderId !== "uncensored" ||
-        uncensoredReadyRef.current ||
-        macIsOff()
-      ) {
-        commitModelSelect(selection);
-        return;
-      }
-      const reqId = ++uncensoredReqRef.current;
-      void checkUncensoredGate().then((result) => {
-        if (uncensoredReqRef.current !== reqId) return;
-        if (result === "ready") {
-          uncensoredReadyRef.current = true;
-          commitModelSelect(selection);
-        } else {
-          pendingUncensoredModelRef.current = selection;
-          setOpen(false);
-          setUncensoredGate(result);
-        }
-      });
+      commitModelSelect(selection);
     },
     [
       activeProviderId,
       commitModelSelect,
       isPreviewing,
       lockModelSelection,
+      previewCatalog,
       previewQuery.data,
       previewSelection,
       previewSelectionBlocked,
@@ -855,33 +886,8 @@ export function ModelReasoningPicker({
   );
   const handleProviderSelect = useCallback(
     (providerId: string) => {
-      const alreadyActive = providerId === activeProviderId;
-      if (
-        alreadyActive &&
-        (providerId !== "uncensored" || uncensoredReadyRef.current)
-      ) {
-        return;
-      }
-      const reqId = ++uncensoredReqRef.current;
-      pendingUncensoredModelRef.current = null;
-      if (providerId !== "uncensored") {
-        applyProviderSelect(providerId);
-        return;
-      }
-      if (macIsOff()) {
-        if (!alreadyActive) applyProviderSelect(providerId);
-        return;
-      }
-      void checkUncensoredGate().then((result) => {
-        if (uncensoredReqRef.current !== reqId) return;
-        if (result === "ready") {
-          uncensoredReadyRef.current = true;
-          if (!alreadyActive) applyProviderSelect(providerId);
-        } else {
-          setOpen(false);
-          setUncensoredGate(result);
-        }
-      });
+      if (providerId === activeProviderId) return;
+      applyProviderSelect(providerId);
     },
     [activeProviderId, applyProviderSelect],
   );
@@ -976,10 +982,7 @@ export function ModelReasoningPicker({
     (index, { target }) => {
       if (lockModelSelection || !ownsCycleChord(target)) return false;
       if (canSwitchProviders && onSelectedProviderChange !== undefined) {
-        const cycleOptions =
-          uncensoredReadyRef.current || selectedProviderId === "uncensored"
-            ? providerOptions
-            : providerOptions.filter((option) => option.value !== "uncensored");
+        const cycleOptions = providerOptions;
         const next =
           index === 0
             ? nextCycleValue(cycleOptions, selectedProviderId)
@@ -1084,11 +1087,7 @@ export function ModelReasoningPicker({
         const row = navRows[highlightedIndex];
         if (!row) return;
         event.preventDefault();
-        if (row.kind === "model") {
-          handleModelSelect(row.option.value);
-        } else {
-          setShowMoreModels((current) => !current);
-        }
+        handleModelSelect(row.option.value);
       }
     },
     [navRows, highlightedIndex, handleModelSelect],
@@ -1112,6 +1111,12 @@ export function ModelReasoningPicker({
     : [
         `${selectedProviderLabel}: ${triggerTitleModelLabel}`,
         selectedSpeedTier ? ` (${selectedSpeedTier.label} mode)` : "",
+        // War Room tweak #5: the chip's label is the friendly name for
+        // Pi/OpenRouter models; its hover title still names the full id.
+        selectedModelOption?.title &&
+        selectedModelOption.title !== triggerTitleModelLabel
+          ? ` · ${selectedModelOption.title}`
+          : "",
       ].join("");
   const halfClassName = cn(
     OPTION_BASE_CLASS_NAME,
@@ -1263,35 +1268,8 @@ export function ModelReasoningPicker({
   );
 
   const handleOpenChange = useCallback((nextOpen: boolean) => {
-    if (!nextOpen) uncensoredReqRef.current += 1;
     setOpen(nextOpen);
   }, []);
-
-  const uncensoredDialog = (
-    <UncensoredGateDialog
-      gate={uncensoredGate}
-      inRouter={inRouter}
-      onClose={() => {
-        pendingUncensoredModelRef.current = null;
-        setUncensoredGate(null);
-      }}
-      onGateChange={setUncensoredGate}
-      onConfirmed={() => {
-        uncensoredReadyRef.current = true;
-        setUncensoredGate(null);
-        const pending = pendingUncensoredModelRef.current;
-        pendingUncensoredModelRef.current = null;
-        if (pending) {
-          commitModelSelect(pending);
-          return;
-        }
-        setOpen(true);
-        if (selectedProviderId !== "uncensored") {
-          applyProviderSelect("uncensored", true);
-        }
-      }}
-    />
-  );
 
   const antigravityCloudDialog =
     agyCloudMode === null ? null : (
@@ -1311,7 +1289,6 @@ export function ModelReasoningPicker({
     >
       {modelPart}
       {providerLogin.drawer}
-      {uncensoredDialog}
       {antigravityCloudDialog}
       {showEffortControl ? (
         <>
@@ -1395,6 +1372,10 @@ export function ModelReasoningPicker({
               activeId={activeProviderId}
               activeButtonRef={activeHarnessRef}
               onSelect={handleProviderSelect}
+              // War Room tweak #27: a caller-owned catalogue (the Cloud
+              // pickers) means tab identity must not churn with
+              // catalogue state — every tab keeps its icon and name.
+              stableLabels={previewCatalogForProvider !== undefined}
             >
               {extraChoice ? (
                 <ExtraChoiceButton choice={extraChoice} onClose={() => setOpen(false)} />
@@ -1508,26 +1489,13 @@ export function ModelReasoningPicker({
                         {navRows.map((row, index) => {
                           const active = highlightedIndex === index;
                           const domId = optionDomId(index);
-                          if (row.kind === "more-toggle") {
-                            return (
-                              <MoreModelsToggleRow
-                                key="more-toggle"
-                                id={domId}
-                                isActive={active}
-                                expanded={showMoreModels}
-                                onToggle={() =>
-                                  setShowMoreModels((current) => !current)
-                                }
-                              />
-                            );
-                          }
                           const option = row.option;
                           const next = navRows[index + 1];
                           const endsLocalModels =
                             option.localOnly === true &&
                             !mostUsed.includes(option.value) &&
                             next !== undefined &&
-                            !(next.kind === "model" && next.option.localOnly);
+                            !next.option.localOnly;
                           return (
                             <Fragment key={option.value}>
                               <MenuRowButton
@@ -1538,6 +1506,7 @@ export function ModelReasoningPicker({
                                   option.label,
                                   activeBrandPrefix,
                                 )}
+                                title={option.title}
                                 qualifier={option.routeProviderId}
                                 parameterCount={option.parameterCount}
                                 modelInfo={option.modelInfo}
@@ -1617,7 +1586,8 @@ export function ModelReasoningPicker({
                   </div>
                 )}
 
-                {!hideLocalOnly &&
+                {SHOW_LOCAL_MODEL_DOWNLOAD &&
+                !hideLocalOnly &&
                 !lockModelSelection &&
                 !activeModelIsLoading &&
                 hasActiveModelOptions &&
@@ -1638,6 +1608,16 @@ export function ModelReasoningPicker({
                     <Icon name="Download" className="size-3.5 shrink-0" aria-hidden />
                     <span>Download local model…</span>
                   </button>
+                ) : null}
+
+                {/* Zendo tweak #7: manual wake for the gpu-box box
+                    whose models OpenCode serves. Only on the OpenCode
+                    tab; the row hides itself when no wake service is
+                    configured. */}
+                {activeProviderId === "acp-opencode" &&
+                !lockModelSelection &&
+                !activeModelIsLoading ? (
+                  <GpuBoxWakeRow />
                 ) : null}
 
                 {lockModelSelection || activeModelIsLoading ? null : (
@@ -1682,6 +1662,32 @@ export function ModelReasoningPicker({
                     </div>
                   </>
                 ) : null}
+
+                {/* Build 60: Short and Lean belong to the thread's own
+                    harness. Previewing another tab — above all one with
+                    no models on it — used to keep the rows up, so they
+                    read as settings for the tab Paul was looking at. */}
+                {modes && !isPreviewing && hasActiveModelOptions ? (
+                  <>
+                    <div className="h-px shrink-0 bg-foreground/[0.07]" />
+                    <div className="shrink-0 p-1.5">
+                      <ModeSwitchRow
+                        label="Short"
+                        description="Answer first, nothing extra. The work itself keeps its length."
+                        checked={modes.short}
+                        compact={isCompactViewport}
+                        onCheckedChange={(on) => modes.onChange("short", on)}
+                      />
+                      <ModeSwitchRow
+                        label="Lean"
+                        description="Build the minimum that fully works. Never cuts tests, recovery, or verification."
+                        checked={modes.lean}
+                        compact={isCompactViewport}
+                        onCheckedChange={(on) => modes.onChange("lean", on)}
+                      />
+                    </div>
+                  </>
+                ) : null}
               </div>
             </MenuHoverProvider>
           </div>
@@ -1693,11 +1699,49 @@ export function ModelReasoningPicker({
     <>
       {popover}
       {providerLogin.drawer}
-      {uncensoredDialog}
       {antigravityCloudDialog}
     </>
   ) : (
     renderSplit(popover)
+  );
+}
+
+/** One Short / Lean row. The whole row is the label, so the switch isn't the only thing worth aiming at. */
+function ModeSwitchRow({
+  label,
+  description,
+  checked,
+  compact,
+  onCheckedChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  compact: boolean;
+  onCheckedChange: (on: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-3 rounded-md px-2",
+        compact ? "min-h-11 py-1.5" : "min-h-9 py-1",
+      )}
+    >
+      <label htmlFor={id} className="min-w-0 grow cursor-pointer">
+        <span className="block text-xs font-medium text-foreground">{label}</span>
+        <span className="block text-[11px] leading-snug text-muted-foreground">
+          {description}
+        </span>
+      </label>
+      <Switch
+        id={id}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        aria-label={label}
+        className="shrink-0"
+      />
+    </div>
   );
 }
 
@@ -1717,45 +1761,6 @@ function SpeedBolts({ count, className }: { count: number; className: string }) 
   );
 }
 
-function MoreModelsToggleRow({
-  expanded,
-  onToggle,
-  isActive,
-  id,
-}: {
-  expanded: boolean;
-  onToggle: () => void;
-  isActive?: boolean;
-  id?: string;
-}) {
-  const { hoverProps } = useMenuItemHover();
-  const isCompactViewport = useIsCompactViewport();
-  return (
-    <button
-      type="button"
-      id={id}
-      onClick={onToggle}
-      aria-expanded={expanded}
-      className={cn(
-        "relative flex w-full cursor-default select-none items-center gap-1 px-2 text-xs outline-none hover:bg-state-hover hover:text-foreground",
-        LIST_HOVER_TRANSITION,
-        MENU_ITEM_LAST_HOVERED_CLASS,
-        isActive && "bg-state-active text-foreground",
-        isCompactViewport
-          ? cn(COMPACT_ROW_CLASS_NAME, "text-muted-foreground")
-          : "rounded-lg text-subtle-foreground",
-      )}
-      {...hoverProps}
-    >
-      <span>{expanded ? "Fewer models" : "More models"}</span>
-      <Icon
-        name={expanded ? "ChevronUp" : "ChevronDown"}
-        className="size-3.5 shrink-0"
-      />
-    </button>
-  );
-}
-
 function ResetBrowseStateOnContentUnmount({
   onReset,
 }: {
@@ -1767,6 +1772,7 @@ function ResetBrowseStateOnContentUnmount({
 
 function MenuRowButton({
   label,
+  title,
   qualifier,
   parameterCount,
   modelInfo,
@@ -1779,6 +1785,9 @@ function MenuRowButton({
   local = false,
 }: {
   label: string;
+  /** Hover title; defaults to the label (War Room tweak #5 passes the
+   * full model id for Pi/OpenRouter rows, whose labels are friendly). */
+  title?: string;
   qualifier?: string;
   parameterCount?: string;
   modelInfo?: ModelInfo;
@@ -1826,7 +1835,9 @@ function MenuRowButton({
     >
       <span
         className="min-w-0 truncate"
-        title={[label, qualifier, parameterCount].filter(Boolean).join(" · ")}
+        title={[title ?? label, qualifier, parameterCount]
+          .filter(Boolean)
+          .join(" · ")}
       >
         {local ? (
           <span

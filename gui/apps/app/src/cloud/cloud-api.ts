@@ -193,7 +193,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     | null;
   if (!response.ok || value === null)
     throw new CloudError(
-      value?.error ?? "Cloudroom is unreachable. Try again.",
+      value?.error ?? "Zendo is unreachable. Try again.",
       response.ok ? 502 : response.status,
       value?.code ?? null,
     );

@@ -243,6 +243,8 @@ export function createThreadRecord(
     request: ThreadCreateServiceRequest;
     createdAt?: number;
     latestAttentionAt?: number;
+    /** An imported chat already existed elsewhere, so its modes stay off until Paul flips them. */
+    existingChat?: boolean;
   },
 ) {
   const sectionId = args.request.sectionId ?? null;
@@ -260,6 +262,16 @@ export function createThreadRecord(
       projectId: args.request.projectId,
       environmentId: args.environmentId,
       providerId: args.request.providerId,
+      ...(args.existingChat
+        ? { shortMode: null, leanMode: null }
+        : {
+            ...(args.request.shortMode !== undefined
+              ? { shortMode: args.request.shortMode }
+              : {}),
+            ...(args.request.leanMode !== undefined
+              ? { leanMode: args.request.leanMode }
+              : {}),
+          }),
       title: args.request.title ?? null,
       titleFallback: args.request.titleFallback,
       pinned: args.request.pinned,

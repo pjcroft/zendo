@@ -2,16 +2,22 @@
 //   host-bridge.ts -> protocol.ts -> runtime.ts ->
 //   {account-auth, status-previews, transfers, children, lifecycle, queue, messaging, stream, delivery}.ts
 import type { DbConnection, DbTransaction } from "@cloudroom/db";
+import { archiveThread, cloudroomThreads, createThread, getPersonalProject, getThread, updateThread, type DbNotifier } from "@cloudroom/db";
+import { eq } from "drizzle-orm";
 import type { PromptInput, ReasoningLevel, Thread } from "@cloudroom/domain";
 import type { CreateThreadRequest, EditMessageRequest, ForkThreadRequest, SendMessageRequest } from "@cloudroom/server-contract";
 import type { AppDeps } from "../../types.js";
 import { CloudAccountAuth } from "./account-auth.js";
+import { ProjectDelete } from "./project-delete.js";
 import { CloudChildren } from "./children.js";
 import type { CloudroomClient, VmRun } from "./client.js";
+import { readCoreSessionList, withoutAppThreadGates } from "./core-purge-sync.js";
+import { CoreThreadSync } from "./core-sync.js";
 import { CloudDelivery } from "./delivery.js";
 import { CloudHostBridge, importedThreadIds, type CloudHostDeps } from "./host-bridge.js";
 import { CloudLifecycle } from "./lifecycle.js";
 import { CloudMessaging } from "./messaging.js";
+import { openrouterCatalog } from "./openrouter-catalog.js";
 import type { ProjectCopyJob } from "./project-copy.js";
 import {
   cloudPromptLimit,
@@ -27,7 +33,10 @@ import { CloudQueue } from "./queue.js";
 import { CloudRuntime } from "./runtime.js";
 import { sandboxThread, type SandboxTrigger, type SandboxWakeTrigger } from "./sandboxes.js";
 import { CloudStatusPreviews } from "./status-previews.js";
-import { binding, type Binding } from "./store.js";
+import { ELSEWHERE } from "./cloud-threads.js";
+import { normalizeCloudProvider } from "./events.js";
+import { emitPluginThreadCreated } from "../plugins/plugin-thread-events.js";
+import { binding, sessionThreads, statusOf, type Binding } from "./store.js";
 import { CloudStream } from "./stream.js";
 import { CloudTransfers } from "./transfers.js";
 
@@ -143,8 +152,6 @@ class CloudroomService {
     this.rt.hooks.restore = (threadId, retry) => this.lifecycle.restore(threadId, retry);
   }
 
-  get teleportRecovery() { return this.host.hooks.teleportRecovery; }
-  set teleportRecovery(fn) { this.host.hooks.teleportRecovery = fn; }
   get archiveRequest() { return this.host.hooks.archiveRequest; }
   set archiveRequest(fn) { this.host.hooks.archiveRequest = fn; }
   get childTurnEnded() { return this.host.hooks.childTurnEnded; }
@@ -153,8 +160,6 @@ class CloudroomService {
   set childNotStarted(fn) { this.host.hooks.childNotStarted = fn; }
   get moveRequest() { return this.host.hooks.moveRequest; }
   set moveRequest(fn) { this.host.hooks.moveRequest = fn; }
-  get teleportLocalRequest() { return this.host.hooks.teleportLocalRequest; }
-  set teleportLocalRequest(fn) { this.host.hooks.teleportLocalRequest = fn; }
   get childTold() { return this.host.hooks.childTold; }
   set childTold(fn) { this.host.hooks.childTold = fn; }
 
@@ -167,12 +172,17 @@ class CloudroomService {
   detach(threadId: string) { this.rt.detach(threadId); }
   newThreadsInSandboxes() { return this.rt.newThreadsInSandboxes(); }
   threadClient(threadId: string, wake?: boolean, trigger?: SandboxWakeTrigger) { return this.rt.threadClient(threadId, wake, trigger); }
+  /** The connected Core, for questions that belong to no thread — what its grants are, say. */
+  client() { return this.rt.client(); }
   terminalConnection(threadId: string) { return this.rt.terminalConnection(threadId); }
   requireOwnThread(saved: Binding) { return this.rt.requireOwnThread(saved); }
   threadOwnerCheck() { return this.rt.threadOwnerCheck(); }
   clearDisk(threadId: string) { return this.rt.clearDisk(threadId); }
   runOnVm(input: VmRun, threadId?: string, signal?: AbortSignal) { return this.rt.runOnVm(input, threadId, signal); }
   threadWorkspace(threadId: string, signal?: AbortSignal) { return this.rt.threadWorkspace(threadId, signal); }
+  threadBoundary(threadId: string, signal?: AbortSignal) { return this.rt.threadBoundary(threadId, signal); }
+  boundaryFolders(threadId: string, path: string, signal?: AbortSignal) { return this.rt.boundaryFolders(threadId, path, signal); }
+  setThreadBoundary(threadId: string, boundary: { mode: "project" | "custom" | "full"; folders: string[] }) { return this.rt.setThreadBoundary(threadId, boundary); }
   runInCheckout(threadId: string, script: string, stdin?: Buffer, signal?: AbortSignal) { return this.rt.runInCheckout(threadId, script, stdin, signal); }
   wakeAhead(threadId: string, trigger: SandboxWakeTrigger, warmAgent?: boolean) { return this.rt.wakeAhead(threadId, trigger, warmAgent); }
   retryReconnect(threadId: string) {
@@ -199,8 +209,146 @@ class CloudroomService {
   piApiKey(provider: string, apiKey: string) { return this.auth.piApiKey(provider, apiKey); }
   codexAuth(action?: "login" | "cancel", requestId?: string) { return this.auth.codexAuth(action, requestId); }
 
+  /** Build 66: deleting a project takes its server threads and its server folder with it. See project-delete.ts. */
+  projectDelete(): ProjectDelete {
+    return new ProjectDelete(this.rt);
+  }
+
+  // War Room fork (Tweak #23): which browser agents use, kept as a
+  // preference on the connected core so every app agrees. Unset (or a
+  // core without the key) reads as the default, "server".
+  async browserTarget(): Promise<"server" | "mac"> {
+    const value = await (await this.rt.client()).preference("warroom.browserTarget");
+    return value === "mac" ? "mac" : "server";
+  }
+  async setBrowserTarget(target: "server" | "mac"): Promise<"server" | "mac"> {
+    await (await this.rt.client()).setPreference("warroom.browserTarget", target);
+    return target;
+  }
+
+  /** Build 56: the core's cached catalogue on a self-hosted core, a direct
+   *  server fetch otherwise. See openrouter-catalog.ts. */
+  async openrouterModels(refresh = false) {
+    const saved = await this.rt.savedConnection().catch(() => null);
+    const selfHosted = Boolean(saved?.token && !saved.account);
+    return openrouterCatalog({
+      core: selfHosted
+        ? async (wanted) => (await this.rt.client()).openrouterModels(wanted)
+        : null,
+    }, refresh);
+  }
+
+  // War Room fork (Tweak #28): the sidebar renders only local thread
+  // rows, and the one path that adopts threads from elsewhere —
+  // CloudSync — follows the Cloudroom *website's* list, so it silently
+  // never runs on a self-hosted Core (URL + token, no website account).
+  // Sessions started on the Core by anything but this app (another
+  // client, the API, an earlier install) therefore never appear. This
+  // pass mirrors the Core's own session list instead: every live
+  // top-level session with no local binding is adopted into the
+  // personal project as a local thread bound to that session, through
+  // the same local functions as cloud-sync's adoption. A bound session
+  // is left alone except for filling in a Core title that arrived
+  // later — and, since Tweak #29, mirroring archive state onto rows
+  // this pass itself adopted (see below). Returns how many rows
+  // changed (adopted + archive-propagated). A no-op (0) for
+  // managed/sandbox installs, so upstream behaviour is untouched.
+  async syncSelfHostedCoreSessions(notifier: DbNotifier): Promise<number> {
+    const saved = await this.rt.savedConnection().catch(() => null);
+    if (!saved?.token || saved.account) return 0;
+    const { url } = await this.rt.coreConnection();
+    const client = await this.rt.client();
+    const listed = await client.listSessions();
+    // A Core with thread_sync owns the shared view, so the reconciling pass runs instead of adoption alone.
+    // An older Core says nothing here and keeps tweaks #28/#29/#38 exactly as they were.
+    if (listed.thread_sync) return new CoreThreadSync(this.rt).run(notifier, client, url, readCoreSessionList(listed as never));
+    // Sessions the removed App feature started aren't threads here either; see withoutAppThreadGates.
+    const sessions = withoutAppThreadGates(listed.sessions);
+    const db = this.host.db;
+    const personal = getPersonalProject(db);
+    if (!personal) return 0;
+    await this.threadStates.ready;
+    const bound = sessionThreads(db, sessions.map((session) => session.session_id));
+    let adopted = 0;
+    let archivedAway = 0;
+    let titled = 0;
+    for (const session of sessions) {
+      if (session.parent_session) continue;
+      const threadId = bound.get(session.session_id);
+      if (session.archived) {
+        // War Room tweak #29: adoption alone would leave the local row
+        // in the sidebar forever once the Core archives the session.
+        // Mirror the archive onto the local row — but only a row this
+        // adoption created: the binding must map the session to the
+        // thread AND the thread's persisted Cloud state must carry
+        // the adoption's own `adopted` mark (set below, and by
+        // cloud-sync — which cannot run in this no-account gate, so
+        // here the mark means this pass). App-created threads are
+        // never touched. The write is the app's own archive write
+        // (@cloudroom/db archiveThread: archivedAt + the
+        // archived-changed notification), so the row lands in the
+        // local Archived section and the app's normal unarchive
+        // reverses it; no Core-facing archive effects run — the Core
+        // already archived the session. For these mirrored rows the
+        // Core is the source of truth: a local unarchive is re-applied
+        // on the next pass while the Core session stays archived.
+        if (threadId && this.threadStates.get(threadId)?.adopted) {
+          const thread = getThread(db, threadId);
+          if (thread && !thread.archivedAt && !thread.deletedAt) {
+            archiveThread(db, notifier, threadId);
+            archivedAway += 1;
+          }
+        }
+        continue;
+      }
+      if (threadId) {
+        if (session.title) {
+          const thread = getThread(db, threadId);
+          if (thread && !thread.title) { updateThread(db, notifier, threadId, { title: session.title }); titled += 1; }
+        }
+        continue;
+      }
+      // War Room tweak #38: a session with no title, no app prompt, no
+      // in-flight request and nothing queued has never carried a
+      // conversation — it is a shell the Core minted on its own
+      // (provisioning, inference, a view that never sent). Adopting it
+      // puts a blank "Core session" row in the sidebar, and because
+      // the row's deletion leaves the session live and unbound, the
+      // next pass re-adopts it — the row resurrects forever. Skip
+      // blank shells; the pass runs every two minutes, so a shell
+      // that later gains a title or a prompt is adopted then. (Live
+      // check 2026-12-14: real untitled threads on the Core — the
+      // folder-access test, the basic chat thread — all carry
+      // last_app_prompt; the blank minted ones carry none of the
+      // four signals. last_sequence is the Core's global stream
+      // cursor, not a per-session count, so it cannot discriminate.)
+      if (!session.title && !session.last_app_prompt && !session.current_request && !session.queued) continue;
+      const provider = normalizeCloudProvider(session.harness, session.model);
+      if (!provider || !session.model) continue;
+      const at = session.last_activity_ms ?? Date.now();
+      const thread = db.transaction((tx) => {
+        if (tx.select({ threadId: cloudroomThreads.threadId }).from(cloudroomThreads).where(eq(cloudroomThreads.sessionId, session.session_id)).get()) return null;
+        const created = createThread(tx, notifier, {
+          executionTarget: "cloud", projectId: personal.id, providerId: provider, shortMode: null, leanMode: null,
+          title: session.title ?? null, titleFallback: "Core session",
+          status: statusOf(session.state) ?? "idle",
+          createdAt: at, latestAttentionAt: at,
+        });
+        tx.insert(cloudroomThreads).values({ threadId: created.id, coreUrl: url, sessionId: session.session_id, startRequestId: session.session_id.replace(/^cr_/, ""), model: session.model!, reasoning: "medium" }).run();
+        return created;
+      });
+      if (!thread) continue;
+      this.threadStates.set(thread.id, { session: session.session_id, actFrom: null, home: ELSEWHERE, from: null, adopted: true });
+      emitPluginThreadCreated(thread);
+      adopted += 1;
+    }
+    if (adopted) this.host.logger?.info({ adopted }, `Zendo tweak #28: adopted ${adopted} Core session(s) into the sidebar`);
+    if (archivedAway) this.host.logger?.info({ archivedAway }, `Zendo tweak #29: archived ${archivedAway} adopted thread(s) whose Core session is archived`);
+    return adopted + archivedAway + titled;
+  }
+
   // Status, warming, onboarding & previews
-  status() { return this.statusPreviews.status(); }
+  status(force = false) { return this.statusPreviews.status(force); }
   warmSandbox(projectId: string, trigger?: SandboxTrigger) { return this.statusPreviews.warmSandbox(projectId, trigger); }
   noteActivity() { return this.statusPreviews.noteActivity(); }
   noteActiveDay() { this.statusPreviews.noteActiveDay(); }
@@ -234,7 +382,7 @@ class CloudroomService {
   restoredSince(threadId: string, at: number) { return this.rt.restoredSince(threadId, at); }
   sideChat(source: Thread, request: ForkThreadRequest) { return this.lifecycle.sideChat(source, request); }
   switchHarness(thread: Thread, target: { providerId: string; model: string; reasoningLevel: ReasoningLevel | null }, prepare: (seed: boolean) => Promise<(tx: DbTransaction) => void>, onStep?: (step: string) => void) { return this.lifecycle.switchHarness(thread, target, prepare, onStep); }
-  moveProject(thread: Thread, projectId: string, prepare: (seed: boolean) => Promise<(tx: DbTransaction) => void>) { return this.lifecycle.moveProject(thread, projectId, prepare); }
+  moveProject(thread: Thread, projectId: string, prepare: (seed: boolean) => Promise<(tx: DbTransaction) => void>, landed?: Parameters<CloudLifecycle["moveProject"]>[3]) { return this.lifecycle.moveProject(thread, projectId, prepare, landed); }
 
   // Messaging, queue & controls
   create(request: CreateThreadRequest, awaitingCore?: boolean, fork?: { sourceThreadId: string; endSequence: number }) { return this.messaging.create(request, awaitingCore, fork); }

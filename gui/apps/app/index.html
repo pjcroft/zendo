@@ -17,8 +17,8 @@
       name="apple-mobile-web-app-status-bar-style"
       content="black-translucent"
     />
-    <meta name="apple-mobile-web-app-title" content="Cloudroom" />
-    <title>Cloudroom</title>
+    <meta name="apple-mobile-web-app-title" content="Zendo" />
+    <title>Zendo</title>
     <link
       rel="icon"
       type="image/png"
@@ -243,7 +243,7 @@
     </style>
     <div id="boot" role="status">
       <div>
-        <header><img alt="" />Opening Cloudroom<small></small></header>
+        <header><img alt="" />Opening Zendo<small></small></header>
         <b></b>
         <ol>
           <li><svg viewBox="0 0 24 24"><path /></svg><span></span></li>
@@ -283,7 +283,7 @@
         window.__roomBoot = function (step) {
           var off = step === "offline";
           var done = step === "load" ? 0 : step === "connect" ? 1 : 2;
-          set(0, done ? "done" : "doing", done ? "Cloudroom loaded" : "Loading Cloudroom");
+          set(0, done ? "done" : "doing", done ? "Zendo loaded" : "Loading Zendo");
           set(
             1,
             done === 0 ? "todo" : done === 1 ? "doing" : off ? "off" : "done",

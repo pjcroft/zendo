@@ -43,6 +43,19 @@ const CLAUDE_MIN_GAP_MS = 5 * 60_000;
 const CLAUDE_POST_TURN_MIN_MS = 15_000;
 const CLAUDE_POST_TURN_MAX_MS = 45_000;
 const USAGE_UPDATED_EVENT = "usage-updated";
+// A session's first snapshot must land in a few seconds even when a local
+// provider probe hangs (dead CLI, signed-out account): every phase of the
+// first read gets a hard bound, and a fetch that outlives its budget keeps
+// running in the background and publishes an update when it settles. Later
+// reads use the generous timeouts — by then the failure/schedule records
+// that make dead sources cheap exist. Measured on a machine with two
+// hanging local providers and a hanging accounts source, the unbounded
+// first machine-scoped read took 55s (10s accounts + 45s fetch timeout),
+// against the renderer's 60s abort; a lost race left the card empty until
+// the next 5-minute background refresh.
+const FIRST_ACCOUNTS_TIMEOUT_MS = 2_000;
+const FIRST_INVENTORY_TIMEOUT_MS = 2_000;
+const FIRST_FETCH_BUDGET_MS = 2_500;
 const ACCOUNT_PROVIDERS = [
   "claude-code",
   "codex",
@@ -286,6 +299,7 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
     providerId: (typeof ACCOUNT_PROVIDERS)[number],
     refresh: boolean,
     skipLocalClaude: boolean,
+    timeoutMs?: number,
   ): Promise<AccountListEntry> => {
     try {
       const raw: unknown = await room.sdk.plugins.callRpc({
@@ -299,7 +313,9 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
             }
           : { provider: providerId },
         outputSchema: accountViewsSchema,
-        signal: AbortSignal.timeout(refresh ? 40_000 : 10_000),
+        signal: AbortSignal.timeout(
+          timeoutMs ?? (refresh ? 40_000 : 10_000),
+        ),
       });
       const parsed = accountViewsSchema.safeParse(raw);
       if (!parsed.success) return { providerId, accounts: [], ok: false };
@@ -313,7 +329,9 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
     }
   };
 
-  const listAllAccounts = async (): Promise<{
+  const listAllAccounts = async (
+    nonRefreshTimeoutMs?: number,
+  ): Promise<{
     sources: Awaited<ReturnType<typeof discoverAccountSources>>;
     bySource: Map<string, AccountListEntry[]>;
   }> => {
@@ -323,7 +341,13 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
       sources.map(async (source) => {
         const entries = await Promise.all(
           ACCOUNT_PROVIDERS.map((providerId) =>
-            fetchAccountProvider(source.pluginId, providerId, false, false),
+            fetchAccountProvider(
+              source.pluginId,
+              providerId,
+              false,
+              false,
+              nonRefreshTimeoutMs,
+            ),
           ),
         );
         bySource.set(source.pluginId, entries);
@@ -627,17 +651,17 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
     return promise;
   };
 
-  const refreshInBackground = (
-    pluginId: string,
-    resourceId: string,
-    force: boolean,
+  // Watches a fetch that outlives the snapshot that started it: when it
+  // settles, fresh data replaces the placeholder via a usage-updated event,
+  // and a failure is recorded so the card can say so. Callers capture the
+  // pre-fetch state synchronously, before the fetch can settle.
+  const trackFetchForUpdate = (
+    key: string,
+    promise: Promise<UsageMeasurement>,
   ): void => {
-    if (disposed) return;
-    const key = keyOf(pluginId, resourceId);
-    if (pending.has(key)) return;
     const before = measurements.get(key)?.value;
     const hadFailure = failures.has(key);
-    void fetchResource(pluginId, resourceId, force)
+    void promise
       .then((next) => {
         if (disposed) return;
         if (hadFailure || JSON.stringify(next) !== JSON.stringify(before)) {
@@ -649,6 +673,17 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
         failures.add(key);
         if (!hadFailure) room.realtime?.publish(USAGE_UPDATED_EVENT, {});
       });
+  };
+
+  const refreshInBackground = (
+    pluginId: string,
+    resourceId: string,
+    force: boolean,
+  ): void => {
+    if (disposed) return;
+    const key = keyOf(pluginId, resourceId);
+    if (pending.has(key)) return;
+    trackFetchForUpdate(key, fetchResource(pluginId, resourceId, force));
   };
 
   const refreshHostClaudeIfActive = async (
@@ -684,7 +719,12 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
   };
   scheduleClaudePoll();
 
+  // The bounds apply until a read actually reaches the measurement phase
+  // with resources to fetch: the renderer's first read is inventory-only
+  // (no machine selected), and the read that populates the card follows it.
+  let firstSnapshotPending = true;
   const readUsage = async (request: UsageRequest): Promise<UsageSnapshot> => {
+    const firstSnapshot = firstSnapshotPending;
     await hydrateMeasurements();
     const hostId = request.machineIds?.find((id) => !id.startsWith("source:"));
     const [hosts, sources, usageProviders, config, initialAccounts] =
@@ -701,7 +741,9 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
           )
           .catch(() => []),
         room.sdk.system.config().catch(() => null),
-        listAllAccounts(),
+        listAllAccounts(
+          firstSnapshot ? FIRST_ACCOUNTS_TIMEOUT_MS : undefined,
+        ),
       ]);
     primaryHostId = config?.primaryHostId ?? primaryHostId;
     hosts.sort(
@@ -720,7 +762,9 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
             method: usageListMethod,
             input: {},
             outputSchema: usageSourceRpcContract[usageListMethod].output,
-            signal: AbortSignal.timeout(45_000),
+            signal: AbortSignal.timeout(
+              firstSnapshot ? FIRST_INVENTORY_TIMEOUT_MS : 45_000,
+            ),
           });
           inventories.set(source.pluginId, {
             pluginId: source.pluginId,
@@ -914,8 +958,12 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
           refreshInBackground(source.pluginId, resource.id, false);
           return;
         }
-        try {
-          await fetchResource(source.pluginId, resource.id, request.force);
+        const fetchPromise = fetchResource(
+          source.pluginId,
+          resource.id,
+          request.force,
+        );
+        const markPrimaryClaude = () => {
           if (
             resource.providerId === CLAUDE_PROVIDER_ID &&
             resource.scope.kind === "host" &&
@@ -923,9 +971,44 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
           ) {
             primaryClaudeRefreshed = true;
           }
-        } catch {
-          failures.add(key);
+        };
+        if (!firstSnapshot) {
+          try {
+            await fetchPromise;
+            markPrimaryClaude();
+          } catch {
+            failures.add(key);
+          }
+          return;
         }
+        // First snapshot of the session: never let one hanging source hold
+        // the whole snapshot hostage. Past the budget the fetch keeps
+        // running in the background and publishes an update when it lands
+        // (or records its failure), exactly like a background refresh; the
+        // snapshot goes out with whatever has already answered.
+        let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          fetchPromise.then(
+            () => "done" as const,
+            () => "failed" as const,
+          ),
+          new Promise<"pending">((resolve) => {
+            budgetTimer = setTimeout(
+              () => resolve("pending"),
+              FIRST_FETCH_BUDGET_MS,
+            );
+          }),
+        ]);
+        if (budgetTimer !== undefined) clearTimeout(budgetTimer);
+        if (outcome === "pending") {
+          trackFetchForUpdate(key, fetchPromise);
+          return;
+        }
+        if (outcome === "failed") {
+          failures.add(key);
+          return;
+        }
+        markPrimaryClaude();
       }),
     );
     const accountsBySource = initialAccounts.bySource;
@@ -1063,6 +1146,7 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
     if (recordMachinesTrajectory(trajectoryHistory, machines, observedAtByProviderId)) {
       persistTrajectory();
     }
+    if (selected.length > 0) firstSnapshotPending = false;
     return { machines };
   };
   room.rpc.register(providerUsageRpcContract, {

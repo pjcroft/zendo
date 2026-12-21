@@ -10,14 +10,12 @@ import { useEffect, useSyncExternalStore, type CSSProperties } from "react";
  *  plus one final showing 30 days after a click; the quiet days and 45 days for Scan; 3 days after the call ticket
  *  was closed or clicked).
  *  `phone`: also shows on a phone. The others are desktop only. */
+// Zendo build 65: two cards may use the corner -- an organization invite
+// (a real message for Paul) and Wrapped (his own local numbers). Upstream's
+// call ticket, checklist, loop discovery, partner and scan cards are gone.
 export const CORNER_CARDS = [
   { id: "invite", phone: true },
-  { id: "call", wait: true },
-  { id: "checklist" },
   { id: "wrapped", wait: true },
-  { id: "loop", wait: true },
-  { id: "partner", wait: true },
-  { id: "scan", wait: true },
 ] as const satisfies readonly { id: string; wait?: true; phone?: true }[];
 export type CornerCard = (typeof CORNER_CARDS)[number]["id"];
 /** What the user did with a card: its main button, or its close button. */

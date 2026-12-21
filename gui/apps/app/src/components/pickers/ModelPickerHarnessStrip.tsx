@@ -100,12 +100,18 @@ export function ModelPickerHarnessStrip({
   activeId,
   activeButtonRef,
   onSelect,
+  stableLabels = false,
   children,
 }: {
   options: readonly ProviderPickerOption[];
   activeId: string;
   activeButtonRef: RefObject<HTMLButtonElement | null>;
   onSelect: (id: string) => void;
+  /** War Room tweak #27: every tab always shows its name (no
+   *  collapse/expand transition, no name tooltip), so a tab's identity
+   *  cannot churn while catalogues load. Used by the Cloud pickers,
+   *  whose callers own the catalogues. */
+  stableLabels?: boolean;
   children: ReactNode;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -160,6 +166,7 @@ export function ModelPickerHarnessStrip({
                   key={option.value}
                   option={option}
                   active={option.value === activeId}
+                  stableLabels={stableLabels}
                   activeButtonRef={activeButtonRef}
                   canReorder={canReorder && options.length > 1}
                   onSelect={(value) => {
@@ -179,12 +186,14 @@ export function ModelPickerHarnessStrip({
 function HarnessButton({
   option: { value, label, icon: Logo },
   active,
+  stableLabels = false,
   activeButtonRef,
   canReorder,
   onSelect,
 }: {
   option: ProviderPickerOption;
   active: boolean;
+  stableLabels?: boolean;
   activeButtonRef: RefObject<HTMLButtonElement | null>;
   canReorder: boolean;
   onSelect: (id: string) => void;
@@ -232,7 +241,7 @@ function HarnessButton({
           <span
             className={cn(
               "grid transition-[grid-template-columns,opacity] duration-200 ease-out motion-reduce:transition-none",
-              active
+              active || stableLabels
                 ? "grid-cols-[1fr] opacity-100"
                 : "grid-cols-[0fr] opacity-0",
             )}
@@ -243,8 +252,12 @@ function HarnessButton({
           </span>
         </button>
       </TooltipTrigger>
-      {/* The open harness already shows its name; no tooltip mid-drag. */}
-      {active || isDragging ? null : (
+      {/* The open harness already shows its name; no tooltip mid-drag.
+          Zendo tweak #27: with stable labels every tab shows its
+          name, so no name tooltip is rendered at all — a tooltip whose
+          trigger remounts mid-switch can otherwise be left floating
+          over the picker. */}
+      {active || isDragging || stableLabels ? null : (
         <TooltipContent side="top">{label}</TooltipContent>
       )}
     </Tooltip>

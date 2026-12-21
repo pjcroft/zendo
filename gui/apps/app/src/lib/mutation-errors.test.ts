@@ -1,7 +1,12 @@
+// @vitest-environment jsdom
+// api.ts reaches cloud-mode, which binds window.fetch as it loads.
+
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RoomHttpError } from "@cloudroom/sdk/browser";
 import { HttpError } from "./api";
 import {
+  cloudReceiptFailure,
   isDefiniteRejection,
   getMutationErrorMessage,
   getMutationErrorMeta,
@@ -88,6 +93,60 @@ describe("isDefiniteRejection", () => {
     [new TypeError("Failed to fetch"), false],
   ])("%s -> %s", (error, expected) => {
     expect(isDefiniteRejection(error)).toBe(expected);
+  });
+});
+
+describe("cloudReceiptFailure", () => {
+  const body = (details?: unknown) => ({
+    code: "cloudroom_command_failed",
+    message: "The core reports failed or uncertain execution. Check the conversation before submitting again.",
+    ...(details === undefined ? {} : { details }),
+  });
+
+  it("reads the receipt state and error from a command-failed HttpError", () => {
+    const error = new HttpError({
+      status: 409,
+      message: "uncertain",
+      code: "cloudroom_command_failed",
+      body: body({ state: "unknown", error: "Claude: service stopped owned harness (exit code 143; diagnostic 201e1ffdab0b254c-1584)" }),
+    });
+    expect(cloudReceiptFailure(error)).toEqual({
+      state: "unknown",
+      error: "Claude: service stopped owned harness (exit code 143; diagnostic 201e1ffdab0b254c-1584)",
+    });
+  });
+
+  it("reads a failed turn's error from a RoomHttpError", () => {
+    const error = new RoomHttpError({
+      status: 409,
+      code: "cloudroom_command_failed",
+      message: "uncertain",
+      body: body({ state: "failed", error: "OpenCode failed the turn: Internal error: EHOSTUNREACH: Unable to connect." }),
+    });
+    expect(cloudReceiptFailure(error)).toEqual({
+      state: "failed",
+      error: "OpenCode failed the turn: Internal error: EHOSTUNREACH: Unable to connect.",
+    });
+  });
+
+  it("keeps the state when the receipt carried no error text", () => {
+    const error = new HttpError({
+      status: 409,
+      message: "uncertain",
+      code: "cloudroom_command_failed",
+      body: body({ state: "unknown_after_restart" }),
+    });
+    expect(cloudReceiptFailure(error)).toEqual({ state: "unknown_after_restart" });
+  });
+
+  it.each([
+    ["a different code", new HttpError({ status: 409, message: "conflict", code: "request_conflict", body: body({ state: "failed", error: "x" }) })],
+    ["no details (an older server)", new HttpError({ status: 409, message: "uncertain", code: "cloudroom_command_failed", body: body() })],
+    ["an unrecognized state", new HttpError({ status: 409, message: "uncertain", code: "cloudroom_command_failed", body: body({ state: "bogus", error: "x" }) })],
+    ["a plain error", new Error("boom")],
+    ["a network error", new TypeError("Failed to fetch")],
+  ])("returns undefined for %s", (_name, error) => {
+    expect(cloudReceiptFailure(error)).toBeUndefined();
   });
 });
 
@@ -182,6 +241,129 @@ describe("getMutationErrorMessage", () => {
         fallbackMessage: "Request failed.",
       }),
     ).toBe("Commit failed");
+  });
+
+  it("tweak #22: logs the original error when a failure maps to the generic transport message", () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      expect(
+        getMutationErrorMessage({
+          error: new TypeError("Failed to fetch"),
+          fallbackMessage: "Request failed.",
+        }),
+      ).toBe(
+        "Could not reach the server. Check that it is running and try again.",
+      );
+      expect(consoleError).toHaveBeenCalledWith(
+        "[warroom] mutation failed with a network transport error",
+        expect.objectContaining({
+          fallbackMessage: "Request failed.",
+          name: "TypeError",
+          message: "Failed to fetch",
+        }),
+      );
+      consoleError.mockClear();
+      // A failure with its own message is not logged as a transport error.
+      getMutationErrorMessage({
+        error: new HttpError({
+          code: "invalid_request",
+          message: "Commit failed",
+          status: 409,
+        }),
+        fallbackMessage: "Request failed.",
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
+
+describe("getMutationErrorMessage sign-in failures", () => {
+  const message = (error: unknown) =>
+    getMutationErrorMessage({ error, fallbackMessage: "Request failed." });
+
+  it("names the provider behind a 502 ai_service_auth_required instead of its raw text", () => {
+    expect(
+      message(
+        new HttpError({
+          status: 502,
+          code: "ai_service_auth_required",
+          message:
+            "Codex auth file not found at /home/x/.codex/auth.json. Connect Codex in Settings → Agents → Harness.",
+          body: {
+            code: "ai_service_auth_required",
+            message:
+              "Codex auth file not found at /home/x/.codex/auth.json. Connect Codex in Settings → Agents → Harness.",
+            details: { serviceId: "codex" },
+          },
+        }),
+      ),
+    ).toBe(
+      "Codex needs sign-in. Connect it in Settings → Agents, then try again.",
+    );
+    expect(
+      message(
+        new RoomHttpError({
+          status: 502,
+          code: "ai_service_auth_required",
+          message: "Claude Code is not logged in",
+          body: {
+            code: "ai_service_auth_required",
+            message: "Claude Code is not logged in",
+            details: { serviceId: "claude-code" },
+          },
+        }),
+      ),
+    ).toBe(
+      "Claude Code needs sign-in. Connect it in Settings → Agents, then try again.",
+    );
+  });
+
+  it("turns a bare 401 into sign-in words, never a server that's down", () => {
+    for (const error of [
+      new HttpError({ status: 401, code: "unauthorized", message: "Unauthorized" }),
+      new HttpError({ status: 401, message: "Unauthorized" }),
+      new HttpError({ status: 403, code: "desktop_signed_out", message: "Signed out" }),
+    ]) {
+      expect(message(error)).toBe(
+        "Sign-in is needed. Sign in again, then try again.",
+      );
+    }
+  });
+
+  it("keeps guidance the server already wrote well, and real 401/403 messages", () => {
+    // The voice-transcription guidance carries no service id.
+    expect(
+      message(
+        new HttpError({
+          status: 502,
+          code: "ai_service_auth_required",
+          message:
+            "Sign in to Cloudroom for built-in voice transcription, or connect Codex in Settings → Agents → Harness.",
+        }),
+      ),
+    ).toContain("built-in voice transcription");
+    // Not sign-in at all: calling these a login problem would be its own mislabel.
+    expect(
+      message(
+        new HttpError({
+          status: 403,
+          code: "thread_access",
+          message: "That thread belongs to another project.",
+        }),
+      ),
+    ).toBe("That thread belongs to another project.");
+    expect(
+      message(
+        new HttpError({
+          status: 401,
+          message: "missing or invalid plugin token",
+        }),
+      ),
+    ).toBe("missing or invalid plugin token");
   });
 });
 

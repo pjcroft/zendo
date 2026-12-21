@@ -65,7 +65,7 @@ export function openUrlInExternalBrowser(url: string): void {
   if (isPhoneRelay() && isCloudPreviewUrl(url)) {
     appToast.warning("Cloud previews open only on your computer", {
       description:
-        "Open this link in Cloudroom on the computer paired with this sandbox.",
+        "Open this link in Zendo on the computer paired with this sandbox.",
       action: { label: "Open anyway", onClick: open },
     });
     return;

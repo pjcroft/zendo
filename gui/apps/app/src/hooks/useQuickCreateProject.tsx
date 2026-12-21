@@ -6,12 +6,18 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { appToast } from "@/components/ui/app-toast";
+import { createGrantServerProject, grantProjectName, grantProjectNote } from "@/components/dialogs/MountedDriveGuard";
+import { invalidateProjectListQueries } from "@/hooks/cache-owners/mutation-cache-effects";
 import { deriveProjectNameFromPath, type Host } from "@cloudroom/domain";
 import type { HostPlatform } from "@cloudroom/host-daemon-contract";
 import { useCreateProject } from "@/hooks/mutations/project-mutations";
 import { selectHosts, useHosts } from "@/hooks/queries/host-queries";
 import {
   useLocalPathPicker,
+  type LocalPathGrantParams,
+  type LocalPathServerProjectParams,
   type LocalPathSubmitParams,
 } from "@/hooks/useLocalPathPicker";
 import {
@@ -47,6 +53,7 @@ const quickCreateProjectContext =
 
 export function useQuickCreateProject(): QuickCreateProjectController {
   const { mutate, isPending } = useCreateProject();
+  const queryClient = useQueryClient();
   const hostsQuery = useHosts();
   const hosts = useMemo(
     () => selectHosts(hostsQuery.data, "all"),
@@ -82,9 +89,51 @@ export function useQuickCreateProject(): QuickCreateProjectController {
     [mutate, navigate, setRootComposeProjectId, shouldReplaceRoute],
   );
 
+  // Paul picked a folder that's already on the server — from the
+  // Zendo share itself, or a share the server has as a grant. The
+  // project remembers the grant, so its first thread can write there
+  // from its first process. Build 74's toast told him to finish the
+  // job in the boundary pill after his first message; this one only
+  // says what happened.
+  const onGrant = useCallback(
+    ({ drive, match }: LocalPathGrantParams) => {
+      void createGrantServerProject(grantProjectName(drive), match)
+        .then((project) => {
+          invalidateProjectListQueries({ queryClient });
+          setRootComposeProjectId(project.id);
+          void navigate(getRootComposeRoutePath(), { replace: shouldReplaceRoute });
+          appToast.message(grantProjectNote(project, match), { duration: 12_000 });
+        })
+        .catch((error: unknown) =>
+          appToast.error(error instanceof Error ? error.message : "The server project couldn't be made, so nothing was created."));
+    },
+    [navigate, queryClient, setRootComposeProjectId, shouldReplaceRoute],
+  );
+
+  // A project he already has, picked from the Zendo share. Selecting
+  // it is the whole job — a subfolder pick selects the project that
+  // holds it, and the toast says so rather than pretending the
+  // subfolder became a project of its own.
+  const onServerProject = useCallback(
+    ({ project, folder, pickedFolder }: LocalPathServerProjectParams) => {
+      invalidateProjectListQueries({ queryClient });
+      setRootComposeProjectId(project.id);
+      void navigate(getRootComposeRoutePath(), { replace: shouldReplaceRoute });
+      appToast.message(
+        pickedFolder === folder
+          ? `${project.name} is already a project on the server, so Zendo selected it. Nothing was linked.`
+          : `${pickedFolder} sits inside ${project.name}, so Zendo selected ${project.name}. Nothing was linked.`,
+        { duration: 12_000 },
+      );
+    },
+    [navigate, queryClient, setRootComposeProjectId, shouldReplaceRoute],
+  );
+
   const controller = useLocalPathPicker({
     isPending,
     submit,
+    onGrant,
+    onServerProject,
   });
 
   const openCreateDialog = useCallback(() => {

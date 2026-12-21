@@ -32,6 +32,10 @@ pub struct Config {
     pub diagnostic_upload: Duration,
     /// How long a starting Core waits for the previous one to free its port and state directory (#1968).
     pub previous_exit_wait: Duration,
+    /// This launch's edit boundary, set on the clone a session spawns with (boundary.rs). None
+    /// on the Core's own config, so probes, model lists and shared services stay unbounded —
+    /// only a thread's agent carries its thread's boundary.
+    pub boundary: Option<crate::boundary::Plan>,
 }
 
 impl Config {
@@ -56,7 +60,7 @@ impl Config {
             }
             if env::var("CLOUDROOM_ALLOW_NON_LOOPBACK_HTTP").as_deref() != Ok("1") {
                 return Err(io::Error::other(
-                    "Cloudroom serves plaintext HTTP; non-loopback listening requires \
+                    "Zendo serves plaintext HTTP; non-loopback listening requires \
                      CLOUDROOM_ALLOW_NON_LOOPBACK_HTTP=1. Restrict backend access to an HTTPS \
                      proxy over a protected connection; this setting does not enable TLS.",
                 ));
@@ -210,6 +214,7 @@ impl Config {
             diagnostic_upload: Duration::from_secs(if unprotected_test_mode { 1 } else { 300 }),
             // Unprotected tests check the give-up in seconds.
             previous_exit_wait: Duration::from_secs(if unprotected_test_mode { 3 } else { 60 }),
+            boundary: None,
             default_harness,
             harnesses,
             listen,

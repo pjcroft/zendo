@@ -3,18 +3,16 @@ import { promisify } from "node:util";
 import { THREAD_IMPORT_OPERATION } from "@cloudroom/domain";
 import { sql } from "drizzle-orm";
 import type { AppDeps } from "../../types.js";
-import { cloudroom } from "../cloudroom/commands.js";
 import { timeInApp } from "../cloudroom/time-in-app.js";
 import { readSkillUseRows, skillNameFromUse } from "./skill-usage.js";
 import { models, prompts, readPrompts, tokenTotalsDetailed, type Range } from "./usage-analytics.js";
 
 // Monthly & Yearly Wrapped (docs/scopes/wrapped.md): one month (`YYYY-MM`) or full year (`YYYY`) of this computer's
-// thread history as a few numbers, worked out on demand like Settings → Analytics. Only the "Top N%" rank comes from
-// the website, which gets the period and nothing else.
+// thread history as a few numbers, worked out on demand like Settings → Analytics. Nothing comes from
+// the network: build 65 dropped the upstream "Top N%" rank.
 
 const execFileAsync = promisify(execFile);
 const DAY_MS = 24 * 60 * 60 * 1000;
-const RANK_WAIT_MS = 4000;
 const GIT_TIMEOUT_MS = 1500;
 const MAX_GIT_REPOS = 40;
 const MONTH_LABELS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
@@ -72,24 +70,6 @@ export const countsAsAgent = sql`t.visibility = 'visible' AND NOT EXISTS (
   WHERE i.thread_id = t.id AND i.type = 'system/operation'
     AND json_extract(i.data, '$.operation') = ${THREAD_IMPORT_OPERATION}
     AND NOT EXISTS (SELECT 1 FROM events AS r WHERE r.thread_id = t.id AND r.type = 'turn/started' AND r.sequence > i.sequence))`;
-
-// A finished period's rank never changes, so each account asks the website once per app run.
-const ranks = new Map<string, number | null>();
-
-async function rank(deps: AppDeps, period: string): Promise<number | null> {
-  const account = await cloudroom(deps).sandboxes.account().catch(() => null);
-  if (!account) return null;
-  const key = `${account.userId}\n${period}`;
-  if (!ranks.has(key)) {
-    const top = await Promise.race([
-      cloudroom(deps).sandboxes.wrappedTop(period).catch(() => undefined),
-      new Promise<undefined>((resolve) => setTimeout(resolve, RANK_WAIT_MS)),
-    ]);
-    if (top === undefined) return null;
-    ranks.set(key, top);
-  }
-  return ranks.get(key) ?? null;
-}
 
 async function gitOutput(args: string[], cwd?: string): Promise<string | null> {
   try {
@@ -171,8 +151,11 @@ export async function readWrapped(deps: AppDeps, query: { month: string; utcOffs
     if (over) { finished.set(key, numbers); numbers.catch(() => finished.delete(key)); }
   }
   const wrapped = await numbers;
-  // The website ranks finished periods only.
-  return { ...wrapped, top: wrapped.agents > 0 && end <= now ? await rank(deps, query.month) : null };
+  // Zendo build 65: no "Top N%" rank. That was the one number upstream
+  // fetched from its website; every other number here is worked out from
+  // this computer's thread history, and the card already renders fine
+  // without a rank.
+  return { ...wrapped, top: null };
 }
 
 function periodRange(period: string, utcOffsetMinutes: number): { range: Range; end: number } {

@@ -169,7 +169,9 @@ function hasOpenDaemonSessionForHost(
 function toPublicThread(thread: Thread): Thread {
   return {
     id: thread.id,
-    ...(thread.executionTarget === "cloud" ? { executionTarget: "cloud" as const } : {}),
+    ...(thread.executionTarget === "cloud"
+      ? { executionTarget: "cloud" as const }
+      : {}),
     projectId: thread.projectId,
     environmentId: thread.environmentId,
     providerId: thread.providerId,
@@ -177,6 +179,8 @@ function toPublicThread(thread: Thread): Thread {
     titleFallback: thread.titleFallback,
     ...(thread.purpose ? { purpose: thread.purpose } : {}),
     sectionId: thread.sectionId,
+    shortMode: thread.shortMode ?? null,
+    leanMode: thread.leanMode ?? null,
     status: thread.status,
     parentThreadId: thread.parentThreadId,
     sourceThreadId: thread.sourceThreadId,
@@ -356,7 +360,11 @@ function toThreadResponseWithHost(
   };
 }
 
-import { listThreadTransferProgress, localTeleports, projectCopyProgress, queuedPrompts as cloudQueuedPrompts, teleportProgress } from "../cloudroom/store.js";
+import {
+  listThreadTransferProgress,
+  projectCopyProgress,
+  queuedPrompts as cloudQueuedPrompts,
+} from "../cloudroom/store.js";
 import { asleepSince } from "../cloudroom/cloud-sync.js";
 
 export function toThreadResponseFromThread(
@@ -372,19 +380,24 @@ export function toThreadResponseFromThread(
   });
   return {
     ...threadWithRuntime,
-    ...(teleportProgress(deps.db, args.thread.id) ? { teleport: teleportProgress(deps.db, args.thread.id)! } : {}),
-    ...(localTeleports.has(args.thread.id) ? { teleportLocalStep: localTeleports.get(args.thread.id)! } : {}),
-    ...(projectCopyProgress(deps.db, args.thread.id) ? { projectCopy: projectCopyProgress(deps.db, args.thread.id)! } : {}),
-    ...(asleepSince.has(args.thread.id) ? { asleepSince: asleepSince.get(args.thread.id)! } : {}),
+    ...(projectCopyProgress(deps.db, args.thread.id)
+      ? { projectCopy: projectCopyProgress(deps.db, args.thread.id)! }
+      : {}),
+    ...(asleepSince.has(args.thread.id)
+      ? { asleepSince: asleepSince.get(args.thread.id)! }
+      : {}),
     activeBackgroundAgentCount: background?.activeBackgroundAgentCount ?? 0,
     activeBackgroundCommandCount: background?.activeBackgroundCommandCount ?? 0,
     activeWorkflowCount: background?.activeWorkflowCount ?? 0,
-    canSpawnChild: args.thread.executionTarget !== "cloud" && canThreadSpawnChild(deps, { thread: args.thread }),
-    queuedMessageCount: args.thread.executionTarget === "cloud"
-      ? cloudQueuedPrompts(deps.db, args.thread.id).length
-      : listQueuedThreadMessageCountsByThreadIds(deps.db, {
-        threadIds: [args.thread.id],
-      })[0]?.queuedMessageCount ?? 0,
+    canSpawnChild:
+      args.thread.executionTarget !== "cloud" &&
+      canThreadSpawnChild(deps, { thread: args.thread }),
+    queuedMessageCount:
+      args.thread.executionTarget === "cloud"
+        ? cloudQueuedPrompts(deps.db, args.thread.id).length
+        : (listQueuedThreadMessageCountsByThreadIds(deps.db, {
+            threadIds: [args.thread.id],
+          })[0]?.queuedMessageCount ?? 0),
   };
 }
 
@@ -613,7 +626,11 @@ export function toThreadListEntryResponses(
       thread,
     });
     const lastSenderThreadId = thread.lastSenderThreadId;
-    return { ...response, ...transferProgressByThreadId.get(thread.id), ...(lastSenderThreadId ? { lastSenderThreadId } : {}) };
+    return {
+      ...response,
+      ...transferProgressByThreadId.get(thread.id),
+      ...(lastSenderThreadId ? { lastSenderThreadId } : {}),
+    };
   });
 }
 

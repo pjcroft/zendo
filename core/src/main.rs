@@ -2,7 +2,7 @@
 #[cfg(unix)]
 const HELP: &str = "Usage: room-cli [command]
 
-Cloudroom CLI in a Cloud thread: this thread, its children, and this sandbox
+Zendo CLI in a Cloud thread: this thread, its children, and this sandbox
 
 Commands:
   status        Show this thread and its children
@@ -20,9 +20,9 @@ Commands:
   computer-use  Control this sandbox's screen
   gpu           Rent a GPU box
   usage         Show the account's Cloud Credits
-  feedback      Send Cloudroom a bug, friction, or idea
+  feedback      Send Zendo a bug, friction, or idea
 
-Add --help to any command. Other threads, projects, settings and plugins live in the Cloudroom app on the user's computer: see the room-cli skill.";
+Add --help to any command. Other threads, projects, settings and plugins live in the Zendo app on the user's computer: see the room-cli skill.";
 
 /// Windows has only `cloudroom git` and `cloudroom fs`: the app's Git panel and files (see lib.rs).
 #[cfg(windows)]
@@ -188,6 +188,14 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    if args.first().map(String::as_str) == Some("app-brief") {
+        // Build 76 removed App. An older thread may still carry Lead
+        // instructions that name this command, so say what happened in
+        // plain words instead of leaving its agent to guess from a
+        // generic unknown-command error.
+        eprintln!("App was removed in build 76, so there's no brief to keep. This thread is an ordinary thread now; carry on with what the user asked, in this thread.");
+        std::process::exit(2);
+    }
     if args.first().map(String::as_str) == Some("files") {
         match cloudroom::workspace::files::cli(&args[1..]).await {
             Ok(code) => std::process::exit(code),
@@ -266,6 +274,22 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some("--cursor-driver") {
         let binary = args.get(1).ok_or("missing Cursor binary")?;
         cloudroom::runtime::cursor_print::run(binary)?;
+        return Ok(());
+    }
+    // The one-time cleanup's hands, and the hidden child the purge runs as the agent account to remove
+    // transcripts the core's own account can read but not unlink (session/purge.rs). Neither is an agent
+    // command, so neither appears in the help above.
+    if args.first().map(String::as_str) == Some("purge-sessions") {
+        match cloudroom::session::purge::cli(&args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.first().map(String::as_str) == Some("--purge-paths") {
+        cloudroom::session::purge::purge_paths_cli()?;
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("--clean-npm-cache") {

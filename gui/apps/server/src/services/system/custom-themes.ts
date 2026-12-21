@@ -6,6 +6,7 @@ import {
   defaultAppTheme,
   isBuiltInThemeId,
   resolveCodeTheme,
+  type AppFontId,
   type AppTheme,
   type FaviconColorPreference,
 } from "@cloudroom/domain";
@@ -59,6 +60,7 @@ export function resolveAppTheme(
   themeRoot: string,
   themeId: string,
   faviconColor: FaviconColorPreference,
+  font: AppFontId,
 ): AppTheme {
   const declared = isBuiltInThemeId(themeId)
     ? null
@@ -69,6 +71,7 @@ export function resolveAppTheme(
       themeId,
       customCss: null,
       faviconColor,
+      font,
       resolvedCodeTheme,
     };
   }
@@ -77,8 +80,9 @@ export function resolveAppTheme(
     return {
       ...defaultAppTheme,
       faviconColor,
+      font,
       resolvedCodeTheme: resolveCodeTheme(null, "default"),
     };
   }
-  return { themeId, customCss, faviconColor, resolvedCodeTheme };
+  return { themeId, customCss, faviconColor, font, resolvedCodeTheme };
 }

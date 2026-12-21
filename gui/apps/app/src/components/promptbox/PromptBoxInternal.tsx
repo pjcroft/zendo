@@ -394,7 +394,7 @@ export function PromptBoxInternal({
     } catch {
       setPasteImageError({
         draftKey,
-        text: "Cloudroom cannot read the clipboard. Allow clipboard access for this site, then tap Paste image again.",
+        text: "Zendo cannot read the clipboard. Allow clipboard access for this site, then tap Paste image again.",
       });
     }
   };

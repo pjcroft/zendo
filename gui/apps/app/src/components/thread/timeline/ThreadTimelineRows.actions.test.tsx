@@ -545,6 +545,145 @@ describe("ThreadTimelineRows actions", () => {
     expect(markup).toContain('aria-label="Send to main thread"');
   });
 
+  it("puts Humanize on each finished reply and hands over that reply's exact text", () => {
+    const onHumanizeMessage = vi.fn();
+    const { container } = renderWithRouter(
+      <ThreadTimelineRows
+        timelineRows={[
+          conversationRow({
+            id: "my_request",
+            role: "user",
+            text: "Draft an email to the library.",
+          }),
+          conversationRow({
+            id: "first_draft",
+            role: "assistant",
+            text: "Here's a draft:\n\nHi — I hope this finds you well. ",
+          }),
+          conversationRow({
+            id: "follow_up",
+            role: "user",
+            text: "Shorter, please.",
+          }),
+          conversationRow({
+            id: "second_draft",
+            role: "assistant",
+            text: "Hi — a shorter version.",
+          }),
+        ]}
+        onHumanizeMessage={onHumanizeMessage}
+        threadRuntimeDisplayStatus="idle"
+        workspaceRootPath={undefined}
+      />,
+    );
+
+    const buttons = screen.getAllByRole("button", {
+      name: "Humanize this message",
+    });
+    // Two replies, two quills. Paul's own messages don't get one.
+    expect(buttons).toHaveLength(2);
+    for (const id of ["my_request", "follow_up"]) {
+      expect(
+        container
+          .querySelector(`[data-timeline-row-id="${id}"]`)
+          ?.querySelector('[aria-label="Humanize this message"]'),
+      ).toBeNull();
+    }
+
+    fireEvent.click(buttons[0]!);
+    expect(onHumanizeMessage).toHaveBeenCalledTimes(1);
+    expect(onHumanizeMessage).toHaveBeenCalledWith({
+      messageText: "Here's a draft:\n\nHi — I hope this finds you well. ",
+    });
+  });
+
+  it("keeps Humanize off the reply that's still streaming, but not off earlier ones", () => {
+    const onHumanizeMessage = vi.fn();
+    const { container } = renderWithRouter(
+      <ThreadTimelineRows
+        timelineRows={[
+          conversationRow({
+            id: "finished_draft",
+            role: "assistant",
+            text: "The draft from the last turn.",
+          }),
+          conversationRow({
+            id: "next_request",
+            role: "user",
+            text: "Now the follow-up.",
+          }),
+          conversationRow({
+            id: "streaming_draft",
+            role: "assistant",
+            text: "Half a sen",
+          }),
+        ]}
+        onHumanizeMessage={onHumanizeMessage}
+        threadRuntimeDisplayStatus="active"
+        workspaceRootPath={undefined}
+      />,
+    );
+
+    // Mid-turn, the earlier reply still offers it — that tap waits in the
+    // queue. The one being written doesn't.
+    const buttons = screen.getAllByRole("button", {
+      name: "Humanize this message",
+    });
+    expect(buttons).toHaveLength(1);
+    expect(
+      container
+        .querySelector('[data-timeline-row-id="streaming_draft"]')
+        ?.querySelector('[aria-label="Humanize this message"]'),
+    ).toBeNull();
+    fireEvent.click(buttons[0]!);
+    expect(onHumanizeMessage).toHaveBeenCalledWith({
+      messageText: "The draft from the last turn.",
+    });
+  });
+
+  it("keeps Humanize off a streaming reply inside a pending turn", () => {
+    const markup = toMarkup(
+      <ThreadTimelineRows
+        initialExpanded={new Set(["turn_pending"])}
+        timelineRows={[
+          turnRow({
+            id: "turn_pending",
+            status: "pending",
+            durationMs: null,
+            children: [
+              conversationRow({
+                id: "agent_pending",
+                role: "assistant",
+                text: "Streaming assistant response.",
+              }),
+            ],
+          }),
+        ]}
+        onHumanizeMessage={() => undefined}
+        threadRuntimeDisplayStatus="active"
+        workspaceRootPath={undefined}
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Copy message"');
+    expect(markup).not.toContain('aria-label="Humanize this message"');
+  });
+
+  it("offers no Humanize on a reply with nothing to revise", () => {
+    const markup = toMarkup(
+      <ThreadTimelineRows
+        timelineRows={[
+          conversationRow({ id: "blank", role: "assistant", text: "  \n " }),
+        ]}
+        onHumanizeMessage={() => undefined}
+        threadRuntimeDisplayStatus="idle"
+        workspaceRootPath={undefined}
+      />,
+    );
+
+    expect(markup).not.toContain('aria-label="Humanize this message"');
+  });
+
   it("hides assistant message actions inside completed turn summaries", () => {
     const markup = toMarkup(
       <ThreadTimelineRows

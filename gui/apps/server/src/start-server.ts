@@ -1,4 +1,4 @@
-import { cloudroom, configuredWebsite } from "./services/cloudroom/commands.js";
+import { cloudroom } from "./services/cloudroom/commands.js";
 import { serve } from "@hono/node-server";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -47,10 +47,6 @@ import {
   createProviderRegistryService,
   createProviderUsageReader,
 } from "./services/providers/provider-registry.js";
-import { installFirstResponseTelemetry } from "./services/system/first-response-telemetry.js";
-import { installAgentHoursTelemetry } from "./services/system/agent-hours-telemetry.js";
-import { installSkillTelemetry } from "./services/system/skill-telemetry.js";
-import { installTokenTelemetry } from "./services/system/token-telemetry.js";
 import { startOrgPlugin } from "./services/cloudroom/org-plugin.js";
 import { setMacCommandReview } from "./services/cloudroom/previews.js";
 import { startSetupTelemetry } from "./services/cloudroom/setup-telemetry.js";
@@ -63,9 +59,7 @@ import { materializeBufferedLiveDeltasInTransaction } from "./services/threads/t
 import { installTitleRecheck } from "./services/threads/title-recheck.js";
 import { installThreadPurpose } from "./services/threads/thread-purpose.js";
 import { installProjectSummaries } from "./services/cloudroom/project-nudge.js";
-import { installAuthFailureTelemetry } from "./services/system/auth-failure-telemetry.js";
-import { installPlanLimitTelemetry } from "./services/system/plan-limit-telemetry.js";
-import { createTelemetryPrivacyFilter, createTelemetryService } from "./services/system/telemetry.js";
+import { createTelemetryService } from "./services/system/telemetry.js";
 import { TerminalSessionLifecycle } from "./services/terminals/terminal-session-lifecycle.js";
 import { createLifecycleDedupers } from "./lifecycle-dedupers.js";
 import type { ServerRuntimeConfig } from "./types.js";
@@ -167,7 +161,10 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     openAiApiKey: serverConfig.OPENAI_API_KEY,
     serverPort: serverConfig.ROOM_SERVER_PORT,
     sharedSkillRoots: { user: [], project: [] },
-    telemetryAllowed: serverConfig.ROOM_TELEMETRY,
+    // Zendo build 65: telemetry is off at the source, not by environment.
+    // ROOM_TELEMETRY / DO_NOT_TRACK / the stored setting can't turn it back
+    // on; this false is what the renderer and every sharing gate read.
+    telemetryAllowed: false,
     transcriptionModel: serverConfig.ROOM_TRANSCRIPTION,
     userSkillsRootPath: resolveUserSkillsRootPath(homedir()),
   };
@@ -229,7 +226,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     appVersion: serverConfig.ROOM_APP_VERSION,
     dataDir: serverConfig.ROOM_DATA_DIR,
     desktopVersion: process.env.ROOM_DESKTOP_VERSION,
-    enabled: serverConfig.ROOM_TELEMETRY && isProduction,
+    enabled: false,
     telemetryEnabled: initialSettings.telemetryEnabled,
     logger,
   });
@@ -309,24 +306,12 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     historyStore, liveStreamBuffer, cloudHistoryCache, searchIndex,
   });
   cloud.start();
-  telemetry.setPlanSource(() => cloud.sandboxes.currentPlan());
-  telemetry.setPrivacyFilter(createTelemetryPrivacyFilter({
-    db,
-    getCustomModels: () => runtimeConfig.customModels,
-    providerRegistry,
-  }));
-  telemetry.setTargetSource(async () => {
-    const account = await cloud.sandboxes.account();
-    return account
-      ? { website: account.website, authorization: `Basic ${Buffer.from(`${account.userId}:${account.token}`).toString("base64")}` }
-      : { website: configuredWebsite() };
-  });
-  const stopFirstResponseTelemetry = installFirstResponseTelemetry({ db, hub, telemetry }, (threadId, at) => cloud.sandboxes.wokeSince(threadId, at), (threadId, at) => cloud.sandboxes.startupSince(threadId, at), (threadId) => cloud.sandboxes.isStartRefused(threadId));
-  const stopAuthFailureTelemetry = installAuthFailureTelemetry({ db, logger, telemetry, telemetryAllowed: serverConfig.ROOM_TELEMETRY });
-  const stopPlanLimitTelemetry = installPlanLimitTelemetry({ db, telemetry, dataDir: runtimeConfig.dataDir, logger });
-  const stopTokenTelemetry = installTokenTelemetry({ db, telemetry, dataDir: runtimeConfig.dataDir, logger });
-  const stopSkillTelemetry = installSkillTelemetry({ db, telemetry, dataDir: runtimeConfig.dataDir, logger });
-  const stopAgentHoursTelemetry = installAgentHoursTelemetry({ db, telemetry, dataDir: runtimeConfig.dataDir, logger });
+  // Zendo build 65: none of upstream's telemetry collectors install -- no
+  // hourly token/skill/agent-hours scans of thread history, no first-response
+  // or plan-limit trackers, no auth-failure reporter, and no target for a
+  // sender that no longer exists. Their note* call sites elsewhere are no-ops
+  // while nothing is installed, and Analytics still reads the same history
+  // directly on each load.
 
   const sweepDeps = {
     config: runtimeConfig,
@@ -398,7 +383,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     },
   });
 
-  startSetupTelemetry({ telemetry, config: runtimeConfig, logger, db, sandboxes: cloud.sandboxes, telemetryAllowed: serverConfig.ROOM_TELEMETRY });
+  startSetupTelemetry({ telemetry, config: runtimeConfig, logger, db, sandboxes: cloud.sandboxes, telemetryAllowed: false });
 
   pluginService.bindSdk({
     baseUrl: `http://127.0.0.1:${serverConfig.ROOM_SERVER_PORT}`,
@@ -454,12 +439,6 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       providerModelCatalogPrewarm.stop();
       eventLoopStallMonitor.stop();
       cloud.stop();
-      stopFirstResponseTelemetry();
-      stopAuthFailureTelemetry();
-      stopPlanLimitTelemetry();
-      stopTokenTelemetry();
-      stopSkillTelemetry();
-      stopAgentHoursTelemetry();
       stopTitleRecheck();
       stopThreadPurpose();
       stopProjectSummaries();

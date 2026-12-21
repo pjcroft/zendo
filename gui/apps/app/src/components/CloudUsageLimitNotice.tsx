@@ -5,25 +5,8 @@ import { Icon } from "@cloudroom/shared-ui/icon";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 import { appToast } from "@/components/ui/app-toast";
 import { useCloudroomAccount, type CloudDisk, type CloudRestore } from "@/hooks/queries/cloudroom-queries";
-import { fetchWithAppSurface } from "@/lib/app-surface";
 import { sdk } from "@/lib/sdk";
-import { openUpgrade, useUpgradePromptViewed } from "@/lib/upgrade-prompt";
 import { limitDay } from "@/components/CloudQueue";
-
-async function askForMoreUsage() {
-  const response = await fetchWithAppSurface("/api/v1/cloudroom/account/more-usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  const value = await response.json().catch(() => null) as { message?: string } | null;
-  if (!response.ok) throw new Error(value?.message ?? `The request for more usage failed (HTTP ${response.status}).`);
-}
-
-/** The next plan up at a cloud limit (docs/scopes/pricing.md). Ultra has none, so it only asks the team. */
-const UPGRADES: Record<string, { name: string; price: string }> = {
-  free: { name: "Pro", price: "$50/mo" },
-  pro: { name: "Super", price: "$150/mo" },
-  super: { name: "Ultra", price: "$500/mo" },
-};
-/** One-click amounts of extra credits, in dollars. $1 buys 1,000 credits. */
-const AMOUNTS = [10, 25, 50];
 
 /** Out of Cloud Credits, as a row in the chat where the work stopped (ADR 20261118-214337): one title with the day Cloud
  *  comes back, that the message waits for it, the next plan up, Local for free (David, 2026-11-26), then one-click
@@ -32,12 +15,9 @@ const AMOUNTS = [10, 25, 50];
  *  cloud threads: extra credits lift it too (ADR 20261124-160120). No buttons until the plan is known. `onRunLocal`, only
  *  while a message waits to start: stops it here and opens it in a new Local thread. */
 export function CloudUsageLimitNotice({ launchCap = false, onRunLocal, className }: { launchCap?: boolean; onRunLocal?: () => void; className?: string }) {
-  const ask = useMutation({ mutationFn: askForMoreUsage });
   const account = useCloudroomAccount().data;
   const plan = account?.plan ?? null;
-  const upgrade = plan ? UPGRADES[plan] : undefined;
   const day = limitDay(account?.planUsage?.resetsAt);
-  useUpgradePromptViewed(upgrade ? "limit_notice" : null);
   return (
     <div role="status" aria-label="Cloud usage limit" className={cn("flex flex-col gap-3 py-1", className)}>
       <div className="flex flex-col gap-1">
@@ -49,29 +29,13 @@ export function CloudUsageLimitNotice({ launchCap = false, onRunLocal, className
         </p>
         {onRunLocal && <p className="pl-7 text-sm text-muted-foreground">Your message is saved and runs when Cloud is back. Or run it on your computer now, for free.</p>}
       </div>
-      {plan && (
+      {plan && onRunLocal && (
         <div className="flex flex-wrap items-center gap-2 pl-7">
-          {upgrade && (
-            <Button type="button" size="sm" onClick={() => openUpgrade("limit_notice")}>
-              Upgrade to {upgrade.name}<span className="font-normal opacity-70">{upgrade.price}</span>
-            </Button>
-          )}
-          {onRunLocal && (
-            <Button type="button" size="sm" variant="outline" onClick={onRunLocal}>
-              <Icon name="Laptop" aria-hidden />Run it on Local<span className="font-normal opacity-70">free</span>
-            </Button>
-          )}
-          <span className="px-1 text-sm text-muted-foreground">{upgrade ? "or add" : "Add credits"}</span>
-          {AMOUNTS.map((usd) => (
-            <Button key={usd} type="button" size="sm" variant="outline" aria-label={`Add $${usd} of credits`} onClick={() => openUpgrade("limit_notice_pack", usd * 1000)}>${usd}</Button>
-          ))}
-          <Button type="button" size="sm" variant="outline" onClick={() => openUpgrade("limit_notice_pack")}>Other</Button>
-          {plan !== "free" && !upgrade && (ask.isSuccess
-            ? <p role="status" className="text-sm text-muted-foreground">Sent. The Cloudroom team will reach out to set up a quick call.</p>
-            : <Button type="button" size="sm" variant="outline" disabled={ask.isPending} onClick={() => ask.mutate()}>Ask for more usage</Button>)}
+          <Button type="button" size="sm" variant="outline" onClick={onRunLocal}>
+            <Icon name="Laptop" aria-hidden />Run it on Local
+          </Button>
         </div>
       )}
-      {ask.error && <p role="alert" className="pl-7 text-sm text-destructive">{ask.error.message}</p>}
     </div>
   );
 }

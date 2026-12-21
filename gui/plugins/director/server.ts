@@ -1077,7 +1077,7 @@ export default async function directorPlugin(room: RoomPluginApi): Promise<void>
       ]);
       const hidden = new Set(sys?.generalSettings.hiddenProviderIds ?? []);
       const ready = (states?.providers ?? [])
-        .filter((p) => p.status === "ready" && !hidden.has(p.providerId) && p.providerId !== "cloudroom-agent" && p.providerId !== "uncensored")
+        .filter((p) => p.status === "ready" && !hidden.has(p.providerId) && p.providerId !== "cloudroom-agent")
         .map((p) => p.providerId);
       if (ready.length === 0) return;
       const catalogs = new Map<string, readonly Listed[]>();

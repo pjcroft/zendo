@@ -32,6 +32,7 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .merge(crate::secrets::routes())
         .merge(crate::session::thread::routes())
         .merge(crate::session::relay::routes())
+        .merge(crate::warroom::routes())
         .route("/v1/health", get(health))
         .route("/v1/ready", get(ready))
         .route("/v1/capabilities", get(capabilities))
@@ -57,6 +58,10 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .route("/v1/accounts/codex/cancel", post(codex_cancel))
         .route("/v1/workspaces/{id}", get(workspace))
         .route("/v1/workspaces/{id}/alive", post(workspace_alive))
+        .route("/v1/workspace-plan", post(workspace_plan))
+        .route("/v1/folder-copy", post(folder_copy))
+        .route("/v1/workspaces/{id}/delete-preview", get(project_delete_preview))
+        .route("/v1/workspaces/{id}/delete", post(project_delete))
         .route("/v1/settings", get(crate::sync::settings))
         .route("/v1/sync", post(crate::sync::check_in))
         .route("/v1/sync/{id}", get(crate::sync::scan))
@@ -81,6 +86,7 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
             post(teleport_upload).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route("/v1/sessions", post(start).get(list_sessions))
+        .route("/v1/history/compact", post(compact_history))
         .route("/v1/sessions/{id}", get(status))
         .route("/v1/sessions/{id}/requests/{request}", get(request_status))
         .route("/v1/sessions/{id}/settings", get(session_settings))
@@ -105,6 +111,10 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .route("/v1/sessions/{id}/freeze", post(freeze))
         .route("/v1/sessions/{id}/archive", post(archive))
         .route("/v1/sessions/{id}/title", post(title))
+        .route("/v1/sessions/{id}/thread-meta", post(thread_meta))
+        .route("/v1/sessions/{id}/boundary", get(boundary))
+        .route("/v1/sessions/{id}/folder-files", get(folder_files))
+        .route("/v1/boundary/folders", get(boundary_folders))
         .route("/v1/sessions/{id}/sleep", post(sleep))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/sessions/{id}/resume", post(resume))
@@ -625,6 +635,8 @@ impl IntoResponse for session::Error {
             }
         };
         let code = match error {
+            // The app repairs this itself (cursor-resync.ts); the code keeps internals off Paul's screen.
+            "cursor exceeds session history" => "cursor_exceeds_history",
             "invalid model" => "invalid_model",
             "invalid provider" | "provider selection requires Pi" => "invalid_provider",
             "invalid reasoning effort" => "invalid_reasoning_effort",
@@ -655,6 +667,7 @@ impl IntoResponse for session::Error {
             "storage unsafe; new execution is blocked" | "storage unsafe; uploads are blocked" => {
                 "storage_blocked"
             }
+            "this thread was deleted permanently" => "thread_deleted",
             "service is stopping" => "service_stopping",
             session::MOVING => "moving",
             session::SWITCHING => "switching",
@@ -721,6 +734,22 @@ struct Start {
     fork: Option<session::ForkFrom>,
     /// Continues this session's conversation in a new one: an agent switch or project move from any computer (#237).
     continue_from: Option<String>,
+    /// What created it. Our scripts and probes send `"test"` with a label; marked sessions never appear
+    /// in any GUI and the core purges them after a week of quiet (session/purge.rs).
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    origin_label: Option<String>,
+    /// The edit boundary this session starts under, in the thread-metadata shape
+    /// (`{"mode":"project"|"custom"|"full","folders":[...]}`). Plain starts only, because a child,
+    /// side chat or continuation inherits its source's. This is the same authenticated path the
+    /// metadata patch uses — the agent socket has no route here, so an agent still can't grant
+    /// itself a folder — and the folders resolve to real directories before anything is stored.
+    /// Absent means the project default, as before. A project whose real files live in a
+    /// grant is the caller: its first thread must carry that grant from its first process,
+    /// not after a trip to the boundary pill.
+    #[serde(default)]
+    boundary: Option<Value>,
 }
 
 async fn workspace(
@@ -738,6 +767,122 @@ async fn workspace(
             Json(json!({"error":format!("workspace unavailable: {error}")})),
         ),
     }
+}
+
+
+/// Project delete (session/project_delete.rs). The app reads the preview for its
+/// confirmation, then posts the delete with the sessions its own bindings name. A
+/// refusal carries its code and whether anything changed, because the app repeats
+/// "nothing was deleted" to Paul only when the core can actually say it.
+fn delete_refusal(refusal: crate::workspace::delete::DeleteRefusal) -> (StatusCode, Json<Value>) {
+    let status = if refusal.code == "project_delete_failed" {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::CONFLICT
+    };
+    (status, Json(json!({"error": refusal.message, "code": refusal.code, "changed": refusal.changed})))
+}
+
+async fn project_delete_preview(
+    State(manager): State<Arc<Manager>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match manager.project_delete_preview(&id) {
+        Ok(Some(preview)) => (StatusCode::OK, Json(preview)),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"error":"workspace not found"}))),
+        Err(refusal) => delete_refusal(refusal),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ProjectDelete {
+    /// Sessions the deleting Mac's bindings place in this project. The core sweeps its
+    /// own folder records too; this list only catches a thread that ran elsewhere.
+    #[serde(default)]
+    session_ids: Vec<String>,
+}
+
+async fn project_delete(
+    State(manager): State<Arc<Manager>>,
+    Path(id): Path<String>,
+    body: Option<Json<ProjectDelete>>,
+) -> impl IntoResponse {
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+    if body.session_ids.len() > 2000 {
+        return (StatusCode::CONFLICT, Json(json!({"error":"Too many sessions named for one project delete.","code":"project_delete_refused","changed":false})));
+    }
+    match manager.delete_project(&id, &body.session_ids).await {
+        Ok(Some(done)) => (StatusCode::ACCEPTED, Json(done)),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"error":"workspace not found"}))),
+        Err(refusal) => delete_refusal(refusal),
+    }
+}
+
+/// Add a folder (build 70): where a name would land, what a folderless thread may
+/// take with it, and the copy itself. The plan registers nothing, so the dialog can
+/// ask on every keystroke; the copy names two sessions and plain file names, never
+/// paths, and the workspace layer re-checks the names against a fresh listing.
+/// Both POSTs answer 202 like every other command here, even though the plan is
+/// really a question: the client refuses a POST answered any other way, and build
+/// 70's 200s meant the dialog would have failed again the moment the Mac guard
+/// let it through. Nothing caught that until build 71 drove the real GUI server
+/// against the real Core, because every fixture answered the way its author
+/// expected rather than the way this file did.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspacePlan {
+    id: String,
+    name: Option<String>,
+}
+
+async fn workspace_plan(
+    State(manager): State<Arc<Manager>>,
+    Json(body): Json<WorkspacePlan>,
+) -> impl IntoResponse {
+    match manager.workspaces.plan(&body.id, body.name.as_deref()) {
+        Ok(workspace) => (StatusCode::ACCEPTED, Json(json!({
+            "id": workspace.id, "path": workspace.path,
+            "folder": workspace.path.file_name().map(|n| n.to_string_lossy()),
+            "registered": manager.workspaces.get(&body.id).ok().flatten().is_some(),
+        }))),
+        Err(error) => (
+            StatusCode::CONFLICT,
+            Json(json!({"error": error.to_string(), "code": "workspace_plan_refused"})),
+        ),
+    }
+}
+
+async fn folder_files(
+    State(manager): State<Arc<Manager>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(manager.folder_files_report(&id)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderCopy {
+    from_session: String,
+    to_session: String,
+    names: Vec<String>,
+}
+
+async fn folder_copy(
+    State(manager): State<Arc<Manager>>,
+    Json(body): Json<FolderCopy>,
+) -> Result<(StatusCode, Json<Value>)> {
+    if body.names.len() > 500 {
+        return Err(session::Error::Conflict("too many files named for one copy"));
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(
+            manager
+                .copy_folder_files(&body.from_session, &body.to_session, &body.names)
+                .await?,
+        ),
+    ))
 }
 
 /// The app's project copy heartbeat for `room-cli files wait` (#2168). Like Mac helper reports, good ones stay local.
@@ -885,6 +1030,16 @@ async fn list_sessions(State(manager): State<Arc<Manager>>) -> Json<Value> {
     Json(manager.list_sessions())
 }
 
+/// Settings' "compact now": one purge rewrite without waiting out the debounce. Deleted sessions whose
+/// agents haven't settled come back as `deferred` rather than being taken mid-turn.
+async fn compact_history(State(manager): State<Arc<Manager>>) -> Result<Json<Value>> {
+    let report = manager
+        .compact_history_now()
+        .await
+        .map_err(|e| session::Error::Storage(e.to_string()))?;
+    Ok(Json(report.json()))
+}
+
 async fn ready(State(manager): State<Arc<Manager>>) -> impl IntoResponse {
     let ready = manager.ready().await;
     (
@@ -985,14 +1140,163 @@ async fn title(
     State(manager): State<Arc<Manager>>,
     Path(id): Path<String>,
     Json(body): Json<Title>,
-) -> Result<Json<Value>> {
+) -> Result<impl IntoResponse> {
     key(&body.request_id)?;
     let title = body.title.trim();
     if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
         return Err(session::Error::Conflict("Use a title of 1-200 characters"));
     }
     manager.set_title(&id, title)?;
-    Ok(Json(json!({"id":id,"title":title})))
+    // 202 like the other commands: the client refuses a POST answered any other way, so this used to
+    // apply the rename and still report failure to the app that asked.
+    Ok((StatusCode::ACCEPTED, Json(json!({"id":id,"title":title}))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadMeta {
+    patches: Vec<Value>,
+}
+
+/// Zendo cross-Mac sync: a GUI's thread-metadata patches for one session, last writer wins per field in the
+/// Core. The answer carries each patch's outcome and the current metadata, so a GUI that lost a field takes
+/// the Core's value instead of retrying. An archive or a `gone` that lands stops the agent, as the archive
+/// endpoint does — a delete made while the Core was unreachable must still stop the work when it arrives.
+async fn thread_meta(
+    State(manager): State<Arc<Manager>>,
+    Path(id): Path<String>,
+    Json(mut body): Json<ThreadMeta>,
+) -> Result<impl IntoResponse> {
+    if body.patches.len() > 16 {
+        return Err(session::Error::Conflict("Too many metadata patches"));
+    }
+    for patch in &mut body.patches {
+        let field = patch["field"].as_str().unwrap_or_default();
+        if !session::META_FIELDS.contains(&field)
+            || !patch["value"].is_object()
+            || patch["changed_at"].as_u64().is_none()
+            || serde_json::to_string(&patch["value"]).map_or(true, |v| v.len() > 8192)
+        {
+            return Err(session::Error::Conflict("Invalid thread metadata patch"));
+        }
+        key(patch["request_id"].as_str().unwrap_or_default())?;
+        // Titles: null clears, and the cap is generous — the GUI schema has none, and a refused patch
+        // would sit in its outbox forever. Control characters still don't belong in a sidebar.
+        if let Some(title) = patch["value"]["title"].as_str() {
+            if title.chars().count() > 2000 || title.chars().any(|c| c.is_control() && c != '\t') {
+                return Err(session::Error::Conflict("Use a title of at most 2000 characters"));
+            }
+        }
+        if field == "gone"
+            && !matches!(patch["value"]["reason"].as_str(), Some("deleted" | "local"))
+        {
+            return Err(session::Error::Conflict("Invalid thread metadata patch"));
+        }
+        // The one way a boundary widens. This path is the authenticated one a GUI uses; the
+        // agent socket has no route here, so an agent can't grant itself a folder. Folders
+        // resolve to the real directories behind the names picked, and the resolved form is
+        // what's stored: a symlink can't pass as one folder here and grant its target at
+        // launch while the pill shows the link.
+        if field == "boundary" {
+            let boundary = crate::boundary::Boundary::canonical(&patch["value"])
+                .map_err(session::Error::Refused)?;
+            patch["value"] = boundary.to_json();
+        }
+    }
+    let answer = manager.set_thread_meta(&id, &body.patches)?;
+    let stopping = answer["results"].as_array().is_some_and(|results| {
+        results.iter().zip(&body.patches).any(|(result, patch)| {
+            result["applied"] == true
+                && (patch["field"] == "gone"
+                    || (patch["field"] == "archived" && patch["value"]["archived_at"].is_number()))
+        })
+    });
+    // A delete stops every agent in its cascade, not just the clicked thread's: a child still running
+    // would hold the whole family out of the purge. This runs even when the `gone` patch itself was a
+    // retry, since the child may have landed after the first one.
+    let gone: Vec<String> = answer["gone_sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let deleted = !gone.is_empty();
+    if stopping || deleted {
+        let base: String = body.patches[0]["request_id"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(56)
+            .collect();
+        let targets = if gone.is_empty() { vec![id.clone()] } else { gone };
+        for target in targets {
+            let _ = manager.command(&target, format!("{base}_stop"), "stop", json!({}));
+            let _ = manager.command(
+                &target,
+                format!("{base}_sleep"),
+                "sleep",
+                json!({"end_jobs":true}),
+            );
+        }
+    }
+    // A running agent keeps the ruleset it started with — Landlock only ever narrows, and not
+    // from another process — so a boundary change asks for a restart. It carries its own mark
+    // because an ordinary sleep only lands on an idle agent with no queue and no background
+    // jobs, and a thread narrowed mid-turn kept the old access for every turn after it. The
+    // turn in flight still finishes; `advance` releases the agent before it dispatches
+    // anything else, and queued work wakes it under the new ruleset.
+    let boundary_changed = answer["results"].as_array().is_some_and(|results| {
+        results.iter().zip(&body.patches).any(|(result, patch)| {
+            result["applied"] == true && patch["field"] == "boundary"
+        })
+    });
+    if boundary_changed && !stopping && !deleted {
+        let base: String = body.patches[0]["request_id"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(56)
+            .collect();
+        let _ = manager.command(&id, format!("{base}_boundary"), "sleep", json!({"boundary":true}));
+    }
+    // 202, like every other command the client sends: it refuses a POST answered any other way.
+    Ok((StatusCode::ACCEPTED, Json(answer)))
+}
+
+/// A thread's edit boundary and whether anything enforces it. Reading is its own route;
+/// changing one goes through thread metadata, so there's one authenticated way in.
+async fn boundary(
+    State(manager): State<Arc<Manager>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(manager.boundary_report(&id)?))
+}
+
+#[derive(Deserialize)]
+struct FoldersQuery {
+    path: String,
+}
+
+/// The folders under one place, for the boundary pill's browser. Names of directories only, and
+/// only under /code, which is where projects and grants live: the pill has no business listing
+/// the rest of the machine, and a folder outside /code can still be typed in by hand.
+async fn boundary_folders(Query(query): Query<FoldersQuery>) -> Result<Json<Value>> {
+    let path = std::path::PathBuf::from(&query.path)
+        .canonicalize()
+        .map_err(|_| session::Error::Conflict("That folder isn't there"))?;
+    if !path.starts_with("/code") {
+        return Err(session::Error::Conflict("The folder browser only looks under /code"));
+    }
+    let mut folders: Vec<String> = std::fs::read_dir(&path)
+        .map_err(|_| session::Error::Conflict("That folder couldn't be read"))?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    folders.sort_by_key(|name| name.to_lowercase());
+    folders.truncate(500);
+    Ok(Json(json!({"path": path.to_string_lossy(), "folders": folders})))
 }
 
 #[derive(Deserialize)]
@@ -1115,6 +1419,39 @@ async fn start(
     {
         return Err(session::Error::Conflict("invalid system prompt"));
     }
+    // The origin marker is recorded, not policed: any short name is fine, and `test` is the one that
+    // changes how the core treats the session. A child, side chat or continuation inherits its source's
+    // standing instead of naming its own, so the marker belongs to a plain start.
+    if body.origin.as_ref().is_some_and(|o| {
+        o.is_empty()
+            || o.len() > 32
+            || !o.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    }) || body.origin_label.as_ref().is_some_and(|l| {
+        l.len() > 200 || l.chars().any(char::is_control) || body.origin.is_none()
+    }) {
+        return Err(session::Error::Conflict("invalid origin"));
+    }
+    if body.origin.is_some()
+        && (body.continue_from.is_some() || body.fork.is_some() || body.parent_session.is_some())
+    {
+        return Err(session::Error::Conflict(
+            "a child, side chat or continuation inherits its source's origin; mark the session it comes from",
+        ));
+    }
+    // Resolved before any branch runs, so a bad folder is refused by name whichever start this
+    // is, and the stored form names the real directories — a symlink can't pass as one folder
+    // here and grant its target at launch (boundary.rs `canonical`).
+    let boundary = match &body.boundary {
+        None => None,
+        Some(_) if body.continue_from.is_some() || body.fork.is_some() || body.parent_session.is_some() => {
+            return Err(session::Error::Conflict(
+                "a child, side chat or continuation inherits its source's edit boundary; set it on the session it comes from",
+            ));
+        }
+        Some(value) => Some(
+            crate::boundary::Boundary::canonical(value).map_err(session::Error::Refused)?,
+        ),
+    };
     if let Some(from) = body.continue_from {
         if body.fork.is_some()
             || body.parent_session.is_some()
@@ -1243,6 +1580,8 @@ async fn start(
                 body.system_prompt,
                 body.parent_thread,
                 (body.thread_id, body.project_id),
+                (body.origin, body.origin_label),
+                boundary,
             ),
         )
         .await?;
@@ -1693,6 +2032,9 @@ async fn attach(
         }
         return Ok(accepted(&manager, &id, receipt));
     }
+    // Before any file is written: a deleted thread mustn't gain an attachment on disk and only then
+    // hear the command refused.
+    manager.live(&id)?;
     let session = manager.session(&id).await?;
     let workspace = session
         .workspace
@@ -1849,7 +2191,8 @@ async fn events(
     cursor(query.after)?;
     manager.session(&id).await?;
     Ok(Json(
-        json!({"events":manager.records(&id,query.after).await?,"saving":manager.saving()}),
+        json!({"events":manager.records(&id,query.after).await?,"saving":manager.saving(),
+            "generation":manager.generation()}),
     ))
 }
 async fn stream(
@@ -1882,9 +2225,16 @@ async fn stream(
         .then(|| crate::mac::PickStream::open(manager.clone(), id.clone(), &headers))
         .flatten();
     let shows_picks = picks.is_some();
+    let generation = manager.generation();
     tokio::spawn(async move {
         loop {
             if manager.is_stopping() {
+                return;
+            }
+            // A purge rewrite renumbered the journal under this stream, so its cursor names nothing
+            // real any more. Closing is the honest answer: the GUI sees the new generation in its
+            // session list, reconciles, and streams again from a cursor that means something.
+            if manager.generation() != generation {
                 return;
             }
             match manager.records(&id, after).await {

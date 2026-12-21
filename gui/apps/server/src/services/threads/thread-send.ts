@@ -424,7 +424,6 @@ export function captureUserMessageSentTelemetry(
 ): void {
   if (!args.isChildThread) {
     cloudroom(deps).noteActiveDay();
-    noteUserPrompt(deps);
   }
   noteMessageSent(args.threadId, {
     execution: args.execution ?? "local",
@@ -519,15 +518,13 @@ function appendAndQueueSendThreadMessageInTransaction({
 }
 
 import { cloudroom } from "../cloudroom/commands.js";
-import { noteUserPrompt } from "../cloudroom/star-prompt.js";
-import { teleportBlocked } from "../cloudroom/store.js";
 import { releaseMovedOnChildNotices } from "./queued-message-dispatch.js";
 
 export async function sendThreadMessage(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: SendThreadMessageArgs,
 ): Promise<void> {
-  if (teleportBlocked(deps.db, args.thread.id) || getThread(deps.db, args.thread.id)?.executionTarget === "cloud") throw new ApiError(409, "teleport_in_progress", "Local execution is blocked during or after Teleport.");
+  if (getThread(deps.db, args.thread.id)?.executionTarget === "cloud") throw new ApiError(409, "cloud_thread", "This thread runs on the server, so local execution is blocked.");
   if (isStandaloneBuiltinClearCommand(args.payload.input)) {
     // A queued /clear must consume its row like any message, or the stale-claim
     // sweep frees it and it clears the thread again every few minutes.
@@ -828,7 +825,7 @@ async function sendThreadMessageWithoutContextClear(
       queuedRequest.request.notificationChanges,
       queuedRequest.request.notificationMetadata,
     );
-    if (teleportBlocked(deps.db, thread.id) || getThread(deps.db, thread.id)?.executionTarget === "cloud") throw new ApiError(409, "teleport_in_progress", "Local execution is blocked during or after Teleport.");
+    if (getThread(deps.db, thread.id)?.executionTarget === "cloud") throw new ApiError(409, "cloud_thread", "This thread runs on the server, so local execution is blocked.");
     startLiveHostCommand(deps, {
       command: command.command,
       hostId: readyEnvironment.hostId,
@@ -906,7 +903,7 @@ async function sendThreadMessageWithoutContextClear(
     queuedRequest.request.notificationChanges,
     queuedRequest.request.notificationMetadata,
   );
-  if (teleportBlocked(deps.db, thread.id) || getThread(deps.db, thread.id)?.executionTarget === "cloud") throw new ApiError(409, "teleport_in_progress", "Local execution is blocked during or after Teleport.");
+  if (getThread(deps.db, thread.id)?.executionTarget === "cloud") throw new ApiError(409, "cloud_thread", "This thread runs on the server, so local execution is blocked.");
   startLiveHostCommand(deps, {
     command,
     hostId: readyEnvironment.hostId,

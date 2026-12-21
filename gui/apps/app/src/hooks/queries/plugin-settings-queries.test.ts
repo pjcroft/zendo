@@ -97,9 +97,11 @@ describe("plugin list envelope", () => {
     const networkFetch = vi.fn(fetchReturning({ plugins: [plugin] }));
     vi.stubGlobal("fetch", networkFetch);
 
-    await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual([
-      expect.objectContaining({ pluginId: "linear" }),
-    ]);
+    await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual(
+      expect.objectContaining({
+        candidates: [expect.objectContaining({ pluginId: "linear" })],
+      }),
+    );
     expect(networkFetch).not.toHaveBeenCalled();
   });
 
@@ -130,17 +132,25 @@ describe("plugin list envelope", () => {
       await fetchReturning({ plugins: [pluginWithBundle("old")] })(""),
     );
 
-    await expect(olderCandidates).resolves.toEqual([
+    await expect(olderCandidates).resolves.toEqual(
       expect.objectContaining({
-        bundle: expect.objectContaining({ hash: "old" }),
+        candidates: [
+          expect.objectContaining({
+            bundle: expect.objectContaining({ hash: "old" }),
+          }),
+        ],
       }),
-    ]);
+    );
     await refresh;
-    await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual([
+    await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual(
       expect.objectContaining({
-        bundle: expect.objectContaining({ hash: "new" }),
+        candidates: [
+          expect.objectContaining({
+            bundle: expect.objectContaining({ hash: "new" }),
+          }),
+        ],
       }),
-    ]);
+    );
     expect(networkFetch).toHaveBeenCalledTimes(2);
   });
 

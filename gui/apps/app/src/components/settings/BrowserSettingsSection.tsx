@@ -235,7 +235,7 @@ export function BrowserSettingsSectionContent({
     <>
       <SettingsSection
         title="Browsers"
-        description="Bring signed-in sessions from a browser on this machine into the Cloudroom browser, so previews and agent tabs open already logged in."
+        description="Bring signed-in sessions from a browser on this machine into the Zendo browser, so previews and agent tabs open already logged in."
         action={
           supported ? (
             <Button
@@ -253,7 +253,7 @@ export function BrowserSettingsSectionContent({
           <p className="text-sm text-subtle-foreground">
             {desktopBrowser
               ? "Importing browser sessions isn't available on this computer yet."
-              : "Only available in the Cloudroom desktop app."}
+              : "Only available in the Zendo desktop app."}
           </p>
         ) : state.status === "loading" ? (
           <p className="text-sm text-muted-foreground">Loading…</p>

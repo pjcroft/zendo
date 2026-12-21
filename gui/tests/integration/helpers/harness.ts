@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type { DbConnection } from "@cloudroom/db";
 import { defaultFeatureFlags } from "@cloudroom/domain";
-import { createCallerProofIssuer } from "@cloudroom/config/caller-proof";
+import {
+  CALLER_TOKEN_HEADER,
+  createCallerProofFetch,
+  createCallerProofIssuer,
+} from "@cloudroom/config/caller-proof";
 import {
   acquireDaemonLock,
   createHostDaemonApp,
@@ -33,7 +37,9 @@ import {
 } from "../../../apps/server/test/helpers/provider-registry.js";
 import {
   copyBuiltinSkills,
+  copySharedBuiltinSkills,
   resolveBuiltinSkillsRootPath,
+  resolveSharedBuiltinSkillsRootPath,
 } from "../../../apps/server/src/services/skills/builtin-skills-copy.js";
 import { SkillTreeRegistry } from "../../../apps/server/src/services/skills/injected-skills.js";
 import { PluginHostArtifactRegistry } from "../../../apps/server/src/services/plugins/plugin-host-artifact-registry.js";
@@ -69,16 +75,25 @@ let loadedProjectEnvPath: string | null | undefined;
 
 type PublicApiClient = ReturnType<typeof createPublicApiClient>;
 
-const testLogger: ServerLogger = {
-  debug(): void {},
-  error(): void {},
-  info(): void {},
-  warn(): void {},
-};
+const testLogger: ServerLogger = process.env.ZENDO_TEST_DEBUG
+  ? {
+      debug: (...a: unknown[]) => console.log("[debug]", ...a),
+      error: (...a: unknown[]) => console.log("[error]", ...a),
+      info: (...a: unknown[]) => console.log("[info]", ...a),
+      warn: (...a: unknown[]) => console.log("[warn]", ...a),
+    } as never
+  : {
+      debug(): void {},
+      error(): void {},
+      info(): void {},
+      warn(): void {},
+    };
 
 export interface RunningTestServer {
   sweepEnvironments(): Promise<void>;
   baseUrl: string;
+  /** A full caller token, so tests reach the API the way the app does. */
+  callerToken: string;
   close(): Promise<void>;
   config: ServerRuntimeConfig;
   db: DbConnection;
@@ -99,6 +114,7 @@ export interface IntegrationHarness {
   restartDaemon(reason?: string): Promise<void>;
   server: RunningTestServer;
   serverUrl: string;
+  callerToken: string;
   shutdownDaemon(reason?: string): Promise<void>;
   startDaemon(): Promise<void>;
 }
@@ -178,6 +194,12 @@ async function startIntegrationServer(
     skillsRootPath: resolveBuiltinSkillsRootPath(),
     targetPath: builtinSkillsRootPath,
   });
+  // Thread provisioning reads the shared manifest beside the built-in
+  // skills; without this copy every local thread dies in provisioning.
+  await copySharedBuiltinSkills(
+    resolveSharedBuiltinSkillsRootPath(resolveBuiltinSkillsRootPath()),
+    path.join(serverDataDir, "shared-skills"),
+  );
 
   const db = initDb(":memory:");
   const hub = new NotificationHub();
@@ -247,10 +269,11 @@ async function startIntegrationServer(
   });
   pendingInteractions.start();
   const appVersion = createAppVersionService({ config });
+  const callerProofs = await createCallerProofIssuer({ dataDir: serverDataDir });
   const serverDeps = {
     appVersion,
     roomAppManagedConfig,
-    callerProofs: await createCallerProofIssuer({ dataDir: serverDataDir }),
+    callerProofs,
     providerRegistry,
     providerNativeRoots: createProviderNativeRootsCache(),
     pluginHostArtifacts,
@@ -316,6 +339,7 @@ async function startIntegrationServer(
   return {
     sweepEnvironments: () => sweepProviderLifecycles(serverDeps),
     baseUrl,
+    callerToken: callerProofs.issueInternal(),
     config,
     db,
     hub,
@@ -357,6 +381,11 @@ async function startHarnessDaemon(
       logger: testLogger,
       releaseLock,
       serverUrl: server.baseUrl,
+      // The same fetch start-host-daemon gives the real daemon: it proves
+      // itself to the server on a 401 instead of the server trusting it.
+      fetchFn: createCallerProofFetch((input, init) =>
+        fetch(input, { ...init, redirect: "error" }),
+      ),
     });
     for (
       let attempt = 1;
@@ -486,8 +515,17 @@ export async function createIntegrationHarness(
 
   try {
     server = await startIntegrationServer(tmpRoot, options);
+    const plainFetch = createIntegrationFetch();
     const api = createPublicApiClient(server.baseUrl, {
-      fetch: createIntegrationFetch(),
+      // The server refuses a loopback caller that can't prove itself, and
+      // rightly. The harness holds the issuer, so it presents a token the
+      // way the app does instead of the suite dying on a 401 at setup.
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        if (!headers.has(CALLER_TOKEN_HEADER))
+          headers.set(CALLER_TOKEN_HEADER, server.callerToken);
+        return plainFetch(input, { ...init, headers });
+      },
     });
     daemonResources = await startHarnessDaemon(daemonDataDir, server);
     await waitForHostConnected(api);
@@ -504,6 +542,7 @@ export async function createIntegrationHarness(
       restartDaemon,
       server,
       serverUrl: server.baseUrl,
+      callerToken: server.callerToken,
       shutdownDaemon,
       startDaemon,
     };

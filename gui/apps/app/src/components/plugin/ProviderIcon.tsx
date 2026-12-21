@@ -16,6 +16,30 @@ import {
 
 const ProviderIconAncestors = createContext<readonly string[]>([]);
 
+/**
+ * OpenCode is yellow, everywhere (Paul, 2026-12-18).
+ *
+ * This lives here because this component is the one door every provider
+ * icon comes through — the sidebar, the pickers, Settings, the timeline
+ * rows, the app thread seats — and the surfaces don't agree about tint.
+ * Some wrap the icon in the declared tint, some only tint Claude, some
+ * paint it muted, and a Core-synthesized tab has no ProviderInfo at all,
+ * which is how the same </> ended up blue in one place and grey in the
+ * sidebar. One rule at the door beats a dozen call sites remembering.
+ *
+ * The dark half is bright yellow outright (12.2:1 on Gothic's charcoal
+ * sidebar, 8.7:1 on the lightest dark canvas). A light canvas can't carry
+ * that yellow — it's 1.1:1 on Gothic's grey — so the light half deepens
+ * to a mustard that still reads yellow rather than brown, at 3.3:1 on the
+ * darkest light canvas and about 4.5:1 on the pale ones. Nothing else
+ * moves: every other provider keeps its declared tint or its place in the
+ * War Room map.
+ */
+export const OPENCODE_ICON_TINT = { light: "#8c6a00", dark: "#ffd60a" };
+export const isOpenCodeProvider = (providerId: string) =>
+  providerId.toLowerCase() === "acp-opencode" ||
+  providerId.toLowerCase() === "opencode";
+
 class ProviderIconErrorBoundary extends Component<
   { children: ReactNode; fallback: ReactNode },
   { failed: boolean }
@@ -99,11 +123,15 @@ export function ProviderIcon({
         className,
       )}
       style={
-        tint != null &&
-        isPresentationTintColor(tint.light) &&
-        isPresentationTintColor(tint.dark)
-          ? { color: `light-dark(${tint.light.trim()}, ${tint.dark.trim()})` }
-          : undefined
+        isOpenCodeProvider(providerId)
+          ? {
+              color: `light-dark(${OPENCODE_ICON_TINT.light}, ${OPENCODE_ICON_TINT.dark})`,
+            }
+          : tint != null &&
+              isPresentationTintColor(tint.light) &&
+              isPresentationTintColor(tint.dark)
+            ? { color: `light-dark(${tint.light.trim()}, ${tint.dark.trim()})` }
+            : undefined
       }
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}

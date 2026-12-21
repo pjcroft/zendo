@@ -9,7 +9,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import type { TimelineNonOperationSystemRow } from "@cloudroom/server-contract";
-import { ANTIGRAVITY_QUOTA_USED_UP } from "@cloudroom/thread-view";
+import { startsWithAntigravityQuota } from "@cloudroom/thread-view";
 import { Button } from "@cloudroom/shared-ui/button";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import {
@@ -891,7 +891,7 @@ function providerNamedInLimit(text: string): string | undefined {
   if (/^Pi's plan limit\b/mu.test(text)) return "pi";
   if (
     /^(?:Individual|Third-party) quota reached\b/imu.test(text) ||
-    text.startsWith(ANTIGRAVITY_QUOTA_USED_UP)
+    startsWithAntigravityQuota(text)
   ) {
     return "acp-antigravity";
   }

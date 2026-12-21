@@ -27,8 +27,6 @@ import { MacAccessControl } from "@/components/settings/CloudroomAccountSettings
 import { OsTile, PlaceChip, osFromPlatform, type OsKind } from "@/components/machines/OsTile";
 import { getSettingsSectionRoutePath } from "@/components/settings/settings-sections";
 import { useCloudroomAccount } from "@/hooks/queries/cloudroom-queries";
-import { DESKTOP_DOWNLOAD_URL } from "@/hooks/useDesktopUpdateInfo";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import { appToast } from "@/components/ui/app-toast";
 import { MachineLifecycleActions } from "@/components/machines/MachineLifecycleActions";
 import {
@@ -75,7 +73,7 @@ import {
 } from "@/lib/host-update-status";
 
 const PRIMARY_REMOVE_DISABLED_REASON =
-  "Cloudroom's primary machine can't be removed.";
+  "Zendo's primary machine can't be removed.";
 
 const MACHINE_MENU_ITEM_CLASS = "min-h-9 px-2.5 py-2";
 
@@ -569,15 +567,17 @@ function AddPlaceRow() {
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-80 p-1.5">
+          {/* Build 65: no "install the upstream app" item. Zendo is built per Mac,
+              so this offers the local add-a-machine flow instead. */}
           <DropdownMenuItem
             className="items-start gap-2.5 px-2.5 py-2"
-            onSelect={() => openUrlInExternalBrowser(DESKTOP_DOWNLOAD_URL)}
+            onSelect={() => setAddingMachine(true)}
           >
             <Icon name="Laptop" className="mt-0.5" aria-hidden />
             <span className="min-w-0">
-              <span className="block text-sm text-foreground">Add a {COMPUTER}</span>
+              <span className="block text-sm text-foreground">Add a machine</span>
               <span className="block text-xs text-muted-foreground">
-                Install Cloudroom on it and sign in with this account.
+                Connect another computer you already run.
               </span>
             </span>
           </DropdownMenuItem>
@@ -598,6 +598,7 @@ function AddPlaceRow() {
         </DropdownMenuContent>
       </DropdownMenu>
       <ConnectVpsDialog open={connectingVps} onOpenChange={setConnectingVps} />
+      <AddMachineDialog open={addingMachine} onOpenChange={setAddingMachine} />
     </>
   );
 }

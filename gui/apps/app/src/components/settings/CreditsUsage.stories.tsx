@@ -203,7 +203,7 @@ export function Analytics() {
     <SettingsStoryChrome activeSection="analytics">
       <div>
         <nav aria-label="Settings pages" className="mb-6 flex flex-wrap gap-1 border-b border-border pb-2">
-          {["Account", "Analytics"].map((label) => (
+          {["Analytics"].map((label) => (
             <span key={label} className={cn("rounded-md px-2.5 py-1 text-sm text-muted-foreground", label === "Analytics" && "bg-accent text-foreground")}>{label}</span>
           ))}
         </nav>

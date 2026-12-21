@@ -2,12 +2,10 @@ import { existsSync, statSync, statfsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { cpus, homedir, release, totalmem } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { getAppSettings } from "@cloudroom/db";
 import { stripTextGitUrlCredentials } from "@cloudroom/domain";
 import { execPortableFile, findCliExecutable } from "@cloudroom/process-utils";
-import { readOrCreateSecretFile } from "@cloudroom/secret-storage";
 import type { AppDeps } from "../../types.js";
-import { TELEMETRY_ID_FILE_NAME, type TelemetryExecution, type TelemetryValue } from "../system/telemetry.js";
+import { type TelemetryExecution, type TelemetryValue } from "../system/telemetry.js";
 import { claudeAuthStatus, claudeBinary } from "./claude-token.js";
 import { macAccess } from "./previews.js";
 import type { SandboxDirectory } from "./sandboxes.js";
@@ -29,8 +27,14 @@ let appReadySeen = false;
 
 /** Seconds since this install's data folder was created, so every setup event lines up on one timeline. */
 export const secondsSinceFirstLaunch = () => Math.max(0, Math.round((Date.now() - firstLaunchAt) / 1000));
-const sharingEnabled = (current: Deps | null): current is Deps =>
-  Boolean(current?.telemetryAllowed && getAppSettings(current.db).telemetryEnabled);
+// Zendo build 65: setup snapshots, crash reports, install linking and the
+// network check never run. This is not a setting -- no environment variable
+// or stored preference turns it back on. The scrub helpers below stay
+// because local error handling uses them.
+const sharingEnabled = (current: Deps | null): current is Deps => {
+  void current;
+  return false;
+};
 
 export function startSetupTelemetry(appDeps: Deps): void {
   deps = appDeps;
@@ -318,14 +322,11 @@ function capture(name: "setup_snapshot" | "agent_connect" | "cli_install" | "acc
   } catch (error) { deps?.logger.debug({ err: error, event: name }, "Setup telemetry failed"); }
 }
 
-/** Saves an event with the signed-in account through the website. Signed out, telemetry off, or opted out via env var: nothing is sent. */
+/** Upstream saved failures with the signed-in account under the install ID. Zendo sends nothing (build 65). */
 function save(event: string, context: Record<string, TelemetryValue>): Promise<boolean> {
-  return Promise.resolve().then(async () => {
-    if (!sharingEnabled(deps)) return false;
-    const installId = await readOrCreateSecretFile({ bytes: 16, dataDir: deps.config.dataDir, encoding: "hex", fileName: TELEMETRY_ID_FILE_NAME });
-    await deps.sandboxes.setupEvent(event, { ...context, install_id: installId });
-    return true;
-  }).catch(error => { deps?.logger.debug({ err: error, event }, "Setup event not saved"); return false; });
+  void event;
+  void context;
+  return Promise.resolve(false);
 }
 
 const run = (file: string, args: string[]) => execPortableFile(file, args, { timeoutMs: 8_000 }).then(({ stdout }) => stdout.trim(), (error: { stdout?: unknown }) => (process.platform === "win32" ? "" : String(error.stdout ?? "").trim()));
@@ -344,7 +345,10 @@ export async function localLogins(): Promise<string> {
 
 /** Our website and the Claude and ChatGPT sign-in hosts, reached the way this app and the agent CLIs reach them, not the
  *  browser. Any HTTP answer counts: `<name>_ms`, or `<name>_error` when none came. */
-const NETWORK_HOSTS = { website: "https://www.cloudroom.dev", claude: "https://platform.claude.com", openai: "https://auth.openai.com" };
+// Zendo build 65: the upstream website is not a diagnostic host. The Claude
+// and ChatGPT sign-in hosts stay in the (never-sent) snapshot code because
+// they are the useful half of the check if it is ever revived locally.
+const NETWORK_HOSTS = { claude: "https://platform.claude.com", openai: "https://auth.openai.com" };
 async function networkCheck(): Promise<Record<string, TelemetryValue>> {
   const results = await Promise.all(Object.entries(NETWORK_HOSTS).map(async ([name, url]) => {
     const started = Date.now();

@@ -196,7 +196,7 @@ fn review_never_reads_hidden_files_through_links() {
     assert_eq!(read("run.sh").as_deref(), Some("echo hi"));
     // Nor from the desktop app's profile, which holds the built-in browser's logins. Its path has a space, so the
     // command names the script from inside it.
-    let profile = base.join("Library/Application Support/Cloudroom");
+    let profile = base.join("Library/Application Support/Zendo");
     std::fs::create_dir_all(&profile).unwrap();
     std::fs::write(profile.join("run.sh"), "echo profile").unwrap();
     for (cwd, expected) in [(&profile, None), (&temp, Some("echo hi"))] {
@@ -684,7 +684,7 @@ fn read_only_hides_every_cloudroom_folder_with_keys() {
     let support = home.join("Library/Application Support");
     std::fs::create_dir_all(disk.join("profile")).unwrap();
     std::fs::create_dir_all(&support).unwrap();
-    std::os::unix::fs::symlink(disk.join("profile"), support.join("Cloudroom")).unwrap();
+    std::os::unix::fs::symlink(disk.join("profile"), support.join("Zendo")).unwrap();
     let temp = home.join("temp");
     let args = jobs::read_only(
         &data,
@@ -1072,7 +1072,7 @@ async fn no_route_on_macos_points_to_local_network_access() {
     let jobs = jobs::Jobs::new(std::sync::Arc::new(super::net::Shared::new(root.clone())));
     let core = awake(&jobs);
     // Older macOS has no such setting.
-    assert!(jobs::LOCAL_NETWORK_HINT.starts_with("\nCloudroom: on macOS 15 or later, "));
+    assert!(jobs::LOCAL_NETWORK_HINT.starts_with("\nZendo: on macOS 15 or later, "));
     let mac = cfg!(target_os = "macos");
     for (command, hint) in [
         ("echo 'ping: sendto: No route to host' >&2; exit 1", mac),

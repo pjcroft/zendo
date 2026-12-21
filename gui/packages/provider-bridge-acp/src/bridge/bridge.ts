@@ -166,10 +166,13 @@ import {
 import { createAcpWake } from "./wake.js";
 import type { AcpWake } from "./wake.js";
 import { isPathInsideRoots } from "./workspace-path.js";
+// The one rule set, straight from the Core, the same way plugin-sdk re-exports it.
+import { checkCommand, gitStateFor } from "../../../../../core/src/runtime/command-guard.mjs";
 
 interface AcpSessionPolicy {
   permissionMode: "accept-edits" | "full";
   workspaceWriteRoots: string[];
+  commandGuardEnabled: boolean;
 }
 
 interface PendingAcpPermission {
@@ -1867,6 +1870,21 @@ function handlePermissionRequest(
     return;
   }
 
+  // The command guard runs before the permission mode does, so Full doesn't wave through a
+  // recursive delete of the home folder. ACP agents only ask about what their own policy
+  // flags, and the protocol carries no reason back, so this is a floor rather than coverage.
+  if (session.policy.commandGuardEnabled) {
+    const call = parsed.data.toolCall;
+    const raw = (call?.rawInput ?? {}) as Record<string, unknown>;
+    const command = ["command", "cmd", "script", "CommandLine", "commandLine"]
+      .map((key) => raw[key]).find((value) => typeof value === "string" && value.trim()) as string | undefined
+      ?? (call?.kind === "execute" ? call.title : undefined);
+    if (command && checkCommand(command, { cwd: session.cwd, workspace: session.cwd, gitState: gitStateFor })) {
+      respondPermission({ responder, options: parsed.data.options }, "deny");
+      return;
+    }
+  }
+
   if (session.activePromptKind !== "turn") {
     if (session.policy.permissionMode === "full") {
       respondPermission(
@@ -2304,6 +2322,7 @@ async function startAgentSession(
     policy: {
       permissionMode: params.permissionMode,
       workspaceWriteRoots: params.workspaceWriteRoots,
+      commandGuardEnabled: params.commandGuardEnabled !== false,
     },
     pendingInstructions: [params.instructions, dialect.workspaceInstructions?.(params.cwd)].filter(Boolean).join("\n\n") || undefined,
     activePromptKind: null,

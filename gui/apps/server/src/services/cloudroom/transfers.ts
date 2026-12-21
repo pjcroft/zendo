@@ -1,6 +1,5 @@
 import { gitlabRepository } from "@cloudroom/domain";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { ApiError } from "../../errors.js";
 import { CloudroomClient, CloudroomConnectionError, CloudroomError } from "./client.js";
 import { startStepRunning, type StartStep } from "./events.js";
@@ -30,7 +29,7 @@ import {
 } from "./protocol.js";
 import type { CloudRuntime } from "./runtime.js";
 import { SANDBOX_PREFIX, sandboxThread, type SandboxWakeTrigger } from "./sandboxes.js";
-import { baseBranch, binding, command, commands, localTeleports, projectCopyProgress, teleportBlocked, teleportProgress, type Binding } from "./store.js";
+import { baseBranch, binding, command, commands, projectCopyProgress, type Binding } from "./store.js";
 
 export interface TransferHooks {
   deliver: (threadId: string) => Promise<void>;
@@ -410,7 +409,7 @@ export class CloudTransfers {
 
   /** A copy runs, or a move or Teleport brings its own, so no other may start. */
   private copyBusy(threadId: string): boolean {
-    return copyRunning(threadId) || Boolean(this.rt.peek(threadId)?.switching) || teleportBlocked(this.rt.host.db, threadId) || localTeleports.has(threadId);
+    return copyRunning(threadId) || Boolean(this.rt.peek(threadId)?.switching);
   }
 
   private filesState(client: CloudroomClient, threadId: string, workspace: string, state: string, onlyIfCopying = false): Promise<void> {
@@ -423,8 +422,6 @@ export class CloudTransfers {
   private copyTarget(threadId: string): { workspace: string; input?: string; moved?: string } | null {
     const input = command(this.rt.host.db, `first_${threadId}`)?.input;
     if (input) { const workspace = copyWorkspace(input); return workspace ? { workspace, input } : null; }
-    const id = teleportProgress(this.rt.host.db, threadId)?.id;
-    const state = z.object({ workspacePath: z.string(), manifest: z.object({ workspace: z.string() }) }).safeParse(JSON.parse((id && command(this.rt.host.db, id)?.input) || "{}")).data;
-    return state ? { workspace: state.manifest.workspace, moved: state.workspacePath } : null;
+    return null;
   }
 }

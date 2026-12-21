@@ -13,7 +13,7 @@ import { type SandboxTrigger } from "./sandboxes.js";
 import { reportMacHelperDown, reportMacHelperProblem } from "./setup-telemetry.js";
 import { bindings, recentSandboxProject } from "./store.js";
 import { syncStatus } from "./sync.js";
-import { clearUnsentMinutes, markMinutesSent, unsentMinutes } from "./time-in-app.js";
+import { clearUnsentMinutes } from "./time-in-app.js";
 
 export const HELPER_NOT_STARTED = `${COMPUTER_TITLE} access couldn't start on this computer. Open Cloudroom Settings → ${COMPUTER_TITLE} access to see why.`;
 
@@ -34,7 +34,6 @@ export class CloudStatusPreviews {
   private onboardingDue = 0;
   private reportingOnboarding = false;
   private activityAt = 0;
-  private active = { day: "", at: 0 };
   private macReports = new Map<string, { report: string; at: number }>();
   private macReportDue = 0;
   private macCheckDue = 0;
@@ -80,22 +79,9 @@ export class CloudStatusPreviews {
     await this.warmSandbox(this.recentCloudProject() ?? PERSONAL_PROJECT_ID, "app_activity");
   }
 
-  /** Reports once per UTC day that this account sent a message, Local or Cloud, with past days' active minutes. Skipped when telemetry is off. Failures retry after 10 minutes. */
+  /** Zendo build 65: upstream pinged its website once a day with active minutes. Nothing is reported now; a queue left by an older build is dropped, not sent. */
   noteActiveDay(): void {
-    const sharing = this.rt.host.config.telemetryAllowed !== false && this.rt.host.getAppSettings().telemetryEnabled;
-    if (!sharing) {
-      void clearUnsentMinutes(this.rt.host.deps).catch(() => {});
-      return;
-    }
-    const day = new Date().toISOString().slice(0, 10);
-    if (this.active.day === day || Date.now() - this.active.at < 600_000) return;
-    this.active.at = Date.now();
-    void (async () => {
-      const minutes = await unsentMinutes(this.rt.host.deps);
-      const saved = await this.rt.sandboxes.active(minutes);
-      this.active.day = day;
-      await markMinutesSent(this.rt.host.deps, saved ? minutes : {});
-    })().catch(() => {});
+    void clearUnsentMinutes(this.rt.host.deps).catch(() => {});
   }
 
   async selectOnboardingProject(projectId: string): Promise<void> {
@@ -240,7 +226,22 @@ export class CloudStatusPreviews {
     }).finally(() => { if (this.previewSetupEpoch === epoch) this.previewSetupEpoch = -1; });
   }
 
-  async status() {
+  private statusInFlight: ReturnType<CloudStatusPreviews["statusNow"]> | null = null;
+
+  /** Build 56: one status computation at a time. Several surfaces poll
+   *  this and concurrent polls used to redo the whole thing, core round
+   *  trip included. No time-based cache on top: even three seconds served
+   *  a stale "ready" after storage blocked, which the integration tests
+   *  caught. A configuring POST passes force, so it never shares an
+   *  attempt that started before it. */
+  async status(force = false) {
+    if (!force && this.statusInFlight) return this.statusInFlight;
+    const run = this.statusNow();
+    this.statusInFlight = run;
+    try { return await run; } finally { if (this.statusInFlight === run) this.statusInFlight = null; }
+  }
+
+  private async statusNow() {
     const lastCloudAt = this.rt.host.lastCloudUpdatedAt();
     const recentThreads = await this.rt.host.recentThreads();
     let account: CloudroomAccount | null = null;

@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `grant_folder` text;

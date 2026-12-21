@@ -189,6 +189,45 @@ export function usePromptVoice(
   const stop = useCallback(() => stopVoiceInput(false), [stopVoiceInput]);
   const stopAndSend = useCallback(() => stopVoiceInput(true), [stopVoiceInput]);
 
+  // Paul, 2026-12-17: "the built-in voice is working good, but it only works with the buttons in
+  // the chat box. Can we wire it somehow to the Enter button?" He picked stop-and-send. This is
+  // safe to wire precisely because the built-in path has no partial text to lose: the recorder
+  // captures the whole take, stop(true) waits for the bundled Whisper transcript of all of it,
+  // and only then does onTranscript insert that final text and submit — the same path the send
+  // button already used, so Enter can't truncate the end of a sentence or send a stale draft.
+  // The voice bar's "transcribing" phase is the pending state. An empty or failed transcript
+  // sends nothing and keeps the audio for Retry, exactly as the button did.
+  const voiceState = voiceInput.state;
+  useEffect(() => {
+    if (voiceState === "idle" || voiceState === "error") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Plain Enter only. Shift+Enter keeps making a new line, the modifier submits keep their
+      // own jobs, and an IME confirmation isn't a send.
+      if (
+        event.key !== "Enter" ||
+        event.shiftKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
+      // Enter that belongs to something else — a dialog, a settings field, a select — stays theirs.
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="dialog"], input, textarea, select')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // While starting or transcribing, plain Enter is swallowed rather than submitting the box
+      // without the words still on their way. A second Enter (or a click) can't double-send:
+      // stop() only acts on a recorder that's still recording.
+      if (voiceState === "recording" && !event.repeat) stopAndSend();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [stopAndSend, voiceState]);
+
   return useMemo<PromptVoiceConfig>(
     () => ({
       state: voiceInput.state,

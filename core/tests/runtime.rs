@@ -47,6 +47,7 @@ fn fixture() -> (Directory, Config) {
         rpc_timeout: Duration::from_secs(30),
         diagnostic_upload: Duration::from_secs(1),
         previous_exit_wait: Duration::ZERO,
+        boundary: None,
     };
     (dir, config)
 }
@@ -899,34 +900,56 @@ for line in sys.stdin:
 
 #[test]
 fn command_guard_blocks_common_dangerous_variants() {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runtime/command-guard.mjs");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = root.join("src/runtime/command-guard.mjs");
     let script = r#"
-const { checkCommand } = await import("file://" + process.argv[1]);
-for (const command of [
-  "dd of=/dev/xvda",
-  "dd of=/dev/mmcblk0",
-  "echo x>/dev/xvda",
-  "echo x>/dev/mmcblk0",
-  "sudo -n rm -rf /",
-  "sudo -- rm -rf /",
-  "command -- rm -rf /",
-  "mke2fs /dev/sda",
-  "room-cli mac run 'rm -rf ~'",
-  "room-cli mac run \"diskutil eraseDisk APFS X disk2\"",
-]) {
+const { checkCommand, inspectCommand, codexHookSource } = await import("file://" + process.argv[1]);
+const { cases, ctx } = await import("file://" + process.argv[2]);
+const failures = [];
+for (const [command, expected, context] of cases) {
+  const verdict = inspectCommand(command, context ?? ctx);
+  if (verdict.decision !== expected) failures.push(`${expected} != ${verdict.decision}: ${command} (${verdict.reason})`);
+}
+if (failures.length) throw new Error(failures.join("\n"));
+// The false-ask rate on ordinary work is the number that decides whether anyone still reads
+// the guard's reasons a month from now, so it's asserted rather than merely reported.
+const ordinary = cases.filter(([, expected]) => expected === "allow");
+const falseAsks = ordinary.filter(([c, , context]) => inspectCommand(c, context ?? ctx).decision !== "allow");
+console.log(`command guard: ${cases.length} cases, ${ordinary.length} ordinary, ${falseAsks.length} false asks`);
+if (falseAsks.length) throw new Error("false asks: " + falseAsks.map(([c]) => c).join(" | "));
+// The old one-argument signature still works, with the working directory standing in.
+for (const command of ["dd of=/dev/mmcblk0", "echo x>/dev/xvda", "room-cli mac run \"diskutil eraseDisk APFS X disk2\"", "git push --force"]) {
   if (checkCommand(command) === null) throw new Error(`Allowed dangerous command: ${command}`);
 }
-for (const command of ["command -v mkfs", "command -V mke2fs", "rg -F \"mac run 'diskutil eraseDisk\" docs", "sudo " + "-- ".repeat(26) + "true"]) {
+for (const command of ["command -v mkfs", "rg -F \"mac run 'diskutil eraseDisk\" docs", "sudo " + "-- ".repeat(26) + "true", "echo " + "a".repeat(100000), "$(".repeat(500)]) {
   const started = performance.now();
-  if (checkCommand(command) !== null) throw new Error(`Blocked safe command: ${command}`);
-  if (performance.now() - started > 1000) throw new Error(`Slow check: ${command}`);
+  if (checkCommand(command) !== null) throw new Error(`Blocked safe command: ${command.slice(0, 60)}`);
+  if (performance.now() - started > 1000) throw new Error(`Slow check: ${command.slice(0, 60)}`);
 }
+// Ordinary commands pay for a parse and nothing else — no process, no git, no round trip.
+let gitCalls = 0;
+const counting = { ...ctx, gitState: () => { gitCalls++; return { dirty: true, untracked: true }; } };
+const started = performance.now();
+for (let i = 0; i < 1000; i++) inspectCommand("git status && npm test -- --run src/app.test.ts | tail -20", counting);
+const perCall = (performance.now() - started) / 1000;
+console.log(`command guard: ${perCall.toFixed(3)}ms per ordinary command, ${gitCalls} git calls`);
+if (gitCalls !== 0) throw new Error("an ordinary command paid for a git process");
+if (perCall > 5) throw new Error(`checker too slow: ${perCall}ms`);
+// The hook fails closed on input it can't read, where it used to swallow the error and pass.
+const { execFileSync } = await import("node:child_process");
+const hook = (input) => execFileSync(process.execPath, ["--input-type=module", "-e", codexHookSource()], { input, encoding: "utf8" });
+if (!hook("not json").includes('"deny"')) throw new Error("the hook passed unreadable input");
+if (!hook(JSON.stringify({ tool_input: {} })).includes('"deny"')) throw new Error("the hook passed a call with no command");
+if (hook(JSON.stringify({ tool_input: { command: "ls -la" }, cwd: "/code/projects/northwind" })).trim()) throw new Error("the hook refused ls");
+if (!hook(JSON.stringify({ tool_input: { command: "rm -rf /" } })).includes('"deny"')) throw new Error("the hook allowed rm -rf /");
 "#;
     let output = Command::new("node")
         .args(["--input-type=module", "-e", script])
-        .arg(source)
+        .arg(&source)
+        .arg(root.join("tests/command-guard-corpus.mjs"))
         .output()
         .unwrap();
+    println!("{}", String::from_utf8_lossy(&output.stdout));
     assert!(
         output.status.success(),
         "{}",

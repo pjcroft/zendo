@@ -4,17 +4,15 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { fetchWithAppSurface } from "@/lib/app-surface";
 import { getLocalStorage } from "@/lib/browser-storage";
 
-const ORDER = ["credits", "star", "install"] as const;
+const ORDER = ["install"] as const;
 export type Popup = (typeof ORDER)[number];
 type Detail = "starred" | "opened" | "already" | "migrated";
-export type PlanLoopsOffer = { mode: "new-paid" | "existing-paid" | "free"; day: number; zeroOnly?: boolean };
-/** The account's first hard Uncensored strike that it has not confirmed yet (docs/scopes/uncensored.md). */
+/** The account's first hard strike that it has not confirmed yet. */
 export type Strike = { at: number; label: string; detail: string };
-export type LocalHandoff = { at: number; threadId: string | null; kind: "uncensored" | "firewall"; reason: string };
-type State = { closed: Popup[]; shownAt: number | null; credits: boolean; checklistHides: number; cardsLeft?: number; planLoops?: PlanLoopsOffer | null; strike?: Strike | null; softStrike?: Strike | null; localHandoff?: LocalHandoff | null };
+export type LocalHandoff = { at: number; threadId: string | null; kind: "firewall"; reason: string };
+type State = { closed: Popup[]; shownAt: number | null; credits: boolean; checklistHides: number; cardsLeft?: number; strike?: Strike | null; localHandoff?: LocalHandoff | null };
 type Unsaved = { popup: Popup | "star_card"; detail?: Detail };
 const PATH = "/api/v1/cloudroom/popups";
-const PLAN_LOOPS_PATH = "/api/v1/cloudroom/plan-loops";
 const STRIKE_PATH = "/api/v1/cloudroom/strike";
 const HANDOFF_PATH = "/api/v1/cloudroom/local-handoff";
 // The website saves a strike a few seconds after the message that caused it.
@@ -22,9 +20,9 @@ const STRIKE_CHECK_MS = 8_000;
 const KEY = ["cloudroom-popups"];
 const DAY = 86_400_000;
 const UNSAVED_KEY = "cloudroom.popups.unsaved";
-const LEGACY_KEYS: Partial<Record<Popup, string>> = { credits: "cloudroom.creditsExplainerSeen", install: "cloudroom.installApp.dismissed" };
+const LEGACY_KEYS: Partial<Record<Popup, string>> = { install: "cloudroom.installApp.dismissed" };
 const statusAtom = atom<Partial<Record<Popup, boolean | null>>>({});
-const openAtom = atom<Popup | "claiming" | "plan" | "computer-access" | "strike" | null>(null);
+const openAtom = atom<Popup | "claiming" | "computer-access" | "strike" | null>(null);
 
 const send = async (body: { popup: Popup | "star_card" | "cloud_card"; event: "shown" | "closed"; detail?: Detail }) => {
   const response = await fetchWithAppSurface(PATH, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -55,7 +53,6 @@ async function saveClosed(item: Unsaved) {
   if (saved) writeUnsaved(readUnsaved().filter((other) => other.popup !== item.popup));
 }
 
-export const closeStarCard = (detail?: "starred" | "opened") => void saveClosed({ popup: "star_card", ...(detail ? { detail } : {}) });
 
 function usePopupState() {
   return useQuery<State | null>({
@@ -75,10 +72,9 @@ function usePopupState() {
 // The cards above the chat input, most important first. Only the first one that wants to show does (ADR 20261111-222457).
 // The update card is a notice. The Cloud and star cards spend the account's weekly budget when they show. The skill
 // card shows only while that budget has a card left, and keeps its own limit of one a week (docs/scopes/skill-suggestions.md).
-// So does the "build next" note: it spends none of the budget, and is asked once per round (docs/scopes/build-next.md).
-const CARDS = ["update", "cloud", "skill", "build", "star"] as const;
+const CARDS = ["update", "skill"] as const;
 type Card = (typeof CARDS)[number];
-const cardWantsAtom = atom<Record<Card, number>>({ update: 0, cloud: 0, skill: 0, build: 0, star: 0 });
+const cardWantsAtom = atom<Record<Card, number>>({ update: 0, skill: 0 });
 const REFUSED_WAIT_MS = 10 * 60_000;
 const cardRefusedAtom = atom(false);
 
@@ -113,53 +109,19 @@ export function useCardBudget() {
   return { left: isPending ? null : !refused && (data?.cardsLeft ?? 0) > 0, claim };
 }
 
-export const useCreditsCohort = () => {
-  const { data } = usePopupState();
-  return data === undefined ? undefined : data?.credits === true;
-};
-
-export function useChecklistHides() {
-  const hides = usePopupState().data?.checklistHides ?? null;
-  const client = useQueryClient();
-  const save = (saved: number) => client.setQueryData<State | null>(KEY, (current) => current && { ...current, checklistHides: saved });
-  return [hides, save] as const;
-}
-
-/** Server-decided 1-click Loops pop-up offer (ADR 20261201-134030), riding on the shared pop-up query. */
-export function usePlanLoopsPopup() {
-  const offer = usePopupState().data?.planLoops ?? null;
-  const client = useQueryClient();
-  const save = useCallback(async (event: "enabled" | "skipped") => {
-    client.setQueryData<State | null>(KEY, (current) => current && { ...current, planLoops: null });
-    try {
-      const response = await fetchWithAppSurface(PLAN_LOOPS_PATH, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event }),
-      });
-      if (!response.ok) console.warn(`[plan-loops] failed to save ${event}: ${response.status}`);
-    } catch {
-      // Keep modal dismissed; server re-evaluates on next pop-up sync.
-    }
-  }, [client]);
-  const refresh = useCallback(() => void client.invalidateQueries({ queryKey: KEY }), [client]);
-  return { offer, save, refresh };
-}
-
-/** The first-strike / soft-strike warning banner, riding on the shared pop-up query. `confirm` closes it at once and saves "I understand". */
+/** The first-strike warning banner, riding on the shared pop-up query. `confirm` closes it at once and saves "I understand". */
 export function useStrikeWarning() {
   const data = usePopupState().data;
   const strike = data?.strike ?? null;
-  const softStrike = data?.softStrike ?? null;
   const client = useQueryClient();
   const confirm = useCallback(() => {
-    client.setQueryData<State | null>(KEY, (current) => current && { ...current, strike: null, softStrike: null });
+    client.setQueryData<State | null>(KEY, (current) => current && { ...current, strike: null });
     void fetchWithAppSurface(STRIKE_PATH, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => undefined);
   }, [client]);
-  return { strike, softStrike, confirm };
+  return { strike, confirm };
 }
 
-/** Calm Cloud-to-Local handoff band (docs/scopes/uncensored.md), riding on the shared pop-up query. */
+/** Calm Cloud-to-Local handoff band for a firewall pause, riding on the shared pop-up query. */
 export function useLocalHandoff() {
   const handoff = usePopupState().data?.localHandoff ?? null;
   const client = useQueryClient();
@@ -178,7 +140,7 @@ export function checkStrikeSoon(client: QueryClient) {
     strikeCheck = null;
     void fetchWithAppSurface(`${PATH}?fresh=1`).then(async (response) => {
       const fresh = response.ok ? await response.json() as State | null : null;
-      if (fresh) client.setQueryData<State | null>(KEY, (current) => current && { ...current, strike: fresh.strike ?? null, softStrike: fresh.softStrike ?? null, localHandoff: fresh.localHandoff ?? null });
+      if (fresh) client.setQueryData<State | null>(KEY, (current) => current && { ...current, strike: fresh.strike ?? null, localHandoff: fresh.localHandoff ?? null });
     }).catch(() => undefined);
   }, STRIKE_CHECK_MS);
 }
@@ -211,7 +173,7 @@ export function usePopup(id: Popup, eligible: boolean | null) {
 
 /** A pop-up with its own rules (the one after buying a plan) takes the one pop-up slot while it wants to show, so
  *  no other pop-up opens over it. False while another one is open: it waits its turn. */
-export function usePopupSlot(id: "plan" | "computer-access" | "strike", wants: boolean): boolean {
+export function usePopupSlot(id: "computer-access" | "strike", wants: boolean): boolean {
   const [open, setOpen] = useAtom(openAtom);
   useEffect(() => {
     if (wants && open === null) setOpen(id);

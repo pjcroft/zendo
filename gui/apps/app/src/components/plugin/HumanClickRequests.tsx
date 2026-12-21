@@ -136,7 +136,7 @@ export function HumanClickRequests() {
       }
       if (isSetupApply(answered)) {
         if (result !== null && result.status < 400) {
-          appToast.success("Cloudroom setup applied");
+          appToast.success("Zendo setup applied");
           void invalidatePluginList({ queryClient });
           return;
         }

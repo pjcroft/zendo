@@ -264,6 +264,9 @@ impl Manager {
     fn transfer_view(&self, transfer: &Transfer) -> Result<Value> {
         let id = &transfer.manifest.request_id;
         let session_id = Self::transfer_session(id);
+        if self.local.lock().unwrap().tombstones.contains_key(&session_id) {
+            return Err(Error::Conflict(super::DELETED));
+        }
         let local = self.local.lock().unwrap();
         let session = local.sessions.get(&session_id);
         let started = session.is_some();
@@ -457,13 +460,11 @@ impl Manager {
                 return Err(Error::Conflict("invalid service tier"));
             }
         }
-        // A projectless thread (a fork of one) runs in the workspaces root, unregistered like its start.
-        let workspace = if manifest.workspace == workspace::ROOT {
-            workspace::Workspace {
-                id: "legacy".into(),
-                path: self.workspaces.root().to_path_buf(),
-                parent: None,
-            }
+        // A projectless thread gets its own chat folder, named for the session this
+        // transfer becomes. It used to land in the workspaces root — or, from an
+        // older app, in the one shared personal folder.
+        let workspace = if workspace::folderless(&manifest.workspace) {
+            self.workspaces.chat(&Self::transfer_session(&manifest.request_id))?
         } else {
             self.workspaces
                 .resolve(&manifest.workspace, Some(&manifest.workspace_name))?

@@ -53,7 +53,7 @@ async fn usage(
     let Some(api) = &m.history.api else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Cloud Credits apply only to Cloudroom cloud threads",
+            "Cloud Credits apply only to Zendo cloud threads",
         ));
     };
     let view = input.view.as_deref().map(|view| ("view", view));

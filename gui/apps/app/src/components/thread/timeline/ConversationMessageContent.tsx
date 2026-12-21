@@ -165,6 +165,8 @@ interface ConversationMessageContentAssistantProps
   onAddToChat?: ThreadTimelineAddToChatHandler;
   onFork?: () => void;
   onSendToMain?: () => void;
+  onReact?: (emoji: string) => void;
+  onHumanize?: () => void;
   forkDisabled?: boolean;
   onSelectProse?: (selection: MessageProseSelection | null) => void;
   showActions: boolean;
@@ -217,6 +219,8 @@ interface AssistantConversationMessageProps extends AssistantMessageRowIdentity 
   onAddToChat?: ThreadTimelineAddToChatHandler;
   onFork?: () => void;
   onSendToMain?: () => void;
+  onReact?: (emoji: string) => void;
+  onHumanize?: () => void;
   forkDisabled?: boolean;
   onSelectProse?: (selection: MessageProseSelection | null) => void;
   onOpenLink?: ThreadTimelineLinkHandler;
@@ -538,7 +542,7 @@ function UserConversationMessage({
       : initiator === "system"
         ? {
             sourceKind: "system" as const,
-            sourceName: "Cloudroom",
+            sourceName: "Zendo",
             sourceProjectId: null,
             sourceThreadId: null,
             sourceIsPluginSideChat: false,
@@ -630,7 +634,7 @@ function UserConversationMessage({
           </div>
         ) : null}
         <div className="flex w-fit max-w-full flex-col items-end">
-          <div data-user-message-bubble="" className="max-w-full rounded-xl bg-background px-4 py-2.5 shadow-message dark:bg-surface-recessed text-sm leading-relaxed text-foreground">
+          <div data-user-message-bubble="" className="max-w-full rounded-xl bg-user-bubble px-4 py-2.5 shadow-message text-sm leading-relaxed text-foreground">
             {contextParts !== null ? (
               <div className="space-y-2">
                 {contextParts.map((part, index) =>
@@ -702,6 +706,8 @@ function AssistantConversationMessage({
   onAddToChat,
   onFork,
   onSendToMain,
+  onReact,
+  onHumanize,
   forkDisabled,
   onSelectProse,
   onOpenLink,
@@ -860,6 +866,8 @@ function AssistantConversationMessage({
           onAddToChat={onAddToChat}
           onFork={onFork}
           onSendToMain={onSendToMain}
+          onReact={onReact}
+          onHumanize={onHumanize}
           disabled={forkDisabled}
           pluginActions={pluginActions}
         />
@@ -937,6 +945,8 @@ export function ConversationMessageContent(
       onAddToChat={props.onAddToChat}
       onFork={props.onFork}
       onSendToMain={props.onSendToMain}
+      onReact={props.onReact}
+      onHumanize={props.onHumanize}
       forkDisabled={props.forkDisabled}
       onSelectProse={props.onSelectProse}
       onOpenLink={props.onOpenLink}

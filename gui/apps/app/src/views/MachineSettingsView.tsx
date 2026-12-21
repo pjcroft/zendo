@@ -84,7 +84,7 @@ import {
 } from "@/lib/route-paths";
 
 const PRIMARY_REMOVE_DISABLED_REASON =
-  "Cloudroom's primary machine can't be removed.";
+  "Zendo's primary machine can't be removed.";
 const PERMISSION_LIMIT_DESCRIPTION =
   "The most a Local thread on this machine may run with. Threads that ask for more resolve down to it, and a provider that supports nothing this low can't run here.";
 const WARNING_PILL_CLASS =

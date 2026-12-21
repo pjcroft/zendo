@@ -9,7 +9,7 @@ import { Icon } from "@cloudroom/shared-ui/icon";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 
 /**
- * The Cloudroom logo and name, shown in the top bar (Settings > Appearance).
+ * The Zendo logo and name, shown in the top bar (Settings > Appearance).
  * While a local model downloads, it takes turns with the download's name and
  * percent, so the model picker can be closed (docs/scopes/local-models.md).
  */
@@ -18,10 +18,7 @@ export function BrandMark() {
   const mark = (
     <>
       <RoomLogo className="size-[1.125rem] rounded-[22%]" />
-      <span>
-        cloudroom
-        <span className="ml-[0.08em] inline-block size-[0.18em] bg-primary" />
-      </span>
+      <span>Zendo</span>
     </>
   );
   const failed = download?.status === "error";

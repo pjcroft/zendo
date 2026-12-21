@@ -30,7 +30,7 @@ async fn command(
     let api = m.history.api.as_ref().ok_or_else(|| {
         fail(
             StatusCode::CONFLICT,
-            "Account sync requires Cloudroom hosting",
+            "Account sync requires Zendo hosting",
         )
     })?;
     api.post("snippets", &json!({"action":"command","argv":argv}))

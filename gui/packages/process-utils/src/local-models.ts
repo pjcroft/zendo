@@ -120,8 +120,6 @@ const LOCAL_PROVIDER_IDS = new Set([
   "local",
 ]);
 
-const STARTER_CATALOG_URL = "https://www.cloudroom.dev/local-models.json";
-const STARTER_CATALOG_CACHE_MS = 10 * 60_000;
 const LLAMACPP_PORT = 9931;
 const MANAGED_LLAMACPP_CTX = 32768;
 const LLAMACPP_RELEASE = "b13019";
@@ -1654,7 +1652,8 @@ function hasManagedGgufFiles(): boolean {
   }
 }
 
-let cachedCatalog: { fetchedAt: number; models: StarterLocalModel[] } | null = null;
+// Build 65: no remote catalog is ever cached; the bundled list always wins.
+const cachedCatalog: { fetchedAt: number; models: StarterLocalModel[] } | null = null;
 
 export function isValidStarterLocalModel(entry: unknown): entry is StarterLocalModel {
   if (typeof entry !== "object" || entry === null) return false;
@@ -1695,20 +1694,11 @@ export function isValidStarterLocalModel(entry: unknown): entry is StarterLocalM
 export async function fetchStarterLocalModels(
   totalRamGb = Math.max(4, Math.round(totalmem() / 1024 ** 3)),
 ): Promise<StarterLocalModel[]> {
-  let raw = cachedCatalog && Date.now() - cachedCatalog.fetchedAt < STARTER_CATALOG_CACHE_MS
-    ? cachedCatalog.models
-    : null;
-  if (!raw) {
-    const remote = await fetchJson<unknown>(STARTER_CATALOG_URL, { timeoutMs: 2_500 });
-    if (Array.isArray(remote)) {
-      const valid = remote.filter(isValidStarterLocalModel);
-      if (valid.length > 0) {
-        raw = valid;
-        cachedCatalog = { fetchedAt: Date.now(), models: valid };
-      }
-    }
-  }
-  return (raw ?? [...FALLBACK_STARTER_LOCAL_MODELS]).map((item) => ({
+  // Zendo build 65: the starter list is the bundled one. Upstream refreshed
+  // it from its website whenever the local-models snapshot was read, which
+  // is exactly the kind of quiet phone-home this build removes. Downloading
+  // a model Paul picks still goes to Hugging Face / Ollama, as it should.
+  return [...FALLBACK_STARTER_LOCAL_MODELS].map((item) => ({
     ...item,
     recommended: item.minRamGb <= totalRamGb,
   }));

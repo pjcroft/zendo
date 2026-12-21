@@ -26,7 +26,6 @@ import { ApiError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
 import { cloudroom, isCloudThread } from "../cloudroom/commands.js";
 import { macAccess } from "../cloudroom/previews.js";
-import { teleportBlocked } from "../cloudroom/store.js";
 import { DEFAULT_ENVIRONMENT_PROVIDER_ID } from "../environments/environment-provider-ids.js";
 import { assertEnvironmentPathAvailable } from "../environments/path-admission.js";
 import { requirePrimaryHostId } from "../hosts/primary-host.js";
@@ -45,10 +44,6 @@ import { setThreadReadyHook } from "./queued-message-dispatch.js";
 import { historySeed } from "./thread-harness-switch.js";
 import { stopThreadForCurrentState } from "./thread-lifecycle.js";
 import {
-  applyPendingThreadTeleport,
-  installThreadTeleports,
-} from "./thread-teleport.js";
-import {
   applyPendingDirectorySwitchContinue,
   cancelDirectorySwitchContinue,
   applyPendingThreadWorktreeMove,
@@ -59,7 +54,19 @@ export interface ThreadMoveResult {
   thread: Thread;
   moved: boolean;
   previousPath: string | null;
+  /** The project's own copy is still running, so the follow-up hasn't run yet. */
+  filesPending?: boolean;
+  workspacePath?: string | null;
 }
+
+/** Work that follows a Cloud move once the project's own files have landed. */
+export type MoveFollowUp = (info: {
+  previousPath: string | null;
+  fromSession: string | null;
+  toSession: string | null;
+  workspacePath: string | null;
+  filesPending: boolean;
+}) => Promise<void>;
 
 export type MoveRequester = "local" | "cloud-agent";
 
@@ -77,16 +84,29 @@ const AGENT_MOVE_LIMITED = {
 const MOVE_BUSY =
   "This thread is moving to another project. Send again in a moment.";
 
+/**
+ * Moves waiting for a turn to end. In memory on purpose and only in memory:
+ * nothing here may claim a queued move survives an app restart, and the dialog
+ * says so. The follow-up rides along, which is what makes a queued Add a folder
+ * keep the files Paul ticked rather than moving the thread and forgetting them.
+ */
 const pendingMoves = new Map<
   string,
-  { projectId: string; requestedBy: MoveRequester }
+  { projectId: string; requestedBy: MoveRequester; followUp?: MoveFollowUp }
 >();
+
+/** For tests and the dialog's own state: is a move queued for this thread? */
+export function pendingMove(threadId: string): { projectId: string } | null {
+  const pending = pendingMoves.get(threadId);
+  return pending ? { projectId: pending.projectId } : null;
+}
 
 export async function moveThreadToProject(
   deps: AppDeps,
   threadId: string,
   projectRef: string,
   requestedBy: MoveRequester,
+  followUp?: MoveFollowUp,
 ): Promise<ThreadMoveResult> {
   const refusal =
     requestedBy === "local" ? null : await agentMoveRefusal(deps, threadId);
@@ -127,34 +147,39 @@ export async function moveThreadToProject(
   }
   if (
     !isSettled(thread) ||
-    deps.pendingInteractions.hasPendingThreadInteraction(thread.id) ||
-    teleportBlocked(deps.db, thread.id)
+    deps.pendingInteractions.hasPendingThreadInteraction(thread.id)
   ) {
-    pendingMoves.set(thread.id, { projectId: project.id, requestedBy });
+    pendingMoves.set(thread.id, { projectId: project.id, requestedBy, followUp });
     return { thread, moved: false, previousPath: null };
   }
   pendingMoves.delete(thread.id);
-  const previousPath = await withThreadContextClearGuard(
+  const landed = await withThreadContextClearGuard(
     thread.id,
-    () =>
+    async () =>
       local
-        ? moveLocalThread(deps, thread, project, local)
-        : cloudroom(deps).moveProject(thread, project.id, (seeded) =>
-            moveRecord(
-              deps,
-              thread,
-              project,
-              null,
-              thread.environmentId,
-              seeded,
-            ),
+        ? { previousPath: await moveLocalThread(deps, thread, project, local), filesPending: false, workspacePath: null }
+        : cloudroom(deps).moveProject(
+            thread,
+            project.id,
+            (seeded) =>
+              moveRecord(
+                deps,
+                thread,
+                project,
+                null,
+                thread.environmentId,
+                seeded,
+              ),
+            followUp,
           ),
     MOVE_BUSY,
   );
   return {
     thread: getThread(deps.db, thread.id) ?? thread,
     moved: true,
-    previousPath,
+    previousPath: landed.previousPath,
+    filesPending: landed.filesPending,
+    workspacePath: landed.workspacePath,
   };
 }
 
@@ -163,9 +188,7 @@ export function installThreadMoves(deps: AppDeps): void {
     await applyPendingThreadMove(deps, threadId);
     await applyPendingThreadWorktreeMove(deps, threadId);
     await applyPendingDirectorySwitchContinue(deps, threadId);
-    await applyPendingThreadTeleport(deps, threadId);
   });
-  installThreadTeleports(deps);
   watchFailedTurnsForWorktreeMoves(deps);
   deps.hub.onThreadChanged((threadId, changes) => {
     if (!changes.includes("status-changed") || !pendingMoves.has(threadId))
@@ -224,6 +247,7 @@ async function applyPendingThreadMove(
       threadId,
       pending.projectId,
       pending.requestedBy,
+      pending.followUp,
     );
   } catch (error) {
     if (error instanceof ApiError && error.body.code === "thread_busy") {

@@ -163,7 +163,7 @@ function seedCloudThread(harness: TestAppHarness, status: "idle" | "active") {
   });
   const moveProject = vi
     .spyOn(cloudroom(harness.deps), "moveProject")
-    .mockResolvedValue(null);
+    .mockResolvedValue({ previousPath: null, fromSession: null, toSession: null, workspacePath: null, filesPending: false });
   return { thread, from, to, moveProject };
 }
 
@@ -446,7 +446,7 @@ describe("thread move", () => {
         entry.switching = true; // As the real move's session restart does.
         switching.resolve();
         await release.promise.finally(() => (entry.switching = false));
-        return null;
+        return { previousPath: null, fromSession: null, toSession: null, workspacePath: null, filesPending: false };
       });
       const pending = move(harness, thread.id, to.id);
       await switching.promise;
@@ -614,6 +614,26 @@ describe("thread move", () => {
 
       expect(moveProject).not.toHaveBeenCalled();
       expect(refusedMoves(harness, thread.id)).toHaveLength(1);
+    });
+  });
+
+  it("keeps Add a folder's file picks with a queued Cloud move", async () => {
+    await withTestHarness(async (harness) => {
+      const { thread, to, moveProject } = seedCloudThread(harness, "active");
+      const picks = ["dashboard-screens.md", "mock-data.json"];
+      let copied: string[] = [];
+      moveProject.mockImplementation(async (_thread: any, _project: any, _prepare: any, landed: any) => {
+        const info = { previousPath: "/code", fromSession: "cr_old", toSession: "cr_new", workspacePath: "/code/keys", filesPending: false };
+        await landed(info);
+        return info;
+      });
+      const queued = await moveThreadToProject(harness.deps, thread.id, to.id, "local", async () => { copied = [...picks]; });
+      expect(queued.moved).toBe(false);
+      expect(copied).toEqual([]);
+      harness.db.update(threads).set({ status: "idle" }).where(eq(threads.id, thread.id)).run();
+      await runQueuedMessageDispatch(harness.deps, { kind: "thread-ready", threadId: thread.id });
+      expect(moveProject).toHaveBeenCalledOnce();
+      expect(copied).toEqual(picks);
     });
   });
 

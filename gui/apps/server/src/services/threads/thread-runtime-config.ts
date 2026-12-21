@@ -3,7 +3,12 @@ import {
   resolveHostEnvironment,
   mergeHostAndProviderEnvironment,
 } from "../hosts/host-environment.js";
-import { getAppSettings, getEnvironment, getHost, getProject } from "@cloudroom/db";
+import {
+  getAppSettings,
+  getEnvironment,
+  getHost,
+  getProject,
+} from "@cloudroom/db";
 import { stripGitUrlCredentials } from "@cloudroom/domain";
 import type {
   DynamicTool,
@@ -48,6 +53,7 @@ import {
   pluginInstructionMaxChars,
   pluginInstructionMetadata,
 } from "./custom-instructions.js";
+import { modesOf, modesSection } from "./thread-modes.js";
 
 // Claude Code's native question tool and the ask-user-question plugin tool
 // share this name, so one setting hides question cards for every provider.
@@ -141,6 +147,9 @@ export async function resolveThreadRuntimeCommandConfig(
     args.environment.hostId,
     args.environment.path,
     args.model,
+    // A slow read must never hand back instructions from before Paul flipped a mode.
+    args.thread.shortMode ?? null,
+    args.thread.leanMode ?? null,
   ]);
   const at = Date.now();
   const read = readThreadRuntimeCommandConfig(deps, args).then((config) => {
@@ -288,7 +297,8 @@ async function readThreadRuntimeCommandConfig(
   const injectedSkillSources = resolveSkillCatalog(deps, {
     projectSkillSources,
     sharedSkillSources: sharedSkills.runtimeSources,
-    pluginSkillSelections: conditionalConfiguration.selectedSkillIdsByPlugin,
+    pluginSkillSelections:
+      conditionalConfiguration.selectedSkillIdsByPlugin,
   }).map((entry) => entry.runtimeSource);
   const dataDirAgentInstructions = readDataDirAgentInstructions(
     deps.logger,
@@ -306,7 +316,7 @@ async function readThreadRuntimeCommandConfig(
   const dynamicTools = dynamicToolContributions.map(
     (contribution) => contribution.tool,
   );
-  const systemPrompt = cloudroomSystemPrompt(deps.db, "local", { uncensored: args.thread.providerId === "uncensored" });
+  const systemPrompt = cloudroomSystemPrompt(deps.db, "local");
   const instructionSections: string[] = systemPrompt ? [systemPrompt] : [];
   for (const contribution of dynamicToolContributions) {
     if (!contribution.instructions) continue;
@@ -333,7 +343,9 @@ async function readThreadRuntimeCommandConfig(
       text = contribution.provider({
         threadId: args.thread.id,
         projectId: args.thread.projectId,
-        pluginMetadata: instructionMetadata.get(contribution.pluginId) ?? EMPTY_PLUGIN_METADATA,
+        pluginMetadata:
+          instructionMetadata.get(contribution.pluginId) ??
+          EMPTY_PLUGIN_METADATA,
       });
     } catch (error) {
       deps.logger.warn(
@@ -373,6 +385,12 @@ async function readThreadRuntimeCommandConfig(
       workspaceAgentInstructions,
     );
   }
+  // Short / Lean go in as their own section, not inside the shared system prompt above: turning that
+  // prompt off in Settings mustn't take Paul's toggles with it. Last, because a toggle he set himself
+  // outranks a default. This config is resolved again for every turn, so a Local thread that restarts or
+  // resumes starts from the modes as they stand now; the message block covers a session already running.
+  const modes = modesSection(modesOf(args.thread));
+  if (modes) instructionSections.push(modes);
   const instructions = instructionSections.join("\n\n");
   const threadStoragePath = await requireLiveThreadStoragePath(deps, {
     hostId: args.environment.hostId,

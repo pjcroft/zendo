@@ -10,17 +10,11 @@ import {
 import { AppLayout } from "./components/layout/AppLayout";
 import { CloudroomAccountPanels } from "./components/CloudroomAccountPanels";
 import { Onboarding } from "./components/Onboarding";
-import { StarPrompt } from "./components/StarPrompt";
 import { StrikeWarning } from "./components/StrikeWarning";
-import { PlanLoops } from "./components/PlanLoops";
 import { Wrapped } from "./components/Wrapped";
-import { LoopCard } from "./components/LoopCard";
 import { MoveToApplicationsPrompt } from "./components/MoveToApplicationsPrompt";
-import { CreditsExplainer } from "./components/CloudQueue";
-import { ActivationChecklist } from "./components/ActivationChecklist";
 import { CornerHost } from "./components/CornerHost";
-import { PartnerCard } from "./components/PartnerCard";
-import { CallTicket } from "./components/CallTicket";
+import { MountedDriveGuardHost } from "./components/dialogs/MountedDriveGuard";
 import { SharedThreadOpener } from "./components/SharedThreadOpener";
 import { InstallAppSheet } from "./components/InstallAppSheet";
 import { AuthCallbackView } from "./views/AuthCallbackView";
@@ -451,17 +445,16 @@ export function App() {
               </Routes>
               <ProviderCliInstallLogDialogHost />
               <CornerHost />
-              <ActivationChecklist />
+              <MountedDriveGuardHost />
               <Onboarding />
               <MoveToApplicationsPrompt />
-              <CreditsExplainer />
-              <PlanLoops />
-              <StarPrompt />
+              {/* Zendo build 65: upstream's sales surface is deleted, not
+                  unmounted -- partner/referral card, 1:1 call ticket, plan
+                  loops dialog, loop discovery, scan card, activation
+                  checklist, star prompt and try-Cloud cards. Wrapped stays:
+                  it is Paul's own local numbers. */}
               <StrikeWarning />
               <Wrapped />
-              <LoopCard />
-              <PartnerCard />
-              <CallTicket />
               <SharedThreadOpener />
               <InstallAppSheet />
               <CloudroomAccountPanels />

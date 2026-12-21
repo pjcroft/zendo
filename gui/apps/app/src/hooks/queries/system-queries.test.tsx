@@ -496,6 +496,36 @@ describe("useSystemExecutionOptions", () => {
     expect(result.current.data).toBeUndefined();
   });
 
+  it("tweak #22: replays the remembered provider list with no models for a provider it lacks", async () => {
+    vi.mocked(sdk.system.executionOptions).mockResolvedValue(CODEX_CATALOG);
+    const first = createQueryClientTestHarness();
+    const warm = renderHook(
+      () =>
+        useSystemExecutionOptions({ hostId: "host-a", providerId: "codex" }),
+      { wrapper: first.wrapper },
+    );
+    await waitFor(() =>
+      expect(warm.result.current.data).toEqual(CODEX_CATALOG),
+    );
+    warm.unmount();
+
+    vi.mocked(sdk.system.executionOptions).mockImplementation(pendingForever);
+    const reload = createQueryClientTestHarness();
+    const { result } = renderHook(
+      () =>
+        useSystemExecutionOptions({
+          hostId: "host-a",
+          providerId: "acp-opencode",
+        }),
+      { wrapper: reload.wrapper },
+    );
+    // The remembered list doesn't contain OpenCode, but the tabs still
+    // paint from it; only the models wait for the fresh response.
+    expect(result.current.isPlaceholderData).toBe(true);
+    expect(result.current.data?.providers).toEqual(CODEX_CATALOG.providers);
+    expect(result.current.data?.models).toEqual([]);
+  });
+
   it("does not preload a catalog that came from a failed probe", async () => {
     vi.mocked(sdk.system.executionOptions).mockResolvedValue({
       ...CODEX_CATALOG,

@@ -12,7 +12,10 @@ import {
   destroyPersistedBrowserViewsForThread,
 } from "@/components/right-panel/tabs/browser-visibility";
 import { collapsedProjectIdsAtom } from "@/components/sidebar/sidebarCollapsedAtoms";
+import { appToast } from "@/components/ui/app-toast";
+import { wasOwnThreadDelete } from "@/lib/own-thread-deletes";
 import { getRootComposeRoutePath } from "@/lib/route-paths";
+import { closePanesForThreadsAtom } from "@/lib/split-layout/atoms";
 import { getDesktopBrowserApi } from "@/lib/room-desktop";
 import { useRouteState } from "../useRouteState";
 
@@ -51,6 +54,7 @@ function isDeletedEnvironmentMessage(
 export function useDeletedResourceRouteOwner(): DeletedResourceRouteChangeHandler {
   const navigate = useNavigate();
   const setCollapsedProjectIdList = useSetAtom(collapsedProjectIdsAtom);
+  const closePanesForThreads = useSetAtom(closePanesForThreadsAtom);
   const { projectId: routeProjectId, threadId: routeThreadId } =
     useRouteState();
 
@@ -81,12 +85,18 @@ export function useDeletedResourceRouteOwner(): DeletedResourceRouteChangeHandle
         desktopBrowser: getDesktopBrowserApi(),
         threadId: deletedThreadId,
       });
-      if (routeThreadId !== deletedThreadId) {
-        return;
+      // Real delete: a thread deleted on another Mac closes here — its panes go, the route leaves
+      // if it was the open one, and a brief notice says why rather than leaving an error where the
+      // conversation was. Paul's own click in this window gets no announcement.
+      const closed = closePanesForThreads([deletedThreadId]);
+      const wasOpen = routeThreadId === deletedThreadId || closed.removedAny;
+      if (routeThreadId === deletedThreadId) {
+        navigate(getRootComposeRoutePath());
       }
-
-      navigate(getRootComposeRoutePath());
+      if (wasOpen && !wasOwnThreadDelete(deletedThreadId)) {
+        appToast.message("That thread was deleted on another Mac");
+      }
     },
-    [navigate, routeProjectId, routeThreadId, setCollapsedProjectIdList],
+    [closePanesForThreads, navigate, routeProjectId, routeThreadId, setCollapsedProjectIdList],
   );
 }

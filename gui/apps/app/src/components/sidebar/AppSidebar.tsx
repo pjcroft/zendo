@@ -57,9 +57,9 @@ import { getRootComposeRoutePath, getThreadRoutePath } from "@/lib/route-paths";
 import { useSetRootComposeIntent } from "@/lib/root-compose-selection";
 import { usePaneContentSplitDrag } from "./usePaneContentSplitDrag";
 import { MacAccessChip } from "./MacAccessChip";
+import { BrowserTargetSwitch } from "./BrowserTargetSwitch";
 import { SidebarArchived } from "./SidebarArchived";
 import { ViewingMacBar } from "@/components/settings/YourComputers";
-import { CloudCapacityChip, CloudQueueChip, PlanCard } from "@/components/CloudQueue";
 import {
   EMPTY_SIDEBAR_THREAD_SHORTCUT_KEYS,
   getSidebarThreadNavigationTargets,
@@ -766,7 +766,6 @@ export function AppSidebar({
           onDismiss={pluginSidebarFooter.dismiss}
         />
         <div ref={cardsRef} className="empty:hidden" />
-        <PlanCard />
         {isCompactCustomizeModeActive ? null : (
           <SidebarArchived
             cardOpen={pluginSidebarFooter.activeKey !== null}
@@ -774,6 +773,7 @@ export function AppSidebar({
             onNavigate={closeOnMobile}
           />
         )}
+        {isCompactCustomizeModeActive ? null : <BrowserTargetSwitch />}
         <SidebarMenu className="flex-row flex-wrap-reverse items-center gap-1">
           <PluginSidebarFooterItems
             activeDisclosureKey={pluginSidebarFooter.activeKey}
@@ -801,8 +801,6 @@ export function AppSidebar({
             onNavigate={closeOnMobile}
           />
           <SidebarUpdatesBadge onNavigate={closeOnMobile} />
-          <CloudQueueChip />
-          <CloudCapacityChip />
           <MacAccessChip hidden={isHiddenHostedBody} />
         </SidebarMenu>
       </SidebarFooter>

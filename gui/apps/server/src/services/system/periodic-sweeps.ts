@@ -59,6 +59,7 @@ import {
 import {
   finalizeStoppedThread,
   hasLiveThreadStartInFlight,
+  purgeLegacyDeletedThread,
   requestThreadStorageDeletion,
 } from "../threads/thread-lifecycle.js";
 import { advanceThreadProvisioning } from "../threads/thread-provisioning.js";
@@ -360,14 +361,26 @@ async function runThreadProvisioningOrphanCleanupSweep(
     .where(isNotNull(threads.deletedAt))
     .all();
   for (const thread of deletedThreads) {
-    if (thread.storageDeletedAt !== null) {
-      finalizeStoppedThread(deps, { threadId: thread.id });
+    // A row deleted before delete was real still holds its conversation. Purging it here keeps a
+    // skeleton only while the daemon owes a storage confirmation, and that confirmation is exactly
+    // what the retry below asks for. Already-blank skeletons pass through cheaply.
+    await purgeLegacyDeletedThread(deps, thread.id).catch((error) => {
+      deps.logger.warn({ err: error, threadId: thread.id }, "A deleted thread's content could not be purged");
+    });
+    const remaining = deps.db
+      .select({ environmentId: threads.environmentId, id: threads.id, storageDeletedAt: threads.storageDeletedAt })
+      .from(threads)
+      .where(eq(threads.id, thread.id))
+      .get();
+    if (!remaining) continue;
+    if (remaining.storageDeletedAt !== null) {
+      finalizeStoppedThread(deps, { threadId: remaining.id });
       continue;
     }
-    const environment = thread.environmentId
-      ? getEnvironment(deps.db, thread.environmentId)
+    const environment = remaining.environmentId
+      ? getEnvironment(deps.db, remaining.environmentId)
       : null;
-    requestThreadStorageDeletion(deps, thread, environment);
+    requestThreadStorageDeletion(deps, remaining, environment);
   }
 }
 

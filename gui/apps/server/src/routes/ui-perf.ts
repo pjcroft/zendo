@@ -27,6 +27,10 @@ const uiPerfBatchSchema = z
               "top_right_window_drag",
               "thread_scroll_jump",
               "thread_scroll_event",
+              "plugin_frontend_reconcile",
+              "plugin_frontend_reconcile_start",
+              "plugin_frontend_load",
+              "plugin_frontend_watchdog",
             ]),
             ms: boundedInt(3_600_000),
             threadId: z.string().max(64).optional(),
@@ -39,6 +43,13 @@ const uiPerfBatchSchema = z
             kept: boundedInt(64).optional(),
             panel: z.string().max(48).optional(),
             wsMsgs: boundedInt(1_000_000).optional(),
+            // Build 56: a proper field, not a detail string, so the log
+            // stays queryable. Keys are capped the same way the renderer
+            // caps them (64 types plus an overflow bucket).
+            wsByType: z
+              .record(z.string().min(1).max(160), boundedInt(1_000_000))
+              .refine((value) => Object.keys(value).length <= 65)
+              .optional(),
             uptimeMin: boundedInt(1_000_000).optional(),
             freezeCount: boundedInt(100_000).optional(),
             maxFreezeMs: boundedInt(3_600_000).optional(),
@@ -92,6 +103,14 @@ export function registerUiPerfRoutes(app: Hono, deps: AppDeps): void {
     const surface = resolveRequestAppSurface(context);
     for (const entry of batch.data.entries) {
       deps.logger.info({ ...entry, surface }, "UI perf");
+      if (entry.metric === "ui_health") {
+        // The hub's own per-type counts beside the renderer's: received
+        // names the loud emitter, sent proves what coalescing kept off
+        // the socket.
+        const hubBroadcasts = deps.hub.takeBroadcastCounts();
+        if (Object.keys(hubBroadcasts).length > 0)
+          deps.logger.info({ hubBroadcasts }, "Hub broadcasts");
+      }
       if (entry.metric === "app_ready") reportAppReady();
       const sample = uiHealthSample(entry);
       if (sample) deps.telemetry.recordUiHealth(sample);

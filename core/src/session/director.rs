@@ -44,7 +44,7 @@ async fn director(
     let Some(api) = &m.history.api else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Run room-cli director from a Cloudroom cloud thread",
+            "Run room-cli director from a Zendo cloud thread",
         ));
     };
     api.post_waking("director", &json!({"argv": input.argv, "session": session}))
@@ -57,7 +57,7 @@ async fn director(
             ),
             error => fail(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("Could not reach Cloudroom: {error}"),
+                &format!("Could not reach Zendo: {error}"),
             ),
         })
 }

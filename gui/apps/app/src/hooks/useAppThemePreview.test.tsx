@@ -20,6 +20,7 @@ function customTheme(themeId: string, customCss: string): AppTheme {
     themeId,
     customCss,
     faviconColor: "default",
+    font: "default",
     resolvedCodeTheme: defaultResolvedCodeTheme,
   };
 }

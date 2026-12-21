@@ -108,6 +108,7 @@ export const EXTENDED_ICON_NAMES = [
   "Plug02",
   "Plus",
   "Puzzle",
+  "Quill",
   "Repeat",
   "RotateCcw",
   "Rows2",

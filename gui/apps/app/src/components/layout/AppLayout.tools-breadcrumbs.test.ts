@@ -9,9 +9,10 @@ import {
 
 describe("resolveToolsBreadcrumbs", () => {
   it("includes the selected collection tab", () => {
+    // War Room tweak #12: the skills root is always "My skills" now.
     expect(resolveToolsBreadcrumbs("/skills")).toEqual([
       { label: "Skills", to: "/skills" },
-      { label: "Browse" },
+      { label: "My skills" },
     ]);
     expect(resolveToolsBreadcrumbs("/skills", "?view=library")).toEqual([
       { label: "Skills", to: "/skills" },
@@ -31,10 +32,10 @@ describe("resolveToolsBreadcrumbs", () => {
     ]);
   });
 
-  it("resolves the Skills registry path as Browse", () => {
+  it("resolves the Skills registry path as My skills (tweak #12)", () => {
     expect(resolveToolsBreadcrumbs("/skills/registry")).toEqual([
       { label: "Skills", to: "/skills" },
-      { label: "Browse" },
+      { label: "My skills" },
     ]);
   });
 

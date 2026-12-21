@@ -1,5 +1,5 @@
 import { useGitlabConnection } from "@/hooks/useGitlabConnection";
-import { COMPUTER, COMPUTER_TITLE, defaultExperiments } from "@cloudroom/domain";
+import { COMPUTER, COMPUTER_TITLE } from "@cloudroom/domain";
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CloudEnvironment, CloudEnvironmentChange, CloudGithubAccountSummary, CloudSkillsChange, CloudSkillsSource } from "@cloudroom/sdk/browser";
@@ -10,9 +10,7 @@ import { Input } from "@cloudroom/shared-ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@cloudroom/shared-ui/popover";
 import { Switch } from "@cloudroom/shared-ui/switch";
 import { Textarea } from "@cloudroom/shared-ui/textarea";
-import { useUpdateExperiments } from "@/hooks/mutations/settings-mutations";
 import { useCloudroomAccount, useSetCopyLogins } from "@/hooks/queries/cloudroom-queries";
-import { useSystemConfig } from "@/hooks/queries/system-queries";
 import { sdk } from "@/lib/sdk";
 import { copyToClipboardWithToast } from "@/lib/clipboard";
 import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
@@ -161,7 +159,6 @@ export function CloudEnvironmentSettingsSection() {
           <SetupScriptCard key={`setup-${envKey}`} setup={data.setup} keys={data.variables.map((variable) => variable.name)} onSave={(setup) => scopedChange({ action: "setup", setup })} />
           <CommitEmailCard key={`email-${envKey}`} email={data.commitEmail} onSave={(email) => scopedChange({ action: "commitEmail", email })} />
           <CommitSigningCard key={`sign-${envKey}`} signing={data.commitSigning} onChange={(mode) => scopedChange({ action: "commitSigning", mode })} />
-          {!selectedEnvId && <CloudSuggestionsCard />}
         </>
       )}
       {update.error && (
@@ -1146,37 +1143,7 @@ function CommitEmailCard({ email, onSave }: { email: string; onSave: (email: str
   );
 }
 
-/** Off switch for laptop hints (docs/scopes/laptop-hints.md). Keeps the persisted hideLaptopHints key. */
-function CloudSuggestionsCard() {
-  const config = useSystemConfig();
-  const updateExperiments = useUpdateExperiments();
-  const experiments = config.data?.experiments ?? defaultExperiments;
-  const enabled = !experiments.hideLaptopHints;
-  return (
-    <Card
-      icon="Cloud"
-      title="Cloud suggestions"
-      description={`Suggest Cloud when your ${COMPUTER} is low on battery, memory, or disk, or the internet is patchy.`}
-      action={
-        <Switch
-          aria-label="Cloud suggestions"
-          className={SWITCH_MOTION}
-          checked={enabled}
-          disabled={config.data === undefined || updateExperiments.isPending}
-          onCheckedChange={(on) =>
-            updateExperiments.mutate({ ...experiments, hideLaptopHints: !on })
-          }
-        />
-      }
-    >
-      {updateExperiments.error && (
-        <p role="alert" className="border-t border-border px-4 py-3 text-xs text-destructive-text">
-          {errorText(updateExperiments.error)}
-        </p>
-      )}
-    </Card>
-  );
-}
+// Build 65: the Cloud suggestions switch went with the hints themselves.
 
 const GITHUB_NEW_SSH_KEY_URL = "https://github.com/settings/ssh/new";
 const GITLAB_SSH_KEYS_URL = "https://gitlab.com/-/user_settings/ssh_keys";

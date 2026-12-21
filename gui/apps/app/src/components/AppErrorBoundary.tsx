@@ -68,7 +68,7 @@ export class AppErrorBoundary extends Component<
               className="mt-4 w-full cursor-pointer rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground"
               onClick={() => window.location.reload()}
             >
-              Reload Cloudroom
+              Reload Zendo
             </button>
             <button
               type="button"
@@ -98,7 +98,7 @@ export class AppErrorBoundary extends Component<
       <div className="flex h-dvh w-full items-center justify-center bg-background p-6 text-foreground">
         <div className="w-full max-w-md rounded-lg border border-border bg-card p-6">
           <h1 className="text-base font-medium">
-            Cloudroom hit an error and stopped
+            Zendo hit an error and stopped
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Reloading is safe. Your threads and drafts are kept.
@@ -116,7 +116,7 @@ export class AppErrorBoundary extends Component<
             className="mt-4 w-full cursor-pointer rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground"
             onClick={() => window.location.reload()}
           >
-            Reload Cloudroom
+            Reload Zendo
           </button>
           <div className="mt-3 flex justify-center">
             <FixPrompt prompt={prompt} />

@@ -52,6 +52,7 @@ import {
   ROOM_DESKTOP_FOCUS_WINDOW_CHANNEL,
   ROOM_DESKTOP_SET_BADGE_COUNT_CHANNEL,
 } from "./desktop-update-ipc.js";
+import { ROOM_DESKTOP_TRANSCRIBE_LOCAL_WHISPER_CHANNEL } from "./desktop-whisper-ipc.js";
 import {
   ROOM_DESKTOP_BROWSER_ATTACH_CHANNEL,
   ROOM_DESKTOP_BROWSER_TARGET_CHANNEL,
@@ -103,7 +104,7 @@ import {
   getDesktopVersion,
   resolveRoomDesktopPlatform,
 } from "./desktop-platform.js";
-import { STARTUP_RETRY_CHANNEL } from "./local-view.js";
+import { RECOVERY_OPEN_LOGS_CHANNEL, RECOVERY_RETRY_CHANNEL, STARTUP_RETRY_CHANNEL } from "./local-view.js";
 
 function createInitialDesktopInfo(): RoomDesktopInfo {
   return {
@@ -432,6 +433,14 @@ const roomDesktopApi: RoomDesktopApi = {
         typeof result === "boolean" ? result : (currentInfo.openAtLogin ?? false),
       );
   },
+  // War Room tweak #10: on-device Whisper transcription (bundled engine).
+  async transcribeLocalWhisper(request) {
+    const payload: unknown = await ipcRenderer.invoke(
+      ROOM_DESKTOP_TRANSCRIBE_LOCAL_WHISPER_CHANNEL,
+      request,
+    );
+    return z.object({ text: z.string() }).parse(payload);
+  },
   onChange(listener: RoomDesktopInfoChangeHandler): RoomDesktopInfoUnsubscribe {
     return addListener(listeners, listener);
   },
@@ -615,6 +624,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       .querySelector('[data-testid="room-startup-retry"]')
       ?.addEventListener("click", () => {
         ipcRenderer.send(STARTUP_RETRY_CHANNEL);
+      });
+    document
+      .querySelector('[data-testid="room-recovery-try-again"]')
+      ?.addEventListener("click", () => {
+        ipcRenderer.send(RECOVERY_RETRY_CHANNEL);
+      });
+    document
+      .querySelector('[data-testid="room-recovery-open-logs"]')
+      ?.addEventListener("click", () => {
+        ipcRenderer.send(RECOVERY_OPEN_LOGS_CHANNEL);
       });
   });
 }

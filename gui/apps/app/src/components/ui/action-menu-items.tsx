@@ -1,10 +1,12 @@
 import type { ReactElement, ReactNode } from "react";
 import { Icon, type IconName } from "@cloudroom/shared-ui/icon";
 import {
+  ContextMenuCheckboxItem,
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@cloudroom/shared-ui/context-menu";
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@cloudroom/shared-ui/dropdown-menu";
@@ -72,5 +74,35 @@ export function ActionMenuSeparator({ surface }: ActionMenuSeparatorProps) {
     <ContextMenuSeparator />
   ) : (
     <DropdownMenuSeparator />
+  );
+}
+
+interface ActionMenuCheckboxItemProps {
+  children: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  surface: ActionMenuSurface;
+}
+
+/** A checkable row on either surface. Selecting it keeps the menu open, so both of a pair can be set in
+ *  one visit. */
+export function ActionMenuCheckboxItem({
+  children,
+  checked,
+  disabled,
+  onCheckedChange,
+  surface,
+}: ActionMenuCheckboxItemProps) {
+  const props = {
+    checked,
+    disabled,
+    onCheckedChange,
+    onSelect: (event: Event) => event.preventDefault(),
+  };
+  return surface === "context" ? (
+    <ContextMenuCheckboxItem {...props}>{children}</ContextMenuCheckboxItem>
+  ) : (
+    <DropdownMenuCheckboxItem {...props}>{children}</DropdownMenuCheckboxItem>
   );
 }

@@ -1,4 +1,3 @@
-import { COMPUTER_TITLE } from "@cloudroom/domain";
 import { useEffect } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useLocation } from "react-router";
@@ -60,7 +59,7 @@ const DEEPAPI_SEARCH_ENTRIES = entries("general", "DeepAPI", [
 const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...entries("general", "Startup", [
     [
-      "Open Cloudroom on login",
+      "Open Zendo on login",
       "startup boot launch auto start autostart login item restart",
     ],
   ]),
@@ -78,7 +77,7 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...entries("general", "Git", [
     ["New branch prefix", "branch name worktree"],
   ]),
-  ...entries("general", "Skills", [["Cloudroom CLI skills", "install agents"]]),
+  ...entries("general", "Skills", [["Zendo CLI skills", "install agents"]]),
   ...entries("general", "Thread naming", [
     ["Thread naming", "title rename name"],
     ["Model", "thread naming llm harness provider fallback"],
@@ -98,11 +97,16 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...entries("general", "Voice Input", [
     ["Voice Input", "dictation speech talk"],
     ["Microphone", "mic audio dictation voice"],
+    ["Transcription service", "speaches whisper self-hosted endpoint model speech to text engine on-device offline local built-in mac"],
+    ["gpu-box wake service", "wake-on-lan wol wake gpu-box sleep qwen token warroom server"],
+  ]),
+  ...entries("general", "Receipts", [
+    ["Receipts", "receipt thread summary cost files changed commands"],
+    ["Receipts service", "warroom server token url receipts"],
   ]),
   ...entries("general", "Privacy & diagnostics", [
     ["Streamer mode", "hide secrets screen share recording privacy"],
-    ["Share usage data and setup errors", "telemetry analytics privacy"],
-    ["Send agent feedback", "bug reports privacy"],
+    ["Usage data stays here", "telemetry analytics privacy tracking"],
     ["Show diagnostic events", "debug logs errors"],
   ]),
   ...entries("general", "About", [
@@ -117,7 +121,8 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...entries("custom-instructions", undefined, [
     ["Custom instructions", "agents.md prompt rules"],
   ]),
-  ...entries("connect", undefined, [["Cloudroom Connect", "phone mobile remote"]]),
+  // War Room tweak #11: no settings-search entry for Cloudroom Connect —
+  // the plugin is retired (see builtin-registry.ts) and its page is gone.
   ...entries("browser", undefined, [
     [
       "Browser control",
@@ -150,7 +155,7 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["Diffs", "changes renderer"],
     ["Theme", "dark mode light mode system color scheme"],
     ["Corners", "rounded sharp radius"],
-    ["Show Cloudroom name", "logo brand wordmark title top bar video"],
+    ["Show Zendo name", "logo brand wordmark title top bar video"],
     ["Project logos", "project icon favicon logo picker menu image"],
     ["Palette", "colors custom theme"],
     ["Favicon color", "icon dock tab"],
@@ -183,23 +188,16 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["Not installed", "install add agent cli harness provider"],
     ["Collapse finished turns", "timeline"],
   ]),
+  ...entries("openrouter-models", undefined, [
+    ["OpenRouter models", "openrouter models pi picker curate select allowlist catalogue catalog"],
+  ]),
   ...entries("defaults", "Defaults", [
     ["Starting machine", "cloud local last used new thread"],
     ["Remove AI co-authors", "git commit co-authored-by attribution claude cursor"],
     ["Show Ultra effort levels", "ultracode ultra reasoning effort thinking parallel agents codex claude"],
   ]),
-  ...entries("cloud-environment", "Cloud environment", [
-    ["Auth my agents in the cloud automatically", "copy logins claude codex auth credentials mac"],
-    ["GitHub", "account token gh push pr"],
-    ["API keys", "secrets environment variables env tokens"],
-    ["Skills", "cloud skills"],
-    ["MCP servers", "mcp tools model context protocol cloud"],
-    ["GitHub repos", "clone repositories sandbox"],
-    ["Setup script", "install sandbox startup cli clis tools"],
-    ["Commit email", "git author email private noreply github work company commits"],
-    ["Commit signing", "git sign ssh gpg verified commits signature key"],
-    ["Cloud suggestions", "laptop hints battery memory disk internet nudge hide"],
-  ]),
+  // War Room tweak #3: no search entries for the hidden cloud-environment
+  // page (see settings-sections.ts). Restore together with the nav item.
   ...entries("auto-delete", "Auto-delete", [
     ["Delete unused cloud threads after", "retention delete old cloud threads sessions history days year never"],
   ]),
@@ -213,13 +211,13 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...entries("import", undefined, [["Import chats", "history migrate conductor export"]]),
   ...entries("export", undefined, [["Export chats", "history backup download markdown json"]]),
   ...entries("archived", undefined, [["Archived threads", "restore unarchive"]]),
-  ...entries("account", undefined, [
-    ["Cloudroom account", "sign in login email account sign out"],
-    ["Plan & billing", "billing plan subscription invoices upgrade pro ultra payment cloud credits buy packs"],
-    ["Connected", "github claude code codex logins connected"],
-    ["Partner program", "refer referral affiliate partner 40% earn commission link invite friend share"],
-    ["Or connect your own Core", "self-hosted core url api token server"],
-  ]),
+  // War Room tweak #13: no search entries for the account / leaderboard /
+  // referrals pages — they left the settings nav with the Account tab
+  // (see settings-sections.ts), and entries for pages outside the nav
+  // groups are dropped by buildDocuments anyway. The one load-bearing
+  // entry from the old Account tab, "Connect your own Core", moved to the
+  // Analytics page, where the form now lives (CoreConnectionSettingsSection).
+  // Restore together with the nav group.
   ...entries("analytics", undefined, [
     ["Cloud Credits", "analytics usage credits used when hour by hour threads wave busiest day left"],
     ["Agent hours", "analytics agents working hours time leverage local cloud your hours"],
@@ -228,22 +226,10 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["Prompts", "analytics prompts hours of the week streak busiest hour punch card"],
     ["Skills", "analytics stats usage most used least used skill runs ridgeline"],
     ["Trajectory", "analytics trajectory pace burn rate plan limits claude antigravity codex reset forecast"],
+    ["Core connection", "connect your own core self-hosted core url api token server disconnect"],
   ]),
-  ...entries("leaderboard", undefined, [
-    ["Leaderboard", "rank ranking builders top standing streak agent hours anonymous public"],
-  ]),
-  ...entries("referrals", undefined, [
-    ["Refer a friend, earn 40% for life", "affiliate partner program referral link earn 40% payouts dub commissions"],
-    ["Auto-credit Monthly Wrapped", "referral affiliate wrapped share x link"],
-  ]),
-  ...entries("machines", undefined, [
-    [`${COMPUTER_TITLE} access`, "mac computer access cloud agents permission full read-only ask off"],
-    ["Switch Mac", "switch open another mac computer you're looking at other macs remote"],
-    ["Run threads on", "machines mac computer devices rename vps server cloud where agents run"],
-    ["Connection method", "ssh remote machine access"],
-    ["Server address", "url host remote"],
-    ["Machine environment", "environment variables path gh_token shell"],
-  ]),
+  // War Room tweak #3: no search entries for the hidden machines page
+  // (see settings-sections.ts). Restore together with the nav item.
   ...entries("marketplaces", undefined, [
     ["Plugin marketplaces", "extensions add store"],
   ]),

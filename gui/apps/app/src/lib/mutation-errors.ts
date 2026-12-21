@@ -2,6 +2,7 @@ import { extractErrorMessage, toRecord } from "@cloudroom/core-ui";
 import { RoomHttpError } from "@cloudroom/sdk/browser";
 import { appToast } from "@/components/ui/app-toast";
 import { HttpError } from "./api";
+import { plainErrorMessage } from "./plain-error";
 import {
   describeLifecycleError,
   formatLifecycleErrorDescription,
@@ -51,6 +52,38 @@ export function isDefiniteRejection(error: unknown): boolean {
     (error instanceof HttpError || error instanceof RoomHttpError) &&
     PRE_SAVE_REJECTION_STATUSES.has(error.status)
   );
+}
+
+export interface CloudReceiptFailure {
+  state: "failed" | "unknown" | "unknown_after_restart";
+  error?: string;
+}
+
+const CLOUD_RECEIPT_FAILURE_STATES: ReadonlySet<string> = new Set([
+  "failed",
+  "unknown",
+  "unknown_after_restart",
+]);
+
+/**
+ * A Cloud prompt the core took but whose turn then failed or was lost mid-flight: the receipt's
+ * settled state and the core's own error text, when the server sent them in the error details.
+ * Anything else (a refusal, a network drop, an older server) is not a receipt failure.
+ */
+export function cloudReceiptFailure(error: unknown): CloudReceiptFailure | undefined {
+  if (!(error instanceof HttpError || error instanceof RoomHttpError)) return undefined;
+  if (error.code !== "cloudroom_command_failed") return undefined;
+  const details = toRecord(toRecord(error.body)?.details);
+  const state = details?.state;
+  if (typeof state !== "string" || !CLOUD_RECEIPT_FAILURE_STATES.has(state)) return undefined;
+  const text =
+    typeof details?.error === "string" && details.error.trim()
+      ? details.error.trim()
+      : undefined;
+  return {
+    state: state as CloudReceiptFailure["state"],
+    ...(text ? { error: text } : {}),
+  };
 }
 
 export function isNetworkTransportError(error: unknown): boolean {
@@ -117,6 +150,62 @@ function getHttpErrorMessage(error: HttpError | RoomHttpError): string | null {
   return strippedMessage.length > 0 ? strippedMessage : null;
 }
 
+/**
+ * Sign-in failures, in plain words. A provider behind the server answering
+ * 401 reaches the app as a 502 `ai_service_auth_required` carrying the
+ * provider's raw text ("Codex auth file not found at …"), and a bare 401
+ * says only "Unauthorized" — neither tells the user the one thing to do.
+ * Keyed off the error code, not the status alone: plenty of 403s aren't
+ * sign-in at all (thread access, a human-click requirement), and calling
+ * those a sign-in problem would be its own mislabel. The server names the
+ * service in `details.serviceId` when it knows it; guidance the server
+ * already wrote well (the voice-transcription sign-in message) stays.
+ */
+const AUTH_ERROR_CODES = new Set([
+  "ai_service_auth_required",
+  "auth_required",
+  "authentication_failed",
+  "desktop_signed_out",
+  "inactive_session",
+  "unauthorized",
+]);
+const AUTH_SERVICE_NAMES: Record<string, string> = {
+  codex: "Codex",
+  "claude-code": "Claude Code",
+};
+const ACTIONABLE_AUTH_MESSAGE = /\bsign in\b|\blog in\b|\bconnect\b[^.]*\bsettings\b/iu;
+/** A 401 that says nothing else. One with a real message (a plugin token, say) keeps it. */
+const BARE_AUTH_MESSAGE =
+  /^(?:unauthorized|authentication failed|not authenticated|session is not active|request failed)\.?$/iu;
+
+function getAuthErrorMessage(
+  error: HttpError | RoomHttpError,
+): string | null {
+  const body = toRecord(error.body);
+  const code =
+    error.code ?? (typeof body?.code === "string" ? body.code : null);
+  const message = getHttpErrorMessage(error);
+  if (
+    !AUTH_ERROR_CODES.has(code ?? "") &&
+    !(
+      error.status === 401 &&
+      (message === null || BARE_AUTH_MESSAGE.test(message))
+    )
+  ) {
+    return null;
+  }
+  const details = toRecord(body?.details);
+  const serviceId =
+    typeof details?.serviceId === "string" ? details.serviceId : null;
+  if (serviceId) {
+    const name = AUTH_SERVICE_NAMES[serviceId] ?? serviceId;
+    return `${name} needs sign-in. Connect it in Settings → Agents, then try again.`;
+  }
+  return message && ACTIONABLE_AUTH_MESSAGE.test(message)
+    ? message
+    : "Sign-in is needed. Sign in again, then try again.";
+}
+
 export function getMutationErrorMeta(
   value: MutationErrorMetaInput,
 ): MutationErrorMeta {
@@ -143,6 +232,39 @@ export function getMutationErrorMeta(
   };
 }
 
+// War Room tweak #22 (Fix 5): the generic "Could not reach the server"
+// toast hides the one fact that matters — what actually failed. Whenever
+// a failure is mapped to that text, log the original error (name,
+// message, cause, status/code when the error carries them) so the next
+// report can be diagnosed from the log instead of guessed at. Fetch-level
+// failures carry no URL or elapsed time by the time they reach this
+// mapper; what is logged is everything the error itself knows. Logging
+// only: the mapped message and all retry behaviour are unchanged.
+function logGenericNetworkError(
+  error: unknown,
+  fallbackMessage: string,
+): void {
+  const record = toRecord(error);
+  const cause = record?.cause;
+  const causeRecord = toRecord(cause);
+  console.error("[warroom] mutation failed with a network transport error", {
+    fallbackMessage,
+    name:
+      typeof record?.name === "string" ? record.name : typeof error,
+    message:
+      typeof record?.message === "string" ? record.message : String(error),
+    cause: causeRecord
+      ? {
+          name: causeRecord.name,
+          message: causeRecord.message,
+          code: causeRecord.code,
+        }
+      : (cause ?? null),
+    status: record?.status ?? null,
+    code: record?.code ?? null,
+  });
+}
+
 export function getMutationErrorMessage({
   error,
   fallbackMessage,
@@ -156,11 +278,14 @@ export function getMutationErrorMessage({
     return formatLifecycleErrorDescription(lifecycleErrorDescription);
   }
 
+  // The server answered, so this is never "could not reach the server" —
+  // that text stays reserved for a fetch that didn't land at all, below.
   if (error instanceof HttpError || error instanceof RoomHttpError) {
-    return getHttpErrorMessage(error) ?? fallbackMessage;
+    return getAuthErrorMessage(error) ?? getHttpErrorMessage(error) ?? fallbackMessage;
   }
 
   if (isNetworkTransportError(error)) {
+    logGenericNetworkError(error, fallbackMessage);
     return NETWORK_TRANSPORT_ERROR_MESSAGE;
   }
 
@@ -209,11 +334,11 @@ export function showMutationErrorToast({
     return;
   }
 
-  const message = getMutationErrorMessage({
-    error,
+  // A toast is the last place a raw spawn failure should surface.
+  const message = plainErrorMessage(
+    getMutationErrorMessage({ error, fallbackMessage, lifecycleOperation }),
     fallbackMessage,
-    lifecycleOperation,
-  }).replace(TRAILING_PERIOD_PATTERN, "");
+  ).replace(TRAILING_PERIOD_PATTERN, "");
   if (message === GENERIC_REQUEST_FAILED_MESSAGE) {
     appToast.error("Request failed", {
       description: "Please try again",

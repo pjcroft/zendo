@@ -1,5 +1,9 @@
 import { memo } from "react";
-import type { PermissionMode, ReasoningLevel, ServiceTier } from "@cloudroom/domain";
+import type {
+  PermissionMode,
+  ReasoningLevel,
+  ServiceTier,
+} from "@cloudroom/domain";
 import type {
   SystemExecutionOptionsModelLoadError,
   SystemExecutionOptionsQuery,
@@ -8,10 +12,15 @@ import { formatModelLabel } from "@/hooks/useThreadCreationOptions";
 import {
   ModelReasoningPicker,
   type ModelReasoningPickerSelection,
+  type ThreadModesConfig,
 } from "@/components/pickers/ModelReasoningPicker";
 import { type PickerOption } from "@/components/pickers/OptionPicker";
-import type { ModelPickerOption } from "@/components/pickers/model-picker-option";
+import type {
+  ModelPickerOption,
+  ModelPreviewCatalogLookup,
+} from "@/components/pickers/model-picker-option";
 import type { ProviderPickerOption } from "@/components/pickers/model-brand-prefix";
+import { macIsOff } from "@/cloud/cloud-mode";
 
 interface ExecutionProviderConfig {
   options?: readonly ProviderPickerOption[];
@@ -58,6 +67,9 @@ export interface ExecutionPermissionConfig {
 
 export interface ExecutionControlsProps {
   providerRouting?: SystemExecutionOptionsQuery;
+  /** War Room tweak #15: forwarded to the picker — caller-supplied
+   * preview catalogues (a Cloud thread's Core models per harness). */
+  previewCatalogForProvider?: ModelPreviewCatalogLookup;
   provider: ExecutionProviderConfig;
   model: ExecutionModelConfig;
   serviceTier?: ExecutionServiceTierConfig;
@@ -65,16 +77,24 @@ export interface ExecutionControlsProps {
   // An existing thread's picker reports every pick with its provider (ADR 0211).
   onSelectModel?: (selection: ModelReasoningPickerSelection) => void;
   // Switches provider and model in one step; used by /opus and /astra.
-  selectModel?: (selection: { providerId: string; model: string }) => void | Promise<void>;
+  selectModel?: (selection: {
+    providerId: string;
+    model: string;
+  }) => void | Promise<void>;
   disabled?: boolean;
   switching?: boolean;
   lockModelSelection?: boolean;
   hideLocalOnly?: boolean;
+  /** Short / Lean for the thread this composer sends to, when it has one. */
+  modes?: ThreadModesConfig;
 }
+
+export type { ThreadModesConfig };
 
 export const ExecutionControls = memo(function ExecutionControls({
   provider,
   providerRouting,
+  previewCatalogForProvider,
   model,
   serviceTier,
   reasoning,
@@ -83,7 +103,11 @@ export const ExecutionControls = memo(function ExecutionControls({
   switching,
   lockModelSelection,
   hideLocalOnly,
+  modes,
 }: ExecutionControlsProps) {
+  // Mac-off mode can't save a thread or project update and starts threads straight on the website, so a
+  // switch there would look like it worked and change nothing. Hide both until a Mac is back.
+  const shownModes = macIsOff() ? undefined : modes;
   const handleServiceTierChange = serviceTier?.onChange ?? (() => {});
   const selectedProviderId = provider.selectedId ?? "";
 
@@ -107,6 +131,7 @@ export const ExecutionControls = memo(function ExecutionControls({
         <ModelReasoningPicker
           providerOptions={provider.options ?? []}
           providerRouting={providerRouting}
+          previewCatalogForProvider={previewCatalogForProvider}
           selectedProviderId={selectedProviderId}
           onSelectedProviderChange={provider.onChange}
           hasMultipleProviders={provider.hasMultiple ?? false}
@@ -133,7 +158,20 @@ export const ExecutionControls = memo(function ExecutionControls({
           lockModelSelection={lockModelSelection}
           hideLocalOnly={hideLocalOnly}
           onSelectModel={onSelectModel}
+          modes={shownModes}
         />
+      ) : null}
+      {/* What's on, without opening the picker to find out. Nothing shows when both are off, which is
+          also every thread from before the toggles. */}
+      {shownModes && (shownModes.short || shownModes.lean) ? (
+        <span
+          className="shrink-0 select-none rounded-full bg-foreground/5 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+          title={`This thread is ${[shownModes.short ? "Short" : null, shownModes.lean ? "Lean" : null].filter(Boolean).join(" and ")}. Change it in the model picker.`}
+        >
+          {[shownModes.short ? "Short" : null, shownModes.lean ? "Lean" : null]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
       ) : null}
     </>
   );

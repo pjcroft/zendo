@@ -26,9 +26,11 @@ import {
   useUpdateThread,
 } from "@/hooks/mutations/thread-state-mutations";
 import { sdk } from "@/lib/sdk";
+import { retryTransient } from "@/lib/retry-transient";
 import { useRouteState } from "@/hooks/useRouteState";
 import { useDialogState } from "@/hooks/useDialogState";
 import { showMutationErrorToast } from "@/lib/mutation-errors";
+import { noteOwnThreadDelete } from "@/lib/own-thread-deletes";
 import { getThreadDisplayTitle } from "@/lib/thread-title";
 import {
   ThreadRenameDialog,
@@ -227,14 +229,30 @@ export function ThreadActionsProvider({
       signal: AbortSignal,
     ): Promise<ThreadActionContext | null> => {
       try {
-        const childSummary = await sdk.threads.childSummary({
-          signal,
-          threadId: thread.id,
-        });
+        // War Room tweak #46: this read gates the delete dialog, and a
+        // raw transport blip ("Failed to fetch" while the server is in
+        // fact up) failed the whole delete into a "Could not reach the
+        // server" toast. childSummary is a plain idempotent read, so
+        // it rides a transient-retry budget — transportAttempts kept
+        // shorter than thread creation's, so a truly-down server
+        // surfaces its error in seconds rather than ~15 s; an abort
+        // still stops it (retryTransient never retries an AbortError,
+        // and the catch below stays silent once aborted).
+        const childSummary = await retryTransient(
+          () =>
+            sdk.threads.childSummary({
+              signal,
+              threadId: thread.id,
+            }),
+          3,
+          undefined,
+          { transportAttempts: 3, timeoutRetries: 1 },
+        );
         if (signal.aborted) return null;
 
         return {
-          childThreadCount: childSummary?.nonDeletedChildCount ?? 0,
+          // Everything delete would take, not just direct children; an older server only knows the direct count.
+          childThreadCount: childSummary?.descendantCount ?? childSummary?.nonDeletedChildCount ?? 0,
         };
       } catch (error) {
         if (signal.aborted) return null;
@@ -274,6 +292,7 @@ export function ThreadActionsProvider({
       closeDialog,
       thread,
     }: DeleteThreadActionRequest) => {
+      noteOwnThreadDelete(thread.id);
       deleteMutate(
         { id: thread.id, childThreadsConfirmed },
         {
@@ -508,6 +527,10 @@ export function ThreadActionsProvider({
         pending={deleteThread.isPending}
         onOpenChange={deleteDialog.onOpenChange}
         onDelete={confirmDelete}
+        onArchiveInstead={(target) => {
+          closeDeleteDialog();
+          archiveThreadAndChildrenAction(target.thread);
+        }}
       />
       <ConfirmDeleteDialog
         compact

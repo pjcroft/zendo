@@ -24,6 +24,22 @@ import {
   buildThreadHostFileContentUrl,
   buildThreadStorageContentUrl,
 } from "./file-content-urls";
+import {
+  getSelfHostedTranscriptionConfig,
+  getVoiceEngine,
+  transcribeWithSelfHostedEndpoint,
+  TranscriptionUnreachableError,
+} from "./voice-transcription-endpoint";
+import { recordingFileToWav16k } from "./voice-wav";
+import {
+  getLocalWhisperBridge,
+  type LocalWhisperBridge,
+} from "./room-desktop";
+import { appToast } from "@/components/ui/app-toast";
+import {
+  getGpuBoxWakeConfig,
+  wakeGpuBoxAndWaitFor,
+} from "./gpu-box-wake";
 
 const HTML_DOCUMENT_PATTERN = /<!doctype html|<html[\s>]/i;
 
@@ -316,12 +332,179 @@ function nonRetryableVoice504(error: unknown): unknown {
   return error;
 }
 
+const VOICE_WAKE_TIMEOUT_MS = 90_000;
+const VOICE_WAKE_TOAST_ID = "gpu-box-voice-wake";
+
+/**
+ * War Room tweak #7: a transcription that failed at the network level
+ * almost always means gpu-box is asleep. Ask the wake service to wake
+ * it and wait (bounded) until Speaches answers. The wait is surfaced
+ * as a loading toast so it doesn't look like a hang.
+ */
+async function wakeGpuBoxForVoice(
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const config = getGpuBoxWakeConfig();
+  if (config === null) {
+    return false;
+  }
+  appToast.loading("Waking gpu-box for voice…", {
+    id: VOICE_WAKE_TOAST_ID,
+    duration: Infinity,
+  });
+  try {
+    return await wakeGpuBoxAndWaitFor(config, "speaches", {
+      timeoutMs: VOICE_WAKE_TIMEOUT_MS,
+      signal,
+    });
+  } finally {
+    appToast.dismiss(VOICE_WAKE_TOAST_ID);
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+/**
+ * Races a promise against an AbortSignal. The underlying work (an
+ * in-flight whisper-cli run) is not cancelled — the main process bounds
+ * it with its own timeout — but the caller stops waiting, matching how
+ * the rest of transcribeVoiceInput treats aborts.
+ */
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(
+      new DOMException("The transcription was aborted.", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("The transcription was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+/**
+ * War Room tweak #10: transcribe with the bundled on-device Whisper
+ * engine. The recording is converted to a 16 kHz mono WAV here in the
+ * renderer; only the WAV crosses to the main process. Failures are
+ * surfaced, never silently rerouted to another engine — the recording
+ * stays saved for retry either way.
+ */
+async function transcribeWithLocalWhisper(
+  file: File,
+  bridge: LocalWhisperBridge,
+  prompt?: string,
+  signal?: AbortSignal,
+): Promise<{ text: string; source: "primary" }> {
+  const wav = await recordingFileToWav16k(file);
+  const trimmedPrompt = prompt?.trim();
+  let result: { text: string };
+  try {
+    result = await raceWithAbort(
+      bridge.transcribe({
+        wav,
+        ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+      }),
+      signal,
+    );
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("engine-missing")) {
+      throw new Error(
+        "The built-in transcription engine isn't in this copy of Zendo. Rebuild the app, or pick your transcription server in Settings → General → Voice Input.",
+      );
+    }
+    const reason = message.includes("whisper-timeout")
+      ? "the engine timed out"
+      : "the engine could not finish";
+    throw new Error(
+      `On-device transcription failed (${reason}). Your recording is saved — Retry, or switch the engine in Settings → General → Voice Input.`,
+    );
+  }
+  return { text: result.text, source: "primary" };
+}
+
 export async function transcribeVoiceInput(
   file: File,
   prompt?: string,
   signal?: AbortSignal,
   clientId?: string,
 ): Promise<SystemVoiceTranscriptionResponse> {
+  // War Room tweak #10: the bundled on-device Whisper engine is the
+  // first choice when selected. It runs entirely on this Mac — no
+  // network, no wake-up — so it is tried before everything else, and
+  // its failures surface instead of falling through to another engine.
+  // (On the web build / an older shell the bridge is absent and the
+  // selection simply degrades to the paths below.)
+  const engine = getVoiceEngine();
+  if (engine === "local") {
+    const local = getLocalWhisperBridge();
+    if (local !== null) {
+      return transcribeWithLocalWhisper(file, local, prompt, signal);
+    }
+  }
+  // War Room tweak #4: when a self-hosted transcription endpoint is
+  // configured (Paul's Speaches on gpu-box), recordings go straight
+  // there and the Core's account-gated transcription (and its
+  // "Sign in to Cloudroom" error) is never involved. Tweak #10: this
+  // branch runs only for the endpoint engine (or a local selection
+  // with no desktop bridge); the "core" engine skips it entirely.
+  // Tweak #7's gpu-box wake lives inside this branch only, so the
+  // local engine never sends a wake packet.
+  const selfHosted =
+    engine === "core" ? null : getSelfHostedTranscriptionConfig();
+  if (selfHosted !== null) {
+    try {
+      return await transcribeWithSelfHostedEndpoint(
+        file,
+        selfHosted,
+        prompt,
+        signal,
+      );
+    } catch (error) {
+      // War Room tweak #7: network-level failure only (the server
+      // answering with an error keeps the existing behaviour). Wake
+      // gpu-box once and retry the transcription; if the box doesn't
+      // come up, the original error stands.
+      if (
+        error instanceof TranscriptionUnreachableError &&
+        !(signal?.aborted ?? false)
+      ) {
+        const woke = await wakeGpuBoxForVoice(signal);
+        if (woke) {
+          return transcribeWithSelfHostedEndpoint(
+            file,
+            selfHosted,
+            prompt,
+            signal,
+          );
+        }
+      }
+      throw error;
+    }
+  }
   if (macIsOff() && isPhoneRelay()) {
     return transcribeViaCloud(file, signal);
   }

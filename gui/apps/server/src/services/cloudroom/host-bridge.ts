@@ -37,6 +37,7 @@ import {
   prepareCloudInstructionInput,
   resolveCustomInstructions,
 } from "../threads/custom-instructions.js";
+import { dueModeInstructions, markModeInstructionsLost, modesOf, modesSection } from "../threads/thread-modes.js";
 import { getLeadingAgentOnlyInput, resolveDeferredFirstTurnContext } from "../threads/deferred-first-turn-context.js";
 import { buildSuggestedBranchName } from "../threads/thread-create-helpers.js";
 import { getLastThreadOutput } from "../threads/thread-data.js";
@@ -59,13 +60,11 @@ export type CloudHostDeps = Pick<AppDeps, "db" | "hub" | "config" | "providerReg
   & Partial<Pick<AppDeps, "pendingInteractions">>;
 
 export interface HostHooks {
-  teleportRecovery?: () => void;
   /** Main's archive of a thread and its idle children; `websiteHasIt`: the website already has this thread archived. */
   archiveRequest?: (threadId: string, liveThreadIds?: string[], websiteHasIt?: boolean) => void;
   /** `failureReason`: Core's error on a failed turn's receipt (#2513). */
   childTurnEnded?: (child: Thread & { parentThreadId: string }, status: ThreadEventTurnStatus, failureReason?: string, turnId?: string) => void;
   moveRequest?: (threadId: string, project: string) => void;
-  teleportLocalRequest?: (threadId: string, options?: { expired?: boolean }) => void;
   /** A Cloud child that hasn't started after 10 minutes, and why, for its parent on this computer (ADR 20261128-121637). */
   childNotStarted?: (threadId: string, reason: string) => void;
   /** A Cloud child's `thread tell --parent` for its parent on this computer, sent like a Local child's tell. */
@@ -336,14 +335,26 @@ export class CloudHostBridge {
 
   buildSystemPrompt(threadId: string, projectId: string, vps: boolean, projectNote?: string, ownCore = false, db: DbQueryConnection = this.deps.db): string | undefined {
     return [
-      cloudroomSystemPrompt(this.deps.db, "cloud", { vps, ownCore, uncensored: getThread(db, threadId)?.providerId === "uncensored" }),
+      cloudroomSystemPrompt(this.deps.db, "cloud", { vps, ownCore }),
       cloudPluginInstructions(db, { threadId, projectId }),
+      // Where the work actually is. Without this a grant project's
+      // agent explores its small project folder, finds Zendo's bits
+      // and nothing else, and either stalls or invents a copy.
+      (() => {
+        const grantFolder = getProject(db, projectId)?.grantFolder;
+        return grantFolder
+          ? `This project's real files live in ${grantFolder} on this server, and that folder is already in your edit boundary. Work there in place, by absolute path — read, edit and create files in ${grantFolder} itself, never through a Mac mount like /Volumes/... and never by copying the tree somewhere else first. The project folder you started in only holds Zendo's own bits (attachments and the like), so don't treat an empty project folder as an empty project.`
+          : undefined;
+      })(),
       projectNote,
+      // Beside the shared prompt, never inside it: turning that prompt off in Settings mustn't take
+      // Paul's Short / Lean toggles with it. Last, because a toggle he set himself outranks a default.
+      modesSection(modesOf(getThread(db, threadId))),
     ].filter(Boolean).join("\n\n") || undefined;
   }
 
-  prepareInstructionInput(prompt: { text: string; content?: unknown }, customInstructions: string, limit: number) {
-    return prepareCloudInstructionInput(prompt, customInstructions, limit);
+  prepareInstructionInput(prompt: { text: string; content?: unknown }, customInstructions: string, limit: number, modeInstructions = "") {
+    return prepareCloudInstructionInput(prompt, customInstructions, limit, modeInstructions);
   }
 
   snapshotInstructions(db: DbQueryConnection, thread: Pick<Thread, "id" | "projectId" | "providerId">, action: Command["command"], input: object): object {
@@ -355,10 +366,11 @@ export class CloudHostBridge {
     // Checked with the instructions even when this message won't carry them. The core's real limit is checked again on send.
     prepareCloudInstructionInput(prompt, resolveCustomInstructions(context), cloudPromptLimit(null));
     // An edit replaces a queued message and a rewind drops later ones, either of which may have carried them.
-    return { ...input, customInstructions: dueCustomInstructions(db, context, action === "edit" || action === "rewind") };
+    const fresh = action === "edit" || action === "rewind";
+    return { ...input, customInstructions: dueCustomInstructions(db, context, fresh), modeInstructions: dueModeInstructions(db, thread.id, fresh) };
   }
 
-  markInstructionsLost(db: DbQueryConnection, threadId: string): void { markCustomInstructionsLost(db, threadId); }
+  markInstructionsLost(db: DbQueryConnection, threadId: string): void { markCustomInstructionsLost(db, threadId); markModeInstructionsLost(db, threadId); }
 
   assertValidParent(parentThreadId: string, cloudChild: boolean): void {
     assertValidParentThread(this.deps, { parentThreadId, cloudChild });

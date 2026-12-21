@@ -45,7 +45,10 @@ import {
   autoStartProviderCliInstall,
   providerCliJobKey,
 } from "@/components/provider-cli/provider-cli-install-store";
-import { GIT_WORKTREE_ENVIRONMENT_PROVIDER_ID, PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID } from "@cloudroom/client-core";
+import {
+  GIT_WORKTREE_ENVIRONMENT_PROVIDER_ID,
+  PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
+} from "@cloudroom/client-core";
 import {
   encodeProviderValue,
   encodeReuseValue,
@@ -668,7 +671,11 @@ export function RootComposeView() {
           reportFirstAgentStep("done", firstAgent.inCloud ? "cloud" : "local");
         } else if (forkSeed === null && request.model) {
           // Only threads started by hand count toward the model picker's order.
-          jotaiStore.set(recordModelPickAtom, request.providerId, request.model);
+          jotaiStore.set(
+            recordModelPickAtom,
+            request.providerId,
+            request.model,
+          );
         }
         await pinIfRequested(thread.id, pinNewThread, thread.pinnedAt !== null);
         setLastCreatedThreadId(thread.id);
@@ -1021,7 +1028,13 @@ function RootComposeSurface({
     if (isHidden || !shouldFocusPrompt || isPointerCoarse) return;
     const handle = window.requestAnimationFrame(focusPromptBox);
     return () => window.cancelAnimationFrame(handle);
-  }, [focusPromptBox, isHidden, isPointerCoarse, location.key, shouldFocusPrompt]);
+  }, [
+    focusPromptBox,
+    isHidden,
+    isPointerCoarse,
+    location.key,
+    shouldFocusPrompt,
+  ]);
 
   const isCompactViewport = useIsCompactViewport();
   const mobileRecentThreads = useMemo(

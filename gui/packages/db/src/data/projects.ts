@@ -7,7 +7,7 @@ import type {
   DbTransaction,
 } from "../connection.js";
 import type { DbNotifier } from "../notifier.js";
-import { projects, projectSources } from "../schema.js";
+import { coreProjectMap, deletedProjectLedger, projects, projectSources } from "../schema.js";
 import { createProjectId, createProjectSourceId } from "../ids.js";
 import { toProjectSource } from "./project-sources.js";
 import { createOrderKeyAfter, createOrderKeyBetween } from "./order-keys.js";
@@ -26,6 +26,17 @@ export interface CreateProjectInput {
 }
 
 export type ProjectRow = typeof projects.$inferSelect;
+
+/** A grant folder Zendo may store or allow: one grant at least, and no
+ *  way out of the tree. The grants root and a whole device under it are
+ *  refused, because one grant is the unit a boundary offers. Lives here
+ *  so the picker guard, the routes and cross-Mac adoption all check the
+ *  same rule rather than three copies of it. */
+export function grantFolderOk(folder: string): boolean {
+  return /^\/code\/grants\/[^/]+\/[^/]+(\/[^/]+)*$/.test(folder)
+    && !folder.split("/").some((part) => part === ".." || part === ".")
+    && ![...folder].some((ch) => ch.charCodeAt(0) < 32);
+}
 
 export interface ReorderProjectArgs {
   db: DbConnection;
@@ -149,7 +160,7 @@ export function getPublicProjectByLocalPathSource(
 
 function insertProjectRow(
   tx: DbTransaction,
-  input: { name: string; gitRemoteUrl?: string; githubRepoId?: number },
+  input: { name: string; gitRemoteUrl?: string; githubRepoId?: number; id?: string; grantFolder?: string },
 ) {
   const now = Date.now();
   const lastProject = getLastPublicProject(tx);
@@ -159,11 +170,12 @@ function insertProjectRow(
   return tx
     .insert(projects)
     .values({
-      id: createProjectId(),
+      id: input.id ?? createProjectId(),
       name: input.name,
       sortKey,
       ...(input.gitRemoteUrl ? { gitRemoteUrl: stripGitUrlCredentials(input.gitRemoteUrl) } : {}),
       ...(input.githubRepoId ? { githubRepoId: input.githubRepoId } : {}),
+      ...(input.grantFolder && grantFolderOk(input.grantFolder) ? { grantFolder: input.grantFolder } : {}),
       createdAt: now,
       updatedAt: now,
     })
@@ -231,6 +243,39 @@ export function createRemoteProject(
   return project;
 }
 
+/**
+ * A project whose folder lives on the server and nowhere else (build 70):
+ * no local source, no repository required. `id` is how cross-Mac sync
+ * adopts one — the Core's project ID is itself the proof, and the row
+ * has to carry that same ID or this Mac would point at a different
+ * server folder than the Mac that made it.
+ */
+export function createServerOnlyProject(
+  db: DbConnection,
+  notifier: DbNotifier,
+  input: { name: string; id?: string; gitRemoteUrl?: string; githubRepoId?: number; grantFolder?: string },
+) {
+  const project = db.transaction((tx) => insertProjectRow(tx, input));
+  notifier.notifyProject(project.id, ["project-created"]);
+  return project;
+}
+
+/** Records where a project's real files live, when it doesn't know yet.
+ *  Fill-only on purpose: a standing grant is a boundary decision Paul
+ *  made, and adoption or a repeat pick must not quietly repoint it. */
+export function setProjectGrantFolder(db: DbConnection, projectId: string, grantFolder: string): void {
+  if (!grantFolderOk(grantFolder)) return;
+  db.update(projects).set({ grantFolder })
+    .where(and(eq(projects.id, projectId), isNull(projects.grantFolder)))
+    .run();
+}
+
+/** When this Mac deleted a project under this ID, or null. */
+export function deletedProjectAt(db: DbQueryConnection, projectId: string): number | null {
+  return db.select({ deletedAt: deletedProjectLedger.deletedAt }).from(deletedProjectLedger)
+    .where(eq(deletedProjectLedger.projectId, projectId)).get()?.deletedAt ?? null;
+}
+
 export function findOrCreateProjectByLocalPathSource(
   db: DbConnection,
   notifier: DbNotifier,
@@ -253,7 +298,7 @@ export function findOrCreateProjectByLocalPathSource(
   return { project, source: toProjectSource(source) };
 }
 
-export function getProject(db: DbConnection, id: string) {
+export function getProject(db: DbQueryConnection, id: string) {
   return db.select().from(projects).where(eq(projects.id, id)).get() ?? null;
 }
 
@@ -291,6 +336,8 @@ export function ensurePersonalProject(db: DbConnection) {
 
 export interface UpdateProjectInput {
   name?: string;
+  shortModeDefault?: boolean | null;
+  leanModeDefault?: boolean | null;
 }
 
 /** Saves the project's GitHub repo ID, and its remote under the repo's current name after a rename or transfer. With
@@ -415,6 +462,15 @@ export function markProjectDeleted(
       .returning()
       .get() ?? null;
 
+  // Remembered under every ID the Core might name it by, before the row
+  // itself goes: sync creates rows from a Core ID alone now, and this is
+  // the only thing that tells it this one was deleted on purpose.
+  const mapped = db.select().from(coreProjectMap)
+    .where(eq(coreProjectMap.projectId, args.projectId)).all();
+  for (const id of [args.projectId, ...mapped.map((row) => row.coreProjectId)]) {
+    db.insert(deletedProjectLedger).values({ projectId: id, deletedAt })
+      .onConflictDoNothing().run();
+  }
   if (updated) {
     notifier.notifyProject(args.projectId, ["project-updated"]);
   }

@@ -1,6 +1,6 @@
 {
-  "appId": "dev.cloudroom.gui",
-  "productName": "Cloudroom",
+  "appId": "com.pjcroft.warroom",
+  "productName": "Zendo",
   "artifactName": "${productName}-${version}-${arch}.${ext}",
   "toolsets": {
     "appimage": "1.0.3"
@@ -35,10 +35,11 @@
   ],
   "extraResources": [
     { "from": "../../LICENSE", "to": "LICENSE.cloudroom.txt" },
-    { "from": "../../NOTICE", "to": "NOTICE.bb.txt" }
+    { "from": "../../NOTICE", "to": "NOTICE.bb.txt" },
+    { "from": ".bundled-runtimes/whisper/LICENSE", "to": "LICENSE.whisper.txt" }
   ],
   "publish": null,
-  "protocols": [{ "name": "Cloudroom", "schemes": ["cloudroom"] }],
+  "protocols": [{ "name": "Zendo", "schemes": ["cloudroom"] }],
   "mac": {
     "category": "public.app-category.developer-tools",
     "minimumSystemVersion": "13.0.0",
@@ -51,11 +52,11 @@
     "notarize": false,
     "extendInfo": {
       "CFBundleAlternateNames": ["Room"],
-      "NSAppleEventsUsageDescription": "Cloudroom agents control other apps when you ask them to.",
-      "NSDesktopFolderUsageDescription": "Cloudroom agents read and write files you ask them to work on.",
-      "NSDocumentsFolderUsageDescription": "Cloudroom agents read and write files you ask them to work on.",
-      "NSDownloadsFolderUsageDescription": "Cloudroom agents read and write files you ask them to work on.",
-      "NSLocalNetworkUsageDescription": "Cloudroom agents connect to devices on your local network when you ask them to."
+      "NSAppleEventsUsageDescription": "Zendo agents control other apps when you ask them to.",
+      "NSDesktopFolderUsageDescription": "Zendo agents read and write files you ask them to work on.",
+      "NSDocumentsFolderUsageDescription": "Zendo agents read and write files you ask them to work on.",
+      "NSDownloadsFolderUsageDescription": "Zendo agents read and write files you ask them to work on.",
+      "NSLocalNetworkUsageDescription": "Zendo agents connect to devices on your local network when you ask them to."
     },
     "extraResources": [
       {
@@ -70,7 +71,8 @@
         "to": "app.asar.unpacked/node_modules/room-runtime/server/dist/assets/pi/node_modules",
         "filter": ["**/*"]
       },
-      { "from": ".bundled-runtimes/git", "to": "git" }
+      { "from": ".bundled-runtimes/git", "to": "git" },
+      { "from": ".bundled-runtimes/whisper", "to": "app.asar.unpacked/node_modules/room-runtime/server/dist/assets/whisper" }
     ],
     "target": [
       {
@@ -125,7 +127,7 @@
   },
   "dmg": {
     "sign": false,
-    "title": "Cloudroom",
+    "title": "Zendo",
     "iconSize": 120,
     "contents": [
       { "x": 180, "y": 190, "type": "file" },

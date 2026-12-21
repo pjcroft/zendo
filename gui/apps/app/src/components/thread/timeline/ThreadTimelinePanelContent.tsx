@@ -117,6 +117,7 @@ export function ThreadTimelinePanelContent({
       consumerMessageActions={consumerMessageActions}
       includePluginMessageActions={includePluginMessageActions}
       onLoadOlderRows={resolvedTimeline.loadOlderTimelineRows}
+      onRetryTimeline={resolvedTimeline.retryTimeline}
       onOpenLink={onOpenLink}
       onOpenLocalFileLink={onOpenLocalFileLink}
       projectId={projectId}

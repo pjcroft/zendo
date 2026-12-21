@@ -46,17 +46,18 @@ describe("custom themes service", () => {
   });
 
   it("resolves a built-in id without reading disk", () => {
-    expect(resolveAppTheme(themeRoot, "nord", "blue")).toEqual({
+    expect(resolveAppTheme(themeRoot, "nord", "blue", "georgia")).toEqual({
       ...defaultAppTheme,
       themeId: "nord",
       faviconColor: "blue",
+      font: "georgia",
       resolvedCodeTheme: resolveCodeTheme(null, "nord"),
     });
   });
 
   it("resolves a custom theme's CSS from disk", async () => {
     await writeTheme(themeRoot, "ocean", ":root { --primary: #06f; }");
-    expect(resolveAppTheme(themeRoot, "ocean", "teal")).toEqual({
+    expect(resolveAppTheme(themeRoot, "ocean", "teal", "default")).toEqual({
       ...defaultAppTheme,
       themeId: "ocean",
       customCss: ":root { --primary: #06f; }",
@@ -65,13 +66,15 @@ describe("custom themes service", () => {
   });
 
   it("falls back to default palette but keeps the favicon tint for a missing or unsafe selection", () => {
-    expect(resolveAppTheme(themeRoot, "missing", "pink")).toEqual({
+    expect(resolveAppTheme(themeRoot, "missing", "pink", "inter")).toEqual({
       ...defaultAppTheme,
       faviconColor: "pink",
+      font: "inter",
     });
-    expect(resolveAppTheme(themeRoot, "../escape", "pink")).toEqual({
+    expect(resolveAppTheme(themeRoot, "../escape", "pink", "inter")).toEqual({
       ...defaultAppTheme,
       faviconColor: "pink",
+      font: "inter",
     });
   });
 
@@ -82,7 +85,7 @@ describe("custom themes service", () => {
       "a".repeat(CUSTOM_THEME_CSS_MAX_LENGTH + 1),
     );
     expect(readCustomThemeCss(themeRoot, "huge")).toBeNull();
-    expect(resolveAppTheme(themeRoot, "huge", "default")).toEqual(
+    expect(resolveAppTheme(themeRoot, "huge", "default", "default")).toEqual(
       defaultAppTheme,
     );
   });
@@ -95,7 +98,7 @@ describe("custom themes service", () => {
       JSON.stringify(darkTheme),
       "utf8",
     );
-    expect(resolveAppTheme(themeRoot, "ocean", "default")).toEqual({
+    expect(resolveAppTheme(themeRoot, "ocean", "default", "default")).toEqual({
       ...defaultAppTheme,
       themeId: "ocean",
       customCss: ":root {}",

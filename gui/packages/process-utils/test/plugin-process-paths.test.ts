@@ -232,11 +232,11 @@ it("denies config.json, env.json, and Antigravity OAuth token storage (#3722)", 
   expect(new Set(scannedPaths).size).toBe(scannedPaths.length);
 });
 
-it("denies the Pi homes that hold Cloudroom Agent's and Uncensored's inference tokens", async () => {
+it("denies Cloudroom Agent's Pi home and any stale Pi home an older build left", async () => {
   const dataDir = await makeRoot(tmpdir());
   const piHome = (plugin: string) =>
     join(dataDir, "plugins", plugin, "bridge-data", "pi-home");
-  const known = [piHome("provider-cloudroom-agent"), piHome("provider-uncensored")];
+  const known = [piHome("provider-cloudroom-agent")];
 
   // Made, owner-only, before the list reaches a sandbox: on Linux, a command
   // already running could read a Pi home made after it started.
@@ -246,6 +246,10 @@ it("denies the Pi homes that hold Cloudroom Agent's and Uncensored's inference t
     expect(info.isDirectory()).toBe(true);
     if (process.platform !== "win32") expect(info.mode & 0o777).toBe(0o700);
   }
+  // Build 65 deleted that provider, but its token can still be on disk.
+  // The scan denies any pi-home that exists, without the fixed list
+  // recreating the folder on a Mac that never had it.
+  await mkdir(piHome("provider-uncensored"), { recursive: true });
   await writeFile(join(piHome("provider-uncensored"), "token"), "unc_token");
   // Another Pi-based provider's Pi home, once it exists.
   await mkdir(piHome("provider-next"), { recursive: true });
@@ -258,7 +262,7 @@ it("denies the Pi homes that hold Cloudroom Agent's and Uncensored's inference t
 
   const paths = privateDataPaths(dataDir);
   expect(paths.filter((path) => path.includes("bridge-data")).sort()).toEqual(
-    [...known, piHome("provider-next")].sort(),
+    [...known, piHome("provider-next"), piHome("provider-uncensored")].sort(),
   );
   expect(new Set(paths).size).toBe(paths.length);
 });
@@ -293,17 +297,17 @@ it("makes each Pi home on its own, and never the data folder", async () => {
   expect(privateDataPaths(dataDir)).toEqual(
     expect.arrayContaining([
       piHome("provider-cloudroom-agent"),
-      piHome("provider-uncensored"),
       join(dataDir, "history"),
     ]),
   );
-  expect((await stat(piHome("provider-uncensored"))).isDirectory()).toBe(true);
+  // The deleted provider's folder isn't recreated where it never was.
+  await expect(stat(piHome("provider-uncensored"))).rejects.toThrow();
   expect((await stat(join(dataDir, "search"))).isDirectory()).toBe(true);
   expect((await stat(join(dataDir, "cache"))).isDirectory()).toBe(true);
 
   const missing = join(dataDir, "missing");
   expect(privateDataPaths(missing)).toContain(
-    join(missing, "plugins", "provider-uncensored", "bridge-data", "pi-home"),
+    join(missing, "plugins", "provider-cloudroom-agent", "bridge-data", "pi-home"),
   );
   await expect(stat(missing)).rejects.toThrow();
 });

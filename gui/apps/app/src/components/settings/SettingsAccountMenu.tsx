@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,13 +14,9 @@ import { CreditsBar } from "@/components/CloudQueue";
 import { useCloseMobileSidebar } from "@/components/ui/sidebar.js";
 import { useCloudroomAccount } from "@/hooks/queries/cloudroom-queries";
 import { CLOUD_CREDITS_SETTINGS_PATH } from "@/lib/route-paths";
-import { openUpgrade } from "@/lib/upgrade-prompt";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import { SignOutDialog } from "./CloudroomAccountSettings";
 import { getSettingsSectionRoutePath } from "./settings-sections";
 
-// The one booking page for paying customers, like Settings → Account. The website picks the calendar.
-const CALL_URL = "https://www.cloudroom.dev/call?from=app";
 const ROW_CLASS =
   "flex w-full items-center gap-2.5 rounded-md px-2 text-left text-sm text-sidebar-foreground hover:bg-sidebar-accent";
 
@@ -92,29 +88,11 @@ export function SettingsAccountMenu() {
   const email = status?.signingIn ? undefined : status?.account?.email;
   const account = getSettingsSectionRoutePath("account");
 
+  // War Room tweak #2: no "Sign in to Cloudroom / Local threads only" footer
+  // card — War Room runs on a self-hosted core with no Cloudroom account.
+  // The signed-in menu below is untouched (it only renders with an account).
   if (!email) {
-    return (
-      <Link
-        to={account}
-        onClick={closeOnMobile}
-        data-testid="settings-account-card"
-        className={cn(ROW_CLASS, "border-t border-foreground/10 py-2")}
-      >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/15">
-          <Icon name="UserRound" className="size-3.5" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate">Sign in to Cloudroom</span>
-          <span className="block truncate text-xs text-muted-foreground">
-            Local threads only
-          </span>
-        </span>
-        <Icon
-          name="ChevronRight"
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-      </Link>
-    );
+    return null;
   }
 
   // Privacy mode hides the email here too, and the avatar's first letter with it.
@@ -187,13 +165,6 @@ export function SettingsAccountMenu() {
                   </span>{" "}
                   {extra > 0 ? "credits left" : `/ ${usage.creditsLimit.toLocaleString("en-US")} left`}
                 </span>
-                <button
-                  type="button"
-                  className="shrink-0 border border-primary/60 px-1.5 leading-5 text-primary-text hover:bg-primary/10"
-                  onClick={() => openUpgrade("account_menu_buy")}
-                >
-                  + buy more
-                </button>
               </div>
               <CreditsBar
                 className="mt-1.5 h-1 bg-foreground/10"
@@ -236,36 +207,6 @@ export function SettingsAccountMenu() {
                 )
               }
               onSelect={() => go(CLOUD_CREDITS_SETTINGS_PATH)}
-            />
-          )}
-          <MenuItem
-            icon="CreditCard"
-            label="Plan & billing"
-            detail={
-              <Icon
-                name="ExternalLink"
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-hidden
-              />
-            }
-            onSelect={() => openUpgrade("account_menu")}
-          />
-          {/* Paid plans and $30+ credit buyers include a 1:1 call (docs/scopes/calls.md#one-booking-page). */}
-          {((status?.plan && status.plan !== "free") || status?.planUsage?.callEligible) && (
-            <MenuItem
-              icon="Calendar"
-              label="Book a 1:1 call"
-              detail={
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <span>+20k</span>
-                  <Icon
-                    name="ExternalLink"
-                    className="size-3.5 shrink-0"
-                    aria-hidden
-                  />
-                </span>
-              }
-              onSelect={() => openUrlInExternalBrowser(CALL_URL)}
             />
           )}
           <DropdownMenuSeparator />

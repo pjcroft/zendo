@@ -88,14 +88,14 @@ export function resolveToolsBreadcrumbs(
           : "Browse";
     return [{ label: "Plugins", to: PLUGINS_ROOT }, { label: tab }];
   }
+  // War Room tweak #12: the Skills page is always "My skills" (the
+  // skills.sh Browse surface is hidden — see SkillsLibrary.tsx), on the
+  // skills root and on the registry route alike.
   if (pathname === SKILLS_ROOT) {
-    return [
-      { label: "Skills", to: SKILLS_ROOT },
-      { label: view === "library" ? "My skills" : "Browse" },
-    ];
+    return [{ label: "Skills", to: SKILLS_ROOT }, { label: "My skills" }];
   }
   if (pathname === REGISTRY_SKILLS_ROUTE_PATH) {
-    return [{ label: "Skills", to: SKILLS_ROOT }, { label: "Browse" }];
+    return [{ label: "Skills", to: SKILLS_ROOT }, { label: "My skills" }];
   }
 
   const registryMatch = matchPath(REGISTRY_SKILL_DETAIL_ROUTE_PATH, pathname);

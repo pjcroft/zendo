@@ -1,15 +1,8 @@
 import { memo } from "react";
 import { OptionDisplay } from "@cloudroom/shared-ui/option-display";
-import { copyToClipboardWithToast } from "@/lib/clipboard";
 import { Icon, type IconName } from "@cloudroom/shared-ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@cloudroom/shared-ui/tooltip";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@cloudroom/shared-ui/dropdown-menu";
 import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@cloudroom/shared-ui/chrome-style-tokens";
 import type { WorkspaceCheckoutDisplay } from "@/lib/workspace-checkout-display";
 import {
@@ -20,10 +13,8 @@ import type { MachineProviderPresentation } from "@/components/plugin/MachinePro
 import { ProviderIconMark } from "@/components/settings/ProviderIconMark";
 import { useSystemProviders } from "@/hooks/queries/system-queries";
 import { getProviderIconInfo } from "@/lib/provider-icon";
+import { useAddFolder } from "@/components/thread/add-folder";
 
-const CHECKOUT_CHIP_BASE_CLASS_NAME =
-  "flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground";
-const CHECKOUT_CHIP_BUTTON_CLASS_NAME = `${CHECKOUT_CHIP_BASE_CLASS_NAME} cursor-pointer transition-colors hover:bg-state-hover hover:text-foreground`;
 
 interface ThreadEnvironmentSummaryProps {
   projectName?: string;
@@ -52,20 +43,18 @@ export const ThreadEnvironmentSummary = memo(function ThreadEnvironmentSummary({
   onTeleportToCloud,
   onTeleportToLocal,
 }: ThreadEnvironmentSummaryProps) {
+  const addFolder = useAddFolder();
   if (
     !projectName &&
     !environmentLabel &&
     !environmentHost &&
     !environmentCheckout &&
-    !onCreateNewThreadInEnvironment
+    !onCreateNewThreadInEnvironment &&
+    !addFolder?.available
   ) {
     return null;
   }
 
-  const checkoutCopyValue = environmentCheckout?.copyValue ?? null;
-  const staleDot = environmentCheckout?.stale ? (
-    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-  ) : null;
   const environmentNode = environmentHost ? (
     <MachineLabel
       host={environmentHost}
@@ -110,7 +99,23 @@ export const ThreadEnvironmentSummary = memo(function ThreadEnvironmentSummary({
   ) : null;
   return (
     <div className="flex min-w-0 max-w-full items-center gap-2 pr-1.5">
-      {projectName ? (
+      {projectName && addFolder?.available && addFolder.mode === "change" ? (
+        // The chip Paul was staring at when he couldn't leave the
+        // empty Storage project. It was a label; now it's the control
+        // it looked like, with a chevron so it doesn't have to be
+        // discovered by hovering.
+        <button
+          type="button"
+          onClick={() => addFolder.open()}
+          title={`Change this thread's folder — it's in ${projectName} now`}
+          aria-label={`Change this thread's folder, currently ${projectName}`}
+          className="inline-flex h-6 min-w-0 max-w-[11rem] shrink items-center gap-1 rounded-md px-1 text-xs leading-tight text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="Folder" className="size-4 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{projectName}</span>
+          <Icon name="ChevronDown" className="size-3 shrink-0 opacity-70" aria-hidden />
+        </button>
+      ) : projectName ? (
         <OptionDisplay
           label="Project"
           value={projectName}
@@ -118,79 +123,18 @@ export const ThreadEnvironmentSummary = memo(function ThreadEnvironmentSummary({
           leading={<Icon name="Folder" className="size-4 shrink-0" />}
           className="h-6 min-w-0 max-w-[10rem] shrink"
         />
-      ) : null}
-      {environmentNode && (onTeleportToCloud || onTeleportToLocal) ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="Environment actions"
-              className="inline-flex min-w-0 shrink cursor-pointer rounded-md transition-colors hover:bg-state-hover"
-            >
-              {environmentNode}
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="start" sideOffset={4}>
-            {onTeleportToCloud ? (
-              <DropdownMenuItem onSelect={onTeleportToCloud}>
-                <Icon
-                  name="Cloud"
-                  className="size-4 text-muted-foreground"
-                  aria-hidden
-                />
-                Teleport to Cloud
-              </DropdownMenuItem>
-            ) : null}
-            {onTeleportToLocal ? (
-              <DropdownMenuItem onSelect={onTeleportToLocal}>
-                <Icon
-                  name="Laptop"
-                  className="size-4 text-muted-foreground"
-                  aria-hidden
-                />
-                Teleport to Local
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        environmentNode
-      )}
-      {environmentCheckout && checkoutCopyValue !== null ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              data-promptbox-hide-branch-compact=""
-              className={CHECKOUT_CHIP_BUTTON_CLASS_NAME}
-              onClick={() => {
-                void copyToClipboardWithToast(checkoutCopyValue, {
-                  successMessage:
-                    environmentCheckout.copySuccessMessage ?? "Value copied",
-                  errorMessage:
-                    environmentCheckout.copyErrorMessage ??
-                    "Failed to copy value",
-                });
-              }}
-            >
-              <Icon name="GitBranch" className="size-3.5 shrink-0" />
-              <span className="truncate">{environmentCheckout.label}</span>
-              {staleDot}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{environmentCheckout.title}</TooltipContent>
-        </Tooltip>
-      ) : environmentCheckout ? (
-        <span
-          data-promptbox-hide-branch-compact=""
-          className={CHECKOUT_CHIP_BASE_CLASS_NAME}
-          title={environmentCheckout.title}
+      ) : addFolder?.available ? (
+        <button
+          type="button"
+          onClick={() => addFolder.open()}
+          title="Give this thread a project folder"
+          className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-primary/60 bg-primary/[0.07] px-2.5 text-xs text-primary transition-colors hover:bg-primary/[0.12]"
         >
-          <Icon name="GitBranch" className="size-3.5 shrink-0" />
-          <span className="truncate">{environmentCheckout.label}</span>
-          {staleDot}
-        </span>
+          <Icon name="Plus" className="size-3.5" aria-hidden />
+          Add a folder
+        </button>
       ) : null}
+      {environmentNode}
       {onCreateNewThreadInEnvironment ? (
         <Tooltip>
           <TooltipTrigger asChild>

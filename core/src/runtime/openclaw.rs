@@ -32,7 +32,7 @@ pub(super) const OPENCLAW: cursor::Flavor = cursor::Flavor {
     explain_stops: true,
     // OpenClaw ends a turn it could not run, such as one whose model has no login, without a word.
     empty_turn: Some(
-        "OpenClaw ended the turn without replying. Its model probably has no login in Cloud: sign in with OpenClaw on your Mac and Cloudroom copies it, or add the provider's API key in Settings → Cloud environment. Claude plans can't be used in Cloud.",
+        "OpenClaw ended the turn without replying. Its model probably has no login in Cloud: sign in with OpenClaw on your Mac and Zendo copies it, or add the provider's API key in Settings → Cloud environment. Claude plans can't be used in Cloud.",
     ),
     cumulative_text: false,
 };
@@ -334,7 +334,7 @@ async fn call(method: &str, params: &Value) -> io::Result<Value> {
 
 /// Creates the session in the cloud folder with the chosen model and effort.
 async fn create(handle: &Handle, key: &str) -> io::Result<()> {
-    let mut params = json!({"key":key,"cwd":handle.repository,"permissionMode":"full","displayName":"Cloudroom"});
+    let mut params = json!({"key":key,"cwd":handle.repository,"permissionMode":"full","displayName":"Zendo"});
     if handle.profile.model != "default" {
         params["model"] = json!(handle.profile.model);
     }
@@ -355,7 +355,7 @@ async fn create(handle: &Handle, key: &str) -> io::Result<()> {
         let hint = if message.contains("Refresh the model catalog")
             || message.contains("Unknown provider")
         {
-            " That model's provider probably isn't set up in Cloud: sign in with OpenClaw on your Mac and Cloudroom copies it, add the provider's API key in Settings → Cloud environment, or pick another model."
+            " That model's provider probably isn't set up in Cloud: sign in with OpenClaw on your Mac and Zendo copies it, add the provider's API key in Settings → Cloud environment, or pick another model."
         } else {
             ""
         };
@@ -368,7 +368,7 @@ async fn create(handle: &Handle, key: &str) -> io::Result<()> {
     if resolved["modelProvider"] == "claude-cli" {
         let _ = call("sessions.delete", &json!({"key":key})).await;
         return Err(invalid(format!(
-            "OpenClaw's model claude-cli/{} uses a Claude plan, which Cloudroom can't use with OpenClaw. Pick another model.",
+            "OpenClaw's model claude-cli/{} uses a Claude plan, which Zendo can't use with OpenClaw. Pick another model.",
             resolved["model"].as_str().unwrap_or("")
         )));
     }

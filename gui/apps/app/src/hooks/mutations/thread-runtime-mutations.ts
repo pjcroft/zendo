@@ -137,20 +137,60 @@ export function useCreateThread() {
       errorMessage: "Failed to create thread.",
       lifecycleOperation: "create_thread",
     },
-    mutationFn: (request: AppCreateThreadRequest) =>
-      retryTransient(
-        () =>
-          sdk.threads.spawn({
-            ...request,
-            origin: request.origin ?? "app",
-            originKind: request.originKind ?? null,
-            startedOnBehalfOf: request.startedOnBehalfOf ?? null,
-          }),
-        request.requestId || !request.originKind ? 3 : 1,
-        // Without a request ID only a refusal that made nothing reruns; a fork
-        // snapshots its source before the host check, so it never does (#2733).
-        request.requestId ? undefined : isHostNotConnectedRefusal,
-      ),
+    mutationFn: (request: AppCreateThreadRequest) => {
+      // War Room (Item 0, connection-drop resilience): every non-fork
+      // create carries a request ID, so its transport retries are
+      // idempotent. Callers that mint their own (the cloud composer,
+      // cloud forks) keep theirs; any other create gets one minted here,
+      // once per mutation call, so every retry of this call re-sends the
+      // identical ID. The server dedupes by request ID for ALL creates
+      // (createThreadOnce: an in-flight retry waits for the first create;
+      // a Local create's thread ID is derived deterministically from the
+      // request ID, so a post-completion retry finds it again; and a
+      // Cloud create saves the ID as its startRequestId, which
+      // messaging.create looks up before inserting — a retry that lands
+      // after the first create completed returns that thread and
+      // re-delivers it instead of starting a second one), so a retry
+      // after a dropped request can never create a second thread — it
+      // returns the one the first attempt made. This is what let "Continue in another harness" fail on the
+      // first dropped request: the handoff passes no request ID, so it
+      // only ever retried host-not-connected refusals.
+      // Forks without a request ID are the one exception, unchanged from
+      // #2733: a fork snapshots its source before the host check, so even
+      // a refusal that made no thread must not rerun it.
+      // War Room (F5): `||`, not `??` — an empty-string request ID counts
+      // as "no ID" (the pre-#37 semantics), so it mints like a missing
+      // one instead of silently taking the no-ID path below.
+      const requestId =
+        request.requestId ||
+        (request.originKind === "fork" ? undefined : crypto.randomUUID());
+      const run = () =>
+        sdk.threads.spawn({
+          ...request,
+          ...(requestId ? { requestId } : {}),
+          origin: request.origin ?? "app",
+          originKind: request.originKind ?? null,
+          startedOnBehalfOf: request.startedOnBehalfOf ?? null,
+        });
+      return requestId
+        ? retryTransient(run, 3, undefined, {
+            // War Room tweak #27: a spawn carrying a request ID is
+            // idempotent (see above), so a transport failure — this
+            // window briefly unable to reach the app server — rides a
+            // longer budget instead of failing the create outright.
+            transportAttempts: 6,
+            // War Room (F4): but a timeout gets only one retry — each
+            // timed-out attempt can burn the SDK's full deadline, and
+            // one retry already finds or joins the create the first
+            // attempt landed (the dedupe above).
+            timeoutRetries: 1,
+          })
+        : retryTransient(
+            run,
+            request.originKind ? 1 : 3,
+            isHostNotConnectedRefusal,
+          );
+    },
     onMutate: async () => beginCreateThreadTransaction({ queryClient }),
     onSuccess: (thread, variables) => {
       if (thread.queuedMessageCount > 0) {
@@ -284,7 +324,26 @@ export function useSendThreadMessage() {
           // Only the message boxes send through here; scripts and agents can still be held as repeats (#264).
           fromComposer: true,
         });
-        return recoverCloudDelivery && requestId ? recoverRemoteCloudSend(id, requestId, send) : send();
+        const attempt = () =>
+          recoverCloudDelivery && requestId ? recoverRemoteCloudSend(id, requestId, send) : send();
+        // War Room tweak #29: a send carrying a request ID is idempotent
+        // end to end, so a raw transport failure — this window briefly
+        // unable to reach the app server, the launch-window wobble that
+        // failed Paul's first v12 send — rides the same longer budget
+        // thread creation got in tweak #27 instead of failing into
+        // "Cloud message was not confirmed". The ID is fixed for the
+        // whole mutation (the send closure above re-sends the identical
+        // payload and ID on every attempt): the app server resolves it
+        // deterministically (runtime.ts `requestId`) and dedupes on it —
+        // sendNow returns the already-saved command for a repeat and
+        // CloudQueue.enqueue no-ops on an identical repeat — and the
+        // Core dedupes prompt receipts by request_id, so no attempt can
+        // deliver twice. Sends without a request ID keep the single
+        // attempt: the server would mint a fresh ID per attempt there,
+        // so a retry could deliver twice.
+        return requestId
+          ? retryTransient(attempt, 3, undefined, { transportAttempts: 6 })
+          : attempt();
       }),
     onMutate: async (variables): Promise<SendThreadMessageTransaction> =>
       beginSendThreadMessageTransaction({

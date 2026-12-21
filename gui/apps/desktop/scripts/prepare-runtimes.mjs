@@ -60,7 +60,7 @@ async function checksum(path) {
   return hash.digest("hex");
 }
 
-async function download([name, url, sha256]) {
+async function download([name, url, sha256], timeoutMs = 180_000) {
   const archive = join(root, name), temporary = archive + ".download";
   try {
     if (await checksum(archive) === sha256) return;
@@ -68,7 +68,7 @@ async function download([name, url, sha256]) {
     if (error.code !== "ENOENT") throw error;
   }
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok || !response.body) throw new Error(`${name}: HTTP ${response.status}`);
     await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
     if (await checksum(temporary) !== sha256) throw new Error(`${name}: checksum mismatch`);
@@ -172,6 +172,87 @@ export async function preparePi() {
   console.log(`Bundled Pi ${PI_VERSION} (tarball checksum and RPC verified).`);
 }
 
+const WHISPER_VERSION = "1.9.6";
+const WHISPER_SOURCE = [
+  `whisper-${WHISPER_VERSION}.tar.gz`,
+  `https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v${WHISPER_VERSION}.tar.gz`,
+  "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445",
+];
+const WHISPER_MODEL_NAME = "ggml-large-v3-turbo-q5_0.bin";
+const WHISPER_MODEL_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+const WHISPER_MODEL = [
+  WHISPER_MODEL_NAME,
+  `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_NAME}`,
+  WHISPER_MODEL_SHA256,
+];
+
+/**
+ * War Room tweak #10: bundled on-device Whisper engine (macOS/arm64 only).
+ * whisper.cpp ships no prebuilt macOS CLI, so whisper-cli is compiled from
+ * the pinned source tarball at packaging time — the same pattern as the
+ * Rust core — with Metal on and shared libs off, then staged next to the
+ * pinned model. Requires cmake (build-on-mac.sh checks for it).
+ */
+export async function prepareWhisper() {
+  const target = join(root, "whisper");
+  const cli = join(target, "whisper-cli");
+  const model = join(target, WHISPER_MODEL_NAME);
+  if (
+    existsSync(cli) &&
+    existsSync(join(target, "LICENSE")) &&
+    existsSync(model) &&
+    (await checksum(model)) === WHISPER_MODEL_SHA256
+  ) {
+    console.log("Bundled Whisper engine already staged (model checksum verified).");
+    return;
+  }
+  try {
+    execFileSync("cmake", ["--version"], { stdio: "pipe" });
+  } catch {
+    throw new Error(
+      "cmake is required to build the bundled Whisper engine — run: brew install cmake, then re-run the build.",
+    );
+  }
+  await mkdir(root, { recursive: true });
+  await download(WHISPER_SOURCE);
+  // 574 MB model: give the download far more than the default 180 s.
+  await download(WHISPER_MODEL, 1_800_000);
+  const src = join(root, "whisper-src");
+  await rm(src, { recursive: true, force: true });
+  await mkdir(src, { recursive: true });
+  execFileSync("/usr/bin/tar", ["-xf", join(root, WHISPER_SOURCE[0]), "-C", src, "--strip-components", "1"]);
+  const build = join(src, "build");
+  execFileSync(
+    "cmake",
+    ["-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_SDL2=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_METAL=ON"],
+    { stdio: "inherit" },
+  );
+  execFileSync(
+    "cmake",
+    ["--build", build, "-j", "--config", "Release", "--target", "whisper-cli"],
+    { stdio: "inherit" },
+  );
+  await rm(target, { recursive: true, force: true });
+  await mkdir(target, { recursive: true });
+  await cp(join(build, "bin", "whisper-cli"), cli);
+  await cp(join(root, WHISPER_MODEL_NAME), model);
+  await cp(join(src, "LICENSE"), join(target, "LICENSE"));
+  const linked = execFileSync("/usr/bin/otool", ["-L", cli], { encoding: "utf8" });
+  if (/lib(whisper|ggml)/.test(linked) || linked.includes("@rpath")) {
+    throw new Error("Bundled whisper-cli is not self-contained (otool -L shows bundled libraries).");
+  }
+  const smoke = execFileSync(
+    cli,
+    ["-m", model, "-f", join(src, "samples", "jfk.wav"), "-l", "en", "-nt"],
+    { encoding: "utf8", timeout: 300_000 },
+  );
+  if (!/my fellow americans/i.test(smoke)) {
+    throw new Error("Bundled Whisper smoke check failed (jfk.wav transcript missing the expected text).");
+  }
+  await rm(src, { recursive: true, force: true });
+  console.log(`Bundled Whisper ${WHISPER_VERSION} (whisper-cli built from pinned source, Metal on; model ${WHISPER_MODEL_NAME} checksum verified; jfk.wav smoke check passed).`);
+}
+
 export async function prepareRuntimes() {
   if (process.platform === "win32" && process.arch === "x64") {
     await prepareWindowsPython();
@@ -212,6 +293,7 @@ export async function prepareRuntimes() {
   execFileSync(join(git, "bin/git"), ["--version"], { stdio: "inherit" });
   await prepareCore();
   await preparePi();
+  await prepareWhisper();
   console.log("Bundled Python 3.12.13, Git 2.56.1, and Pi: checksums verified; licenses and Git sources included.");
 }
 

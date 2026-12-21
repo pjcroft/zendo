@@ -288,9 +288,9 @@ impl Shared {
             Error::Http(code) => {
                 detail += &format!(" HTTP {code}");
                 if *code == 401 {
-                    "Sign out of Cloudroom and sign in again."
+                    "Sign out of Zendo and sign in again."
                 } else {
-                    "Cloudroom didn't answer as expected. This is usually temporary."
+                    "Zendo didn't answer as expected. This is usually temporary."
                 }
                 .to_owned()
             }
@@ -303,9 +303,9 @@ impl Shared {
                         }
                         "A VPN, proxy, or antivirus on this Mac may be intercepting secure connections.".to_owned()
                     }
-                    Unsent::Dns => "This Mac can't look up Cloudroom. Check the internet connection or VPN.".to_owned(),
-                    Unsent::Refused => "A firewall, VPN, or proxy on this Mac may be blocking Cloudroom.".to_owned(),
-                    Unsent::No => "The connection to Cloudroom keeps failing. It may be this Mac's network, or a temporary problem.".to_owned(),
+                    Unsent::Dns => "This Mac can't look up Zendo. Check the internet connection or VPN.".to_owned(),
+                    Unsent::Refused => "A firewall, VPN, or proxy on this Mac may be blocking Zendo.".to_owned(),
+                    Unsent::No => "The connection to Zendo keeps failing. It may be this Mac's network, or a temporary problem.".to_owned(),
                 }
             }
             Error::Io(error) => {
@@ -313,11 +313,11 @@ impl Shared {
                     " {}",
                     error.to_string().chars().take(100).collect::<String>()
                 );
-                "The connection to Cloudroom keeps failing. It may be this Mac's network, or a temporary problem.".to_owned()
+                "The connection to Zendo keeps failing. It may be this Mac's network, or a temporary problem.".to_owned()
             }
             Error::Value(text) => {
                 detail += &format!(" {}", text.chars().take(100).collect::<String>());
-                "Cloudroom didn't answer as expected. This is usually temporary.".to_owned()
+                "Zendo didn't answer as expected. This is usually temporary.".to_owned()
             }
         };
         let route = self.net.read().unwrap().route;
@@ -487,7 +487,7 @@ impl Core {
                 .map(|gate| gate.as_str().unwrap_or_default().to_owned()),
         };
         if token.is_empty() || !token.chars().all(|c| TOKEN_CHARS.contains(&c)) {
-            return Err(Error::value("Sign in to Cloudroom again"));
+            return Err(Error::value("Sign in to Zendo again"));
         }
         if gate
             .as_ref()

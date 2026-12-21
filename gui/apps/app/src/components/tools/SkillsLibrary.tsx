@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { matchPath, useLocation, useNavigate, useParams } from "react-router";
+import { useNavigate, useParams } from "react-router";
 import {
   keepPreviousData,
   useQueries,
@@ -56,7 +56,6 @@ import { appToast } from "@/components/ui/app-toast";
 import type { RegistryRanking, RegistrySkill } from "@/lib/skills-registry";
 import {
   getRegistrySkillDetailRoutePath,
-  getRegistrySkillsRoutePath,
   getRootComposeRoutePath,
   getSkillDetailRoutePath,
   getSkillsRoutePath,
@@ -175,7 +174,6 @@ export function SkillsLibrary() {
   const providerRoster = useProviderRoster();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const location = useLocation();
   const { skillId: routeSkillId, registrySkillId: routeRegistrySkillId } =
     useParams<{
       skillId?: string;
@@ -190,10 +188,17 @@ export function SkillsLibrary() {
   const hasError = skillsQuery.isError && skillsQuery.data === undefined;
   const isLoading =
     skillsQuery.isFetching && skillsQuery.data === undefined && !hasError;
-  const isRegistryBrowseRoute =
-    location.pathname === getRegistrySkillsRoutePath() ||
-    (matchPath(getSkillsRoutePath(), location.pathname) !== null &&
-      new URLSearchParams(location.search).get("view") !== "library");
+  // War Room tweak #12: the skills.sh Browse surface is hidden — the Skills
+  // page is always "My skills". Upstream derives this flag from the route
+  // (the registry route, or the skills root without ?view=library); War Room
+  // pins it off. Everything keyed on it — the registry list/featured/stars
+  // queries, the FEATURED_SKILLS starter pack and the
+  // RegistrySkillsBrowsePage content — stays in the tree but is never
+  // enabled or rendered. Registry skill *detail* deep links still resolve:
+  // registryEntryQuery below is gated on the route param, not this flag.
+  // Restore: reinstate the route-derived expression (and the Browse option
+  // in the mode toggle below).
+  const isRegistryBrowseRoute = false;
   const registryRequestPage =
     isRegistryBrowseRoute || routeRegistrySkillId !== undefined
       ? registryPage
@@ -654,7 +659,8 @@ export function SkillsLibrary() {
       label="Skills view"
       value={isRegistryBrowseRoute ? "browse" : "library"}
       options={[
-        { value: "browse", label: "Browse" },
+        // War Room tweak #12: no "Browse" option — the toggle is the
+        // "My skills" chip only (see isRegistryBrowseRoute above).
         {
           value: "library",
           label: (

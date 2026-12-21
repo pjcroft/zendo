@@ -107,7 +107,11 @@ export function useFaviconColorSync(): void {
       legacyMigrationRequestedRef.current = true;
       setActiveFaviconColor(legacy);
       updateAppearance(
-        { themeId: appearance.themeId, faviconColor: legacy },
+        {
+          themeId: appearance.themeId,
+          faviconColor: legacy,
+          font: appearance.font,
+        },
         { onSuccess: markServerSyncedFaviconColor },
       );
       return;

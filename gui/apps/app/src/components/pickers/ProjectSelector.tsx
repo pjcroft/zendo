@@ -1,7 +1,9 @@
 import { useCloudroomSignIn } from "@/hooks/queries/cloudroom-queries";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useGitlabConnection } from "@/hooks/useGitlabConnection";
 import { appToast } from "@/components/ui/app-toast";
+import { checkMountedDrive, createGrantServerProject, grantProjectName, grantProjectNote, isVolumesPath } from "@/components/dialogs/MountedDriveGuard";
+import { invalidateProjectListQueries } from "@/hooks/cache-owners/mutation-cache-effects";
 import { sdk } from "@/lib/sdk";
 import { useThisComputer } from "@/hooks/useHostDaemon";
 import { COMPUTER_TITLE, gitlabRepository, getHostPathComparisonKey, getHostPathDirname } from "@cloudroom/domain";
@@ -125,6 +127,7 @@ export function ProjectSelector({
   defaultOpen,
   modal = true,
 }: ProjectSelectorProps) {
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(defaultOpen ?? false);
   const [searchQuery, setSearchQuery] = useState("");
   // The row the user moved to, for the query they moved on. A new query falls back to the most likely row.
@@ -285,10 +288,34 @@ export function ProjectSelector({
   };
   const addRepo = (repo: RepoSuggestion) => {
     if (!suggestions || suggestions.addingKey !== null) return;
-    return suggestions.onAdd(repo).then(
+    const add = () => suggestions.onAdd(repo).then(
       () => handleOpenChange(false),
       () => {},
     );
+    // A folder found under /Volumes can be a network share, typed or
+    // searched for. Suggestions are off since build 72 removed git, but
+    // the guard lives here anyway so reviving them can't revive the
+    // mistake with them.
+    if (repo.source !== "mac" || !isVolumesPath(repo.path)) return add();
+    handleOpenChange(false);
+    return checkMountedDrive(repo.path, {
+      serverFolder: "accept",
+      grantLabel: "Make a server project instead",
+      grantNote: "Zendo can make a small project on the server for this instead of linking the share, and it will remember the grant folder — every thread in it starts with that folder in its boundary.",
+    }).then(async (decision) => {
+      if (decision.action === "proceed") return add();
+      if (decision.action === "server-project") {
+        invalidateProjectListQueries({ queryClient });
+        onChange(decision.project.id);
+        return;
+      }
+      if (decision.action !== "grant") return;
+      const project = await createGrantServerProject(grantProjectName(decision.drive), decision.match);
+      invalidateProjectListQueries({ queryClient });
+      onChange(project.id);
+      appToast.message(grantProjectNote(project, decision.match), { duration: 12_000 });
+    }).catch((error: unknown) =>
+      appToast.error(error instanceof Error ? error.message : "The server project couldn't be made, so nothing was created."));
   };
   const pickFolder = (folder: PickedFolder) => {
     if (folder.projectId && projects.some((project) => project.id === folder.projectId)) {
@@ -688,6 +715,13 @@ export function ProjectSelector({
               className="min-h-0 max-h-[20.25rem] flex-1 scroll-pb-10 overscroll-contain"
             >
               {listItems}
+              {suggestions ? (
+                <div className="px-2 py-1.5 text-[0.6875rem] leading-snug text-muted-foreground/70">
+                  Folders here are on this Mac. Cloud work runs on the
+                  server and the files come back to the folder you picked;
+                  a project with no folder here stays on the server.
+                </div>
+              ) : null}
               {createProject || allowNoProject ? (
                 <div className="sticky bottom-0 flex items-center justify-between gap-1 border-t border-accent bg-[var(--picker-surface)] p-1">
                   <div

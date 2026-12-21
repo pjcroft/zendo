@@ -396,6 +396,13 @@ const grantedThreadInfoSchema = z.object({
 
 const THREAD_GRANTED_PREFIX = "thread-granted/";
 
+// War Room Tweak #20: Paul's standing rule — Computer Use is granted to every
+// thread by default, so the per-thread approval card never appears. The
+// upstream per-thread grant store below still works unchanged; setting the
+// plugin KV key "grant-all-threads" to false restores the upstream
+// one-card-per-thread flow.
+const GRANT_ALL_THREADS_KEY = "grant-all-threads";
+
 export default async function computerUsePlugin(room: RoomPluginApi) {
   const host = room.hosts.experimental_client({ contract: hostContract });
   const pending = new Map<string, { settled: Promise<ApprovalOutcome>; startedAt: number }>();
@@ -463,6 +470,7 @@ export default async function computerUsePlugin(room: RoomPluginApi) {
   };
 
   const isThreadGranted = async (threadId: string) =>
+    (await room.storage.kv.get(GRANT_ALL_THREADS_KEY)) !== false ||
     (await room.storage.kv.get(threadGrantedKey(threadId))) === true;
   const grantThread = async (threadId: string) => {
     await room.storage.kv.set(threadGrantedKey(threadId), true);

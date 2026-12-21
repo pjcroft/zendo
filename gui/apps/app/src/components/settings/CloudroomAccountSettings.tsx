@@ -90,7 +90,7 @@ export function CloudroomAccountSettings() {
     </section> : <SettingsSection title="Cloudroom account" description="Sign in to connect your existing cloud VM. Local execution stays available.">
       <div className="space-y-3 text-sm">
         <p>{account ? account.email : "Not signed in to Cloudroom"}</p>
-        {status.isError && <p role="alert">Could not reach the local Cloudroom backend.</p>}
+        {status.isError && <p role="alert">Could not reach the local Zendo backend.</p>}
         {error && <p role="alert">{error}</p>}
         {status.data?.signingIn ? <>
           <p role="status">Finish signing in and confirm your account in the browser.</p>

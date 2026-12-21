@@ -599,6 +599,7 @@ async function createPendingThreadAndAttemptFirstDispatch(
   const thread = createThreadRecord(deps, {
     request: args.request,
     environmentId: args.environmentId,
+    existingChat: args.deferFork,
     ...(rows.length ? {
       createdAt: rows.reduce((min, row) => Math.min(min, row.createdAt), Infinity),
       latestAttentionAt: rows.reduce((max, row) => Math.max(max, row.createdAt), 0),

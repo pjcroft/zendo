@@ -6,6 +6,7 @@ import {
 } from "@cloudroom/server-contract";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { sdk } from "@/lib/sdk";
+import { runInBackgroundLane } from "@/lib/request-policy";
 import {
   projectSkillsQueryKey,
   skillContentQueryKey,
@@ -73,8 +74,12 @@ export function prefetchSkillDetail(
   projectId: string,
   skill: SkillSummary,
 ): void {
-  void queryClient.prefetchQuery({
+  // Prefetches don't retry inside the lane: the request deadline is twenty
+  // seconds, and three attempts of it would hold a slot for a minute over a
+  // hover. Opening the skill refetches properly, retries and all.
+  void runInBackgroundLane(() => queryClient.prefetchQuery({
     queryKey: skillFilesQueryKey(projectId, skill.id),
+    retry: false,
     queryFn: ({ signal }) =>
       sdk.skills.listFiles({
         projectId,
@@ -83,9 +88,10 @@ export function prefetchSkillDetail(
         signal,
       }),
     staleTime: 5_000,
-  });
-  void queryClient.prefetchQuery({
+  }), { deadlineMs: 25_000 }).catch(() => {});
+  void runInBackgroundLane(() => queryClient.prefetchQuery({
     queryKey: skillContentQueryKey(projectId, skill.id, "SKILL.md"),
+    retry: false,
     queryFn: ({ signal }) =>
       sdk.skills.getContent({
         projectId,
@@ -95,7 +101,7 @@ export function prefetchSkillDetail(
         signal,
       }),
     staleTime: 5_000,
-  });
+  }), { deadlineMs: 25_000 }).catch(() => {});
 }
 
 export function useSkillFiles(projectId: string, skill: SkillSummary | null) {

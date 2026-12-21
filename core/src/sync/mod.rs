@@ -209,7 +209,7 @@ impl Sync {
         let settings = self.settings.lock().unwrap();
         Ok(
             json!({"revision":settings.revision.to_string(),"autoSync":true,"repositorySync":false,"syncState":self.state(),
-            "repositories":workspaces.iter().map(|w| json!({"id":w.id,"name":w.path.file_name().map(|v|v.to_string_lossy()),"sync":false,"workspaceMode":"shared"})).collect::<Vec<_>>(),
+            "repositories":workspaces.iter().filter(|w| !manager.workspaces.is_chat(w)).map(|w| json!({"id":w.id,"name":w.path.file_name().map(|v|v.to_string_lossy()),"sync":false,"workspaceMode":"shared"})).collect::<Vec<_>>(),
             "accounts":[],"worktreesSupported":false}),
         )
     }
@@ -247,7 +247,7 @@ pub async fn check_in(
     if !input.repositories.is_empty() {
         return Err(failure(
             StatusCode::GONE,
-            "this sync worker is outdated; update Cloudroom",
+            "this sync worker is outdated; update Zendo",
         ));
     }
     if settings.device.is_none() {

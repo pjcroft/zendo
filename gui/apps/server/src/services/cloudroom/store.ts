@@ -1,17 +1,11 @@
 import { and, desc, eq, getTableColumns, gt, inArray, isNull, like, or, sql } from "drizzle-orm";
 import { cloudroomCommands, cloudroomThreads, statusTransitionNeedsAttention, threads, threadPluginMetadata, type DbQueryConnection } from "@cloudroom/db";
-import type { ProjectCopyProgress, TeleportLocalStep } from "@cloudroom/domain";
+import type { ProjectCopyProgress } from "@cloudroom/domain";
 import { cloudTurnsElsewhere, emitPluginThreadStatusEntered } from "../plugins/plugin-thread-events.js";
 import { noteTurnFailed, type CloudFailure } from "../system/auth-failure-telemetry.js";
-import { CORE_PLAN_LIMIT, notePlanLimit, notePlanLimitEnded, notePlanLimitStatus } from "../system/plan-limit-telemetry.js";
+import { includesCorePlanLimit, notePlanLimit, notePlanLimitEnded, notePlanLimitStatus } from "../system/plan-limit-telemetry.js";
 import { SANDBOX_PREFIX } from "./sandboxes.js";
 
-export type TeleportProgress = {
-  id: string; owner: string; phase: "checking" | "stopping" | "uploading" | "running" | "complete" | "cancelled" | "error" | "cancelling";
-  completed: number; total: number; error?: string; cloudStarted?: boolean;
-  /** Bytes sent and to send in this stage (the chat text until Cloud starts, then every file), and bytes a second. */
-  sent?: number; bytes?: number; rate?: number;
-};
 /** Every Core session state (core/docs/api.md) and the thread status it shows. A state missing here is newer than
  *  this app: `statusOf` answers null and the thread keeps its status. */
 const CORE_STATUS = {
@@ -33,30 +27,9 @@ export function statusOf(state: string): typeof threads.$inferSelect["status"] |
 /** The session's agent is gone for good: it failed, lost its process, or was closed. */
 export const isDead = (state: string) => state === "failed" || state === "process_lost" || state === "closed";
 
-const teleportNamespace = "cloudroom.teleport";
-export function teleportProgress(db: DbQueryConnection, threadId: string): TeleportProgress | null {
-  const row = db.select({ value: threadPluginMetadata.metadataJson }).from(threadPluginMetadata)
-    .where(and(eq(threadPluginMetadata.threadId, threadId), eq(threadPluginMetadata.pluginId, teleportNamespace))).get();
-  return row ? JSON.parse(row.value) as TeleportProgress : null;
-}
-export const localTeleports = new Map<string, TeleportLocalStep>();
-export function teleportBlocked(db: DbQueryConnection, threadId: string): boolean {
-  const progress = teleportProgress(db, threadId);
-  return Boolean(progress && !["checking", "complete", "cancelled"].includes(progress.phase));
-}
-export function saveTeleportProgress(db: DbQueryConnection, threadId: string, value: TeleportProgress): void {
-  db.insert(threadPluginMetadata).values({ threadId, pluginId: teleportNamespace, metadataJson: JSON.stringify(value) })
-    .onConflictDoUpdate({ target: [threadPluginMetadata.threadId, threadPluginMetadata.pluginId], set: { metadataJson: JSON.stringify(value) } }).run();
-}
 /** What a timed-out request says. Older apps paused a transfer on it; it is retried now (#751). */
 export const TIMED_OUT = "Cloudroom request cancelled or timed out";
-/** Unfinished transfers to resume, including one an older app paused on a timeout. */
-export function pendingTeleports(db: DbQueryConnection): { threadId: string; progress: TeleportProgress }[] {
-  return db.select({ threadId: threadPluginMetadata.threadId, value: threadPluginMetadata.metadataJson }).from(threadPluginMetadata)
-    .where(eq(threadPluginMetadata.pluginId, teleportNamespace)).all()
-    .map(row => ({ threadId: row.threadId, progress: JSON.parse(row.value) as TeleportProgress }))
-    .filter(row => row.threadId === row.progress.owner && (!["complete", "cancelled", "error"].includes(row.progress.phase) || (row.progress.phase === "error" && row.progress.error === TIMED_OUT)));
-}
+// Teleport went in build 72. Its old "cloudroom.teleport" metadata rows may still sit in a real database; nothing reads them now, so a stale in-progress row cannot block a thread.
 const projectCopyNamespace = "cloudroom.project-copy";
 export function projectCopyProgress(db: DbQueryConnection, threadId: string): ProjectCopyProgress | null {
   const row = db.select({ value: threadPluginMetadata.metadataJson }).from(threadPluginMetadata)
@@ -71,20 +44,19 @@ export function saveProjectCopyProgress(db: DbQueryConnection, threadId: string,
 const TRANSFER_PROGRESS_BATCH_SIZE = 900;
 
 export function listThreadTransferProgress(db: DbQueryConnection, threadIds: readonly string[]) {
-  const result = new Map<string, { teleport?: TeleportProgress; projectCopy?: ProjectCopyProgress }>();
+  const result = new Map<string, { projectCopy?: ProjectCopyProgress }>();
   for (let offset = 0; offset < threadIds.length; offset += TRANSFER_PROGRESS_BATCH_SIZE) {
     const rows = db.select({ threadId: threadPluginMetadata.threadId, pluginId: threadPluginMetadata.pluginId, value: threadPluginMetadata.metadataJson })
       .from(threadPluginMetadata)
       .where(and(
         inArray(threadPluginMetadata.threadId, threadIds.slice(offset, offset + TRANSFER_PROGRESS_BATCH_SIZE)),
-        inArray(threadPluginMetadata.pluginId, [teleportNamespace, projectCopyNamespace]),
+        eq(threadPluginMetadata.pluginId, projectCopyNamespace),
       )).all();
     for (const row of rows) {
       const value = JSON.parse(row.value);
       if (!value) continue;
       const progress = result.get(row.threadId) ?? {};
-      if (row.pluginId === teleportNamespace) progress.teleport = value as TeleportProgress;
-      else progress.projectCopy = value as ProjectCopyProgress;
+      progress.projectCopy = value as ProjectCopyProgress;
       result.set(row.threadId, progress);
     }
   }
@@ -260,6 +232,16 @@ export function effectivePrompt(db: DbQueryConnection, threadId: string, id: str
   return { ...input, revision };
 }
 
+/** Server threads behind the Core's records, marked by each sync pass (core-sync.ts). Delivery streams these
+ *  in the background even when this Mac isn't home for them, capped like any background work; the pass that
+ *  finds one caught up clears it and lets the stream go. */
+export const coreCatchUp = new Set<string>();
+
+/** Threads mid cursor-resync (cursor-resync.ts). Delivery holds their
+ *  outbox until the Core's receipts have settled it, so a message the
+ *  Core already finished is never sent again while the repair reads. */
+export const cursorResyncs = new Set<string>();
+
 /** Threads whose earlier sessions' history is being shown (#237, `projectEarlier`): their old turns tell no plugin. */
 export const showingEarlier = new Set<string>();
 
@@ -277,14 +259,16 @@ export function saveStatus(db: DbQueryConnection, threadId: string, status: type
   const lostIdle = before.status === "idle" && cloud?.message?.includes(CORE_HISTORY_LOST) === true
     && commands(db, threadId).every((item) => item.command !== "prompt" || item.state === "completed" || item.state === "cancelled");
   const now = Date.now(), attention = (status === "error" && !lostIdle) || statusTransitionNeedsAttention({ currentStatus: before.status, newStatus: status });
-  const thread = db.update(threads).set({ status, updatedAt: now, ...(attention ? { latestAttentionAt: now } : {}) })
+  // Core's clock for the change, when it gave one: a Mac closed for a weekend used to bump everything it
+  // replayed to "now", in replay order, and the sidebar lost the order the work actually finished in.
+  const thread = db.update(threads).set({ status, updatedAt: now, ...(attention ? { latestAttentionAt: at ?? now } : {}) })
     .where(and(eq(threads.id, threadId), eq(threads.status, before.status))).returning().get();
   if (!thread || showingEarlier.has(thread.id)) return false;
   emitPluginThreadStatusEntered(thread);
   notePlanLimitStatus(thread.id, thread.status, at);
   if (thread.status !== "error" || cloudTurnsElsewhere.has(thread.id)) return true;
   // Noted now, by Core's reason and clock: a catch-up after the Mac slept replays the limit and its resume together.
-  if (cloud?.message?.includes(CORE_PLAN_LIMIT)) notePlanLimit(thread.id, { provider: thread.providerId, execution: "cloud_sandbox", child: thread.parentThreadId !== null }, at);
+  if (includesCorePlanLimit(cloud?.message)) notePlanLimit(thread.id, { provider: thread.providerId, execution: "cloud_sandbox", child: thread.parentThreadId !== null }, at);
   else notePlanLimitEnded(thread.id);
   noteTurnFailed(thread.id, cloud);
   return true;

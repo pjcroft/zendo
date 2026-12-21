@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codexGuardConfig, codexHookSource, shellQuote } from "../../../../../core/src/runtime/command-guard.mjs";
-export { checkCommand, commandGuardBlockReason } from "../../../../../core/src/runtime/command-guard.mjs";
+export { checkCommand, commandGuardBlockReason, gitStateFor, inspectCommand } from "../../../../../core/src/runtime/command-guard.mjs";
 
 let cached: { path: string; config: ReturnType<typeof codexGuardConfig> } | undefined;
 
@@ -11,11 +11,16 @@ let cached: { path: string; config: ReturnType<typeof codexGuardConfig> } | unde
 // folder is one (see createPluginProcessTempDir).
 export function prepareCodexGuard(directory: string): ReturnType<typeof codexGuardConfig> {
   const path = join(directory, "cloudroom-command-guard.mjs");
-  // A missing guard lets every command through (`|| true` below), so each new
+  // A missing guard would fail every command visibly, so each new
   // session writes it again if the file is gone.
-  if (!existsSync(path)) {
+  // Rewritten when it differs, too: a guard left by an older build would keep that build's
+  // rules forever, and the file's name doesn't carry a version.
+  const source = codexHookSource();
+  let held = "";
+  try { held = readFileSync(path, "utf8"); } catch { /* not there yet */ }
+  if (held !== source) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    writeFileSync(path, codexHookSource(), { mode: 0o600 });
+    writeFileSync(path, source, { mode: 0o600 });
   }
   if (cached?.path === path) return cached.config;
   // Codex runs without ELECTRON_RUN_AS_NODE, so without it the packaged app would
@@ -25,7 +30,7 @@ export function prepareCodexGuard(directory: string): ReturnType<typeof codexGua
   const powershellQuote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
   const command = process.platform === "win32"
     ? `$env:ELECTRON_RUN_AS_NODE='1'; & ${powershellQuote(process.execPath)} ${powershellQuote(path)}`
-    : `ELECTRON_RUN_AS_NODE=1 ${shellQuote(process.execPath)} ${shellQuote(path)} || true`;
+    : `ELECTRON_RUN_AS_NODE=1 ${shellQuote(process.execPath)} ${shellQuote(path)}`;
   cached = { path, config: codexGuardConfig(command) };
   return cached.config;
 }

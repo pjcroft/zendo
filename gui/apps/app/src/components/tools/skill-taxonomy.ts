@@ -9,8 +9,8 @@ const SKILL_ROOT_LABELS: Record<
   string
 > = {
   "room-builtin": "Built-in",
-  "room-user": "Cloudroom · user",
-  "room-project": "Cloudroom · project",
+  "room-user": "Zendo · user",
+  "room-project": "Zendo · project",
   "shared-user": "Shared · user",
   "shared-project": "Shared · project",
   plugin: "Plugin",

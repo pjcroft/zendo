@@ -50,6 +50,7 @@ const Database = require(workerData.sqliteModulePath);
 
 const db = new Database(workerData.dbPath);
 db.pragma("journal_mode = WAL");
+db.pragma("secure_delete = ON");
 db.pragma("synchronous = NORMAL");
 db.pragma("busy_timeout = 5000");
 db.pragma("cache_size = -16000");
@@ -148,6 +149,26 @@ function flushWrites() {
   const batch = pendingWrites;
   pendingWrites = [];
   applyBatch(batch);
+  if (batch.some((op) => op.op === "deleteThread")) scheduleScrub();
+}
+
+// A deleted thread's words outlive its rows twice over: FTS5 keeps the terms in its b-tree behind a
+// tombstone until a merge, and the WAL keeps the pages they were on. Merging the whole index is real
+// work, so deletes that land together share one scrub a moment later, on this worker thread where
+// nobody is waiting. Closing runs it at once rather than leaving the words for the next launch.
+let scrubTimer = null;
+function scrubDeleted() {
+  if (scrubTimer) {
+    clearTimeout(scrubTimer);
+    scrubTimer = null;
+  }
+  try { db.exec("INSERT INTO search_segments_fts(search_segments_fts) VALUES('optimize')"); } catch {}
+  try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch {}
+}
+function scheduleScrub() {
+  if (scrubTimer) clearTimeout(scrubTimer);
+  scrubTimer = setTimeout(scrubDeleted, 250);
+  scrubTimer.unref?.();
 }
 
 function scheduleFlush() {
@@ -280,6 +301,7 @@ parentPort.on("message", (msg) => {
     }
     if (msg.type === "close") {
       flushWrites();
+      if (scrubTimer) scrubDeleted();
       try { db.pragma("optimize"); } catch {}
       db.close();
       parentPort.postMessage({ type: "closed", id: msg.id });

@@ -45,6 +45,8 @@ interface MessageActionBarProps {
     text: string,
     attachments?: readonly PromptDraftAttachment[],
   ) => void;
+  onReact?: (emoji: string) => void;
+  onHumanize?: () => void;
   onEdit?: () => void;
   onFork?: () => void;
   onSendToMain?: () => void;
@@ -53,7 +55,13 @@ interface MessageActionBarProps {
 }
 
 interface MessageOverflowAction {
-  icon: "Copy" | "Edit" | "ArrowTurnDown" | "Fork" | "ArrowTurnBackward";
+  icon:
+    | "Copy"
+    | "Quill"
+    | "Edit"
+    | "ArrowTurnDown"
+    | "Fork"
+    | "ArrowTurnBackward";
   plugin?: { pluginId: string | null; icon: string | null };
   key?: string;
   label: string;
@@ -283,6 +291,71 @@ function MobileMessageOverflowPopover({
   );
 }
 
+/** The quick reactions offered on an agent message (War Room tweak #50). */
+export const REACTION_EMOJIS = ["👍", "👎", "❤️", "🔥", "👀"] as const;
+
+function ReactionButton({
+  onReact,
+  className,
+  onOpenChange,
+}: {
+  onReact: (emoji: string) => void;
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const portalScopeProps = usePortalScopeProps();
+  return (
+    <PopoverPrimitive.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onOpenChange?.(next);
+      }}
+    >
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          type="button"
+          className={cn(ACTION_BUTTON_CLASS, className)}
+          aria-label="React to message"
+          data-reaction-trigger=""
+          data-no-sidebar-swipe=""
+          onMouseDown={preventOverlayTriggerSelection}
+        >
+          <Icon name="Smile" className="size-3" />
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          {...portalScopeProps}
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          className="z-50 flex gap-0.5 rounded-full border bg-popover p-1 text-popover-foreground shadow-md outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          {REACTION_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              aria-label={`React with ${emoji}`}
+              className="flex size-8 cursor-pointer items-center justify-center rounded-full text-[17px] leading-none transition-colors hover:bg-surface-recessed"
+              onClick={() => {
+                setOpen(false);
+                onReact(emoji);
+              }}
+            >
+              {emoji}
+            </button>
+          ))}
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
+
 const ACTION_BUTTON_CLASS =
   "inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-40 aria-disabled:cursor-default aria-disabled:text-muted-foreground/40 aria-disabled:hover:text-muted-foreground/40";
 const HOVER_REVEAL_CLASS =
@@ -465,6 +538,8 @@ export function MessageActionBar({
   copyImageUrl,
   createdAt,
   onAddToChat,
+  onReact,
+  onHumanize,
   onEdit,
   onFork,
   onSendToMain,
@@ -503,6 +578,7 @@ export function MessageActionBar({
           (alignment === "start" ? PROSE_COLUMN_INSET_PX : 0);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [reactionOpen, setReactionOpen] = useState(false);
   const expandedRowRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -532,7 +608,11 @@ export function MessageActionBar({
       document.removeEventListener("pointerdown", handlePointerDown, true);
   }, [expanded]);
   const handleExpandedRowClick = (event: MouseEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement | null)?.closest("button")) {
+    const target = event.target as HTMLElement | null;
+    // The reaction trigger opens its popover instead of picking an action;
+    // collapsing here would unmount the popover in the same tap.
+    if (target?.closest("[data-reaction-trigger]")) return;
+    if (target?.closest("button")) {
       setExpanded(false);
     }
   };
@@ -565,6 +645,17 @@ export function MessageActionBar({
             copyText: messageText,
             copyImageUrl,
             kind: "copy" as const,
+          },
+        ]
+      : []),
+    // Humanize sits right after copy, where the approved mockup put it, and
+    // overflows into the menu on narrow widths like every other action here.
+    ...(onHumanize
+      ? [
+          {
+            icon: "Quill" as const,
+            label: "Humanize this message",
+            onSelect: onHumanize,
           },
         ]
       : []),
@@ -615,9 +706,11 @@ export function MessageActionBar({
     })),
   ];
 
-  if (actions.length === 0) {
+  if (actions.length === 0 && onReact === undefined) {
     return null;
   }
+  // The reaction trigger takes one slot in the row's layout, ahead of the actions.
+  const reactionCount = onReact === undefined ? 0 : 1;
 
   const rowClass = cn(
     ACTION_ROW_CLASS,
@@ -650,7 +743,7 @@ export function MessageActionBar({
       mobileActionDisplay === "overflow"
         ? { inlineCount: 0, overflowCount: actions.length }
         : computeMessageActionRowLayout({
-            actionCount: actions.length,
+            actionCount: actions.length + reactionCount,
             availableWidth: !showRowTime
               ? availableWidth
               : inlineRowWidth === undefined
@@ -658,11 +751,19 @@ export function MessageActionBar({
                 : inlineRowWidth - rowTimeReserve,
             actionWidth: TOUCH_ACTION_WIDTH_PX,
           });
+    // The reaction trigger always renders, so it always holds its slot even
+    // when the measured layout fits nothing beside the overflow trigger.
+    const effectiveInlineCount = Math.max(layout.inlineCount, reactionCount);
+    const mobileInlineActions = actions.slice(
+      0,
+      Math.max(0, effectiveInlineCount - reactionCount),
+    );
     // The hidden copy below measures the time before the first tap, so one
     // tap on ⋯ always does the same thing.
     const canExpandInline =
       columnWidth !== undefined &&
-      actionRowWidth(actions.length, TOUCH_ACTION_WIDTH_PX) + rowTimeReserve <=
+      actionRowWidth(actions.length + reactionCount, TOUCH_ACTION_WIDTH_PX) +
+        rowTimeReserve <=
         columnWidth - EXPANDED_ROW_COMFORT_PX;
     const touchTime =
       createdAt === undefined ? null : (
@@ -685,6 +786,13 @@ export function MessageActionBar({
             )}
             onClick={handleExpandedRowClick}
           >
+            {onReact ? (
+              <ReactionButton
+                onReact={onReact}
+                className={MOBILE_INLINE_ACTION_CLASS}
+                onOpenChange={setReactionOpen}
+              />
+            ) : null}
             <MobileInlineActions
               actions={actions}
               onCopied={() => setCopiedFromRow(true)}
@@ -700,10 +808,15 @@ export function MessageActionBar({
           className={rowClass}
           style={showRowTime ? { maxWidth: inlineRowWidth } : undefined}
         >
-          {layout.inlineCount > 0 ? (
-            <MobileInlineActions
-              actions={actions.slice(0, layout.inlineCount)}
+          {onReact ? (
+            <ReactionButton
+              onReact={onReact}
+              className={MOBILE_INLINE_ACTION_CLASS}
+              onOpenChange={setReactionOpen}
             />
+          ) : null}
+          {mobileInlineActions.length > 0 ? (
+            <MobileInlineActions actions={mobileInlineActions} />
           ) : null}
           {layout.overflowCount > 0 ? (
             canExpandInline ? (
@@ -711,7 +824,7 @@ export function MessageActionBar({
                 type="button"
                 className={cn(
                   MOBILE_OVERFLOW_TRIGGER_CLASS,
-                  layout.inlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
+                  effectiveInlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
                 )}
                 aria-label="Message actions"
                 aria-expanded={false}
@@ -728,11 +841,11 @@ export function MessageActionBar({
               </button>
             ) : (
               <MobileMessageOverflowPopover
-                actions={actions.slice(layout.inlineCount)}
+                actions={actions.slice(mobileInlineActions.length)}
                 alignment={alignment}
                 createdAt={createdAt}
                 triggerClassName={
-                  layout.inlineCount > 0
+                  effectiveInlineCount > 0
                     ? OVERFLOW_TRIGGER_TIGHTEN_CLASS
                     : undefined
                 }
@@ -757,17 +870,24 @@ export function MessageActionBar({
   }
 
   const layout = computeMessageActionRowLayout({
-    actionCount: actions.length,
+    actionCount: actions.length + reactionCount,
     availableWidth,
     actionWidth: DESKTOP_ACTION_WIDTH_PX,
   });
+  // The reaction trigger always renders, so it always holds its slot even
+  // when the measured layout fits nothing beside the overflow trigger.
+  const effectiveInlineCount = Math.max(layout.inlineCount, reactionCount);
+  const desktopInlineActions = actions.slice(
+    0,
+    Math.max(0, effectiveInlineCount - reactionCount),
+  );
   const timestampOffset =
     actionRowWidth(
-      layout.inlineCount + (layout.overflowCount > 0 ? 1 : 0),
+      effectiveInlineCount + (layout.overflowCount > 0 ? 1 : 0),
       DESKTOP_ACTION_WIDTH_PX,
     ) +
     ACTION_ROW_GAP_PX -
-    (layout.inlineCount > 0 && layout.overflowCount > 0
+    (effectiveInlineCount > 0 && layout.overflowCount > 0
       ? OVERFLOW_TRIGGER_TIGHTEN_PX
       : 0);
 
@@ -777,8 +897,18 @@ export function MessageActionBar({
         ref={desktopSlotRef}
         className={cn(slotClass, "h-5 max-md:pointer-coarse:h-7")}
       >
-        <div className={rowClass} data-menu-open={menuOpen || undefined}>
-          {actions.slice(0, layout.inlineCount).map((action) => (
+        <div
+          className={rowClass}
+          data-menu-open={menuOpen || reactionOpen || undefined}
+        >
+          {onReact ? (
+            <ReactionButton
+              onReact={onReact}
+              className={cn(HOVER_REVEAL_CLASS, mobileDirectActionClass)}
+              onOpenChange={setReactionOpen}
+            />
+          ) : null}
+          {desktopInlineActions.map((action) => (
             <DesktopMessageAction
               key={action.key ?? action.label}
               action={action}
@@ -795,7 +925,7 @@ export function MessageActionBar({
                     ACTION_BUTTON_CLASS,
                     HOVER_REVEAL_CLASS,
                     mobileDirectActionClass,
-                    layout.inlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
+                    effectiveInlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
                     "data-[state=open]:text-foreground data-[state=open]:opacity-100",
                   )}
                   aria-label="More actions"
@@ -809,7 +939,7 @@ export function MessageActionBar({
                 className={MENU_CONTENT_WIDTH_CLASS}
               >
                 <MessageActionMenuItems
-                  actions={actions.slice(layout.inlineCount)}
+                  actions={actions.slice(desktopInlineActions.length)}
                 />
               </DropdownMenuContent>
             </DropdownMenu>

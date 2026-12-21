@@ -196,6 +196,7 @@ function renderPicker({
   splitPane = false,
   muted = false,
   onSelectModel,
+  modes,
 }: {
   onSelectedProviderChange?: ((value: string) => void) | null;
   onModelChange?: (value: string) => void;
@@ -215,6 +216,7 @@ function renderPicker({
   splitPane?: boolean;
   muted?: boolean;
   onSelectModel?: (selection: ModelReasoningPickerSelection) => void;
+  modes?: { short: boolean; lean: boolean; onChange: (mode: "short" | "lean", on: boolean) => void };
 } = {}) {
   const { queryClient, wrapper } = createQueryClientTestHarness();
   queryClient.setQueryData(
@@ -257,6 +259,7 @@ function renderPicker({
         muted={muted}
         modal={false}
         onSelectModel={onSelectModel}
+        modes={modes}
       />
       <button type="button">Composer action</button>
     </div>
@@ -353,7 +356,7 @@ describe("ModelReasoningPicker", () => {
     expect(document.activeElement).toBe(model);
   });
 
-  it("expands extra models in place", () => {
+  it("lists extra models inline without an expander (Zendo tweak #9)", () => {
     renderPicker({
       moreModelOptions: [{ value: "legacy", label: "Legacy" }],
     });
@@ -362,10 +365,9 @@ describe("ModelReasoningPicker", () => {
         name: "Provider and model",
       }),
     );
-    expect(screen.queryByText("Legacy")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "More models" }));
     expect(screen.getByText("Legacy")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Fewer models" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "More models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fewer models" })).toBeNull();
   });
 
   it("leaves modified arrows and models without reasoning alone", () => {
@@ -1252,7 +1254,6 @@ describe("buildModelNavRows", () => {
       modelOptions: primary,
       moreModelOptions: more,
       isSearching: true,
-      showMoreModels: false,
     });
 
     expect(rows).toEqual([
@@ -1262,39 +1263,24 @@ describe("buildModelNavRows", () => {
     ]);
   });
 
-  it("puts a toggle before the extra models and lists them only when expanded", () => {
-    const collapsed = buildModelNavRows({
+  it("lists the extra models after the primary ones, with no toggle (Zendo tweak #9)", () => {
+    const rows = buildModelNavRows({
       modelOptions: primary,
       moreModelOptions: more,
       isSearching: false,
-      showMoreModels: false,
     });
-    expect(collapsed.map((row) => row.kind)).toEqual([
-      "model",
-      "model",
-      "more-toggle",
-    ]);
-
-    const expanded = buildModelNavRows({
-      modelOptions: primary,
-      moreModelOptions: more,
-      isSearching: false,
-      showMoreModels: true,
-    });
-    expect(expanded.map((row) => row.kind)).toEqual([
-      "model",
-      "model",
-      "more-toggle",
-      "model",
+    expect(rows).toEqual([
+      { kind: "model", option: primary[0] },
+      { kind: "model", option: primary[1] },
+      { kind: "model", option: more[0] },
     ]);
   });
 
-  it("omits the toggle entirely when there are no extra models", () => {
+  it("lists just the primary models when there are no extra models", () => {
     const rows = buildModelNavRows({
       modelOptions: primary,
       moreModelOptions: [],
       isSearching: false,
-      showMoreModels: true,
     });
 
     expect(rows).toEqual([
@@ -1303,13 +1289,12 @@ describe("buildModelNavRows", () => {
     ]);
   });
 
-  it("lists local models first, even ones hidden behind the toggle", () => {
+  it("lists local models first, including ones from the extra models", () => {
     const local = { value: "ollama/qwen", label: "Qwen", localOnly: true };
     const hiddenLocal = { value: "ollama/gemma", label: "Gemma", localOnly: true };
     const input = {
       modelOptions: [primary[0]!, local, primary[1]!],
       moreModelOptions: [more[0]!, hiddenLocal],
-      showMoreModels: false,
     };
 
     expect(buildModelNavRows({ ...input, isSearching: false })).toEqual([
@@ -1317,7 +1302,7 @@ describe("buildModelNavRows", () => {
       { kind: "model", option: hiddenLocal },
       { kind: "model", option: primary[0] },
       { kind: "model", option: primary[1] },
-      { kind: "more-toggle" },
+      { kind: "model", option: more[0] },
     ]);
     expect(
       buildModelNavRows({ ...input, isSearching: true }).map((row) =>
@@ -1333,7 +1318,6 @@ describe("buildModelNavRows", () => {
     const input = {
       modelOptions: [allModels, primary[0]!, local, primary[1]!, rare],
       moreModelOptions: more,
-      showMoreModels: false,
       // "gone" leads with 4 picks but is no longer offered, so it takes no top spot.
       // "a", "c" and "b" tie at 3: the latest pick leads. "d" has 2: too few to move up.
       mostUsed: mostUsedModels([
@@ -1420,5 +1404,22 @@ describe("buildModelNavRows", () => {
       reasoningValue: "none",
     });
     expect(screen.queryByRole("button", { name: /^Reasoning effort:/u })).toBeNull();
+  });
+  it("keeps Short and Lean on the thread's own tab only", async () => {
+    const modes = { short: true, lean: false, onChange: vi.fn() };
+    renderPicker({ onSelectedProviderChange: null, onSelectModel: vi.fn(), modes });
+    fireEvent.click(screen.getByRole("button", { name: "Provider and model" }));
+    expect(screen.getByText("Short")).toBeTruthy();
+    expect(screen.getByText("Lean")).toBeTruthy();
+    // Previewing another harness: the rows would read as that tab's settings.
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    expect(await screen.findByText("Opus 4.7")).toBeTruthy();
+    expect(screen.queryByText("Short")).toBeNull();
+    expect(screen.queryByText("Lean")).toBeNull();
+    cleanup();
+    // A tab with no models on it doesn't get them either.
+    renderPicker({ modelOptions: [], modelValue: "", modes });
+    fireEvent.click(screen.getByRole("button", { name: "Provider and model" }));
+    expect(screen.queryByText("Short")).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useGitlabConnection } from "@/hooks/useGitlabConnection";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
@@ -10,8 +10,6 @@ import { cn } from "@cloudroom/shared-ui/lib/utils";
 import { useClaudeConnection } from "@/components/ClaudeConnection";
 import { useCloudLogin } from "@/components/CodexConnectionPanel";
 import { CreditsBar, refillDate, refillText } from "@/components/CloudQueue";
-import { AccountStandingBar } from "@/components/settings/LeaderboardSection";
-import { formatReferralDollars, useReferrals } from "@/components/settings/ReferralsSettingsSection";
 import { RoomLogo } from "@/components/ui/cloudroom-logo";
 import { SETTINGS_CARD_CLASS, SETTINGS_CARD_ROW_CLASS } from "@/components/ui/settings-section";
 import { useCloudroomAccount } from "@/hooks/queries/cloudroom-queries";
@@ -19,17 +17,10 @@ import { useSystemProviders } from "@/hooks/queries/system-queries";
 import { getProviderIconInfo, getProviderIconTintStyle } from "@/lib/provider-icon";
 import { CLOUD_CREDITS_SETTINGS_PATH } from "@/lib/route-paths";
 import { sdk } from "@/lib/sdk";
-import { openUpgrade } from "@/lib/upgrade-prompt";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import { getSettingsSectionRoutePath } from "./settings-sections";
 
 type PlanUsage = NonNullable<CloudroomStatus["planUsage"]>;
 const TILE_CLASS = "grid size-8 shrink-0 place-items-center rounded-lg bg-foreground/8";
-const openBilling = () => openUpgrade("settings_account");
-/** The one booking page for paying customers (docs/scopes/calls.md#one-booking-page). The website picks the calendar. */
-const CALL_URL = "https://www.cloudroom.dev/call?from=app";
-/** The cheque's paper, like the invite tickets'. */
-const PAPER: CSSProperties = { backgroundColor: "#f3ecdb", backgroundImage: "repeating-linear-gradient(90deg, transparent 0 22px, rgba(120,100,60,.05) 22px 23px)" };
 const count = (value: number) => Math.floor(value).toLocaleString("en-US");
 
 export function StatusPill({ ok, title, children }: { ok: boolean; title?: string; children: ReactNode }) {
@@ -49,31 +40,22 @@ export function AccountOverview({ email: real, onSignOut }: { email: string; onS
   const claude = useClaudeConnection({ target: "cloud" }, Boolean(accountId)).data?.state;
   const codex = useCloudLogin("codex").data?.state;
   const lab = useGitlabConnection().state;
-  const paid = Boolean(status?.plan && status.plan !== "free");
-  const callEligible = paid || Boolean(status?.planUsage?.callEligible);
   return <>
     <div className="grid gap-4 sm:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
       <MembershipCard email={email} plan={status?.plan ?? null} login={githubUser?.login ?? null} usage={status?.planUsage ?? null} />
       <div className={cn(SETTINGS_CARD_CLASS, "flex flex-col")}>
-        {paid
-          ? <ActionRow icon="CreditCard" title="Manage plan" detail="Upgrade, change, or cancel" external onClick={openBilling} />
-          : <ActionRow icon="Zap" title="Upgrade to Pro" detail="55,000 Cloud Credits every month" external onClick={openBilling} />}
-        <ActionRow icon="Plus" title="Buy credits" detail="From $10 · $1 = 1,000 credits" external onClick={openBilling} />
-        <ActionRow icon="FileText" title="Invoices" detail="Receipts for every payment" external onClick={openBilling} />
-        {callEligible && <ActionRow icon="Calendar" title="Book a 1:1 call" detail="+20,000 credits if you show up" external onClick={() => openUrlInExternalBrowser(CALL_URL)} />}
+        {/* Zendo build 65: no plan, credits, invoices or 1:1 call rows. */}
         <ActionRow icon="LogOut" title="Sign out" detail="Cloud agents keep running" onClick={onSignOut} />
       </div>
     </div>
-    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)]">
+    <div className="grid gap-4">
       <ConnectedCard rows={[
         ["GitHub", <span className={cn(TILE_CLASS, "text-foreground")}><Icon name="Github" className="size-4" aria-hidden /></span>, github],
         ...(lab?.login ? [["GitLab", <span className={TILE_CLASS}><img src="/gitlab.svg" alt="" className="size-4"/></span>, lab.expired ? "expired" : "connected"] as [string, ReactNode, string]] : []),
         ["Claude Code", <AgentLogo id="claude-code" />, claude],
         ["Codex", <AgentLogo id="codex" />, codex],
       ]} />
-      <PartnerCheque email={email} />
     </div>
-    <AccountStandingBar />
   </>;
 }
 
@@ -128,37 +110,6 @@ function ActionRow({ icon, title, detail, external, onClick }: { icon: IconName;
     </span>
     <Icon name={external ? "ExternalLink" : "ChevronRight"} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
   </button>;
-}
-
-/** The affiliate program, as a cheque made out to the member (David, 2026-11-16). Opens the in-app Referrals tab. */
-function PartnerCheque({ email }: { email: string }) {
-  const navigate = useNavigate();
-  const referrals = useReferrals().data;
-  const earning = Boolean(referrals && referrals.monthlyCents > 0);
-  return <div data-testid="account-partner-cheque" className="flex overflow-hidden rounded-2xl text-[#1c1a15]" style={PAPER}>
-    <div className="flex min-w-0 flex-1 flex-col px-5 py-4">
-      <p className="font-mono text-[10px] font-semibold tracking-[0.2em] text-[#7d735f] uppercase">{earning ? "Referrals · 40% for life" : "Referrals · Pay to"}</p>
-      {earning && referrals ? (
-        <div className="mt-3 flex items-baseline justify-between gap-2 border-b-[1.5px] border-[#1c1a15]/35 pb-2">
-          <p className="font-serif text-[30px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{formatReferralDollars(referrals.monthlyCents)}<span className="text-[15px] font-normal text-[#6f6655]">/mo</span></p>
-          <p className="truncate text-xs text-[#6f6655] tabular-nums">{referrals.payingCount} paying · {referrals.signupsCount} signed up</p>
-        </div>
-      ) : (
-        <p className="mt-3 truncate border-b-[1.5px] border-[#1c1a15]/35 pb-2 font-serif text-[22px] leading-none tracking-[-0.02em]">{email}</p>
-      )}
-      <p className="mt-2 text-[13px] text-[#6f6655]">1 Pro friend = $20/mo. Paid every month they stay.</p>
-      <div className="mt-auto flex pt-3">
-        <button type="button" onClick={() => navigate(getSettingsSectionRoutePath("referrals"))}
-          className="flex h-8 items-center gap-1.5 rounded-md bg-[#1c1a15] px-3 text-xs font-semibold text-[#f3ecdb] hover:brightness-125">
-          {referrals?.joined ? "Open referrals" : "Get your link"}<Icon name="ArrowRight" className="size-3.5" aria-hidden />
-        </button>
-      </div>
-    </div>
-    <div className="flex w-[124px] shrink-0 flex-col items-center justify-center border-l-2 border-dashed border-[#b9ad8f] bg-[#e9dfc6]">
-      <p className="font-serif text-[54px] leading-none font-semibold tracking-[-0.04em]">40<span className="text-[32px]">%</span></p>
-      <p className="mt-2 -rotate-[4deg] border-2 border-[#1c1a15] bg-[#bfff00] px-2 py-0.5 font-mono text-[10px] font-bold tracking-[0.18em]">FOR LIFE</p>
-    </div>
-  </div>;
 }
 
 function ConnectedCard({ rows }: { rows: [string, ReactNode, string | undefined][] }) {

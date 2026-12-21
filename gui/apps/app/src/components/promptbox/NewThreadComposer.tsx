@@ -19,16 +19,15 @@ import {
   clearCloudroomRequestId,
 } from "@/hooks/queries/cloudroom-queries";
 import { CLOUD_LOCKED_REASON, showCloudSignIn, useCloudLocked } from "@/hooks/useCloudLocked";
+import { useGpuBoxWakeGate } from "@/hooks/useGpuBoxWakeGate";
 import { macIsOff } from "@/cloud/cloud-mode";
 import { fetchWithAppSurface } from "@/lib/app-surface";
 import { withLocalStorage } from "@/lib/browser-storage";
 import { useIsCompactViewport } from "@cloudroom/shared-ui/hooks/use-compact-viewport";
 import { ProviderRequirementBanner } from "./banner/ProviderRequirementBanner";
 import { CloudClaudeStrip, useCloudClaudeMissing } from "./banner/CloudClaudeStrip";
-import { CloudCapacityCard, CloudLimitCard, CloudQueueCard, FreePlanTip } from "@/components/CloudQueue";
-import { OneClickScans } from "@/components/ActivationChecklist";
-import { TryCloudHint } from "@/components/promptbox/TryCloudHint";
-import { CloudBranchPicker, CloudEnvPicker } from "./CloudBranchPicker";
+import { CloudCapacityCard, CloudLimitCard, CloudQueueCard } from "@/components/CloudQueue";
+import { CloudEnvPicker } from "./CloudEnvPicker";
 import { Button } from "@cloudroom/shared-ui/button";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import {
@@ -66,7 +65,10 @@ import type {
   SystemEnvironmentProvider,
   SystemExecutionOptionsModelLoadError,
 } from "@cloudroom/server-contract";
-import type { ProjectSelectorCreateProjectConfig } from "@/components/pickers/ProjectSelector";
+import type {
+  ProjectSelectorCreateProjectConfig,
+  ProjectSelectorOption,
+} from "@/components/pickers/ProjectSelector";
 import {
   encodeReuseValue,
   encodeProviderValue,
@@ -75,10 +77,6 @@ import {
 import { providerInputsControlRequired } from "@/components/pickers/environment-provider-inputs";
 import { useMachineProviderInputs } from "@/components/pickers/machine-provider-inputs";
 import { formatModelLoadErrorText } from "@/components/pickers/model-load-error-message";
-import {
-  UncensoredGateDialog,
-  useUncensoredSubmitGate,
-} from "@/components/pickers/UncensoredGateDialog";
 import {
   NewThreadPromptBox,
   type NewThreadPromptBoxProps,
@@ -113,6 +111,7 @@ import {
 } from "@/hooks/usePromptDraftStorage";
 import { usePromptBoxMachinePreference } from "@/hooks/thread-creation-options/persisted-selection-fields";
 import { agentExecutionTarget, saveNewThreadMachine, saveStartedMachine, startingExecutionTarget } from "@/hooks/useStartingMachine";
+import { useCloudPickerCatalogLookup } from "@/hooks/useCloudPickerCatalog";
 import { useCloudVps, vpsSummary } from "@/components/settings/VpsSettings";
 import { useOptionalPaneContext } from "@/views/thread-detail/PaneContext";
 import { useThreadCreationOptions } from "@/hooks/useThreadCreationOptions";
@@ -204,8 +203,17 @@ type PickedDraftEnvironment =
 export interface NewThreadComposerState {
   connectionFooter?: ReactNode;
   projectId: string;
+  /** Where a thread started now would run. An app thread runs on the server either way. */
+  executionTarget: "local" | "cloud";
   isProjectless: boolean;
   projects: readonly SidebarProject[] | undefined;
+  /**
+   * The options the composer's own project picker lists, newest work
+   * first. The App dialog asks the same question when no project is
+   * selected, and it should offer the same list in the same order
+   * rather than a second one that can drift.
+   */
+  projectOptions: readonly ProjectSelectorOption[];
   sidebarNavigation: SidebarBootstrapResponse | undefined;
   sidebarNavigationError: boolean;
   currentProject: SidebarProject | undefined;
@@ -254,6 +262,9 @@ export interface NewThreadComposerSubmission extends NewThreadRequest {
   cloudEnvironmentId?: string | null;
   /** Start without `reasoningLevel`, so Pi uses the model's own effort (a self-hosted Core's own Pi model). */
   modelDefaultReasoning?: true;
+  /** Short / Lean, only when Paul moved a switch here. Left out, the project's defaults decide. */
+  shortMode?: boolean;
+  leanMode?: boolean;
 }
 
 export interface NewThreadComposerProps {
@@ -660,7 +671,7 @@ export function NewThreadComposer({
     setCloudTarget(target);
     localStorage.setItem(CLOUD_TARGET_KEY, target);
   };
-  const [cloudBranch, setCloudBranch] = useState<{
+  const [cloudBranch] = useState<{
     projectId: string | null;
     branch: string | null;
   }>({ projectId: null, branch: null });
@@ -712,6 +723,29 @@ export function NewThreadComposer({
     }
     return projects?.find((project) => project.id === projectId);
   }, [isProjectless, projectId, projects, sidebarNavigationQuery.data]);
+  // Short / Lean start from the project's standing defaults (on when it says nothing), and a switch moved
+  // here belongs to this project alone — picking another project shows that project's defaults again,
+  // rather than carrying a pick across. Nothing is sent unless Paul actually moved one, so a composer
+  // that hasn't loaded the project yet can't override its defaults with a guess.
+  const [modePick, setModePick] = useState<{ projectId: string; short: boolean; lean: boolean } | null>(null);
+  const projectModes = {
+    short: currentProject?.shortModeDefault ?? true,
+    lean: currentProject?.leanModeDefault ?? true,
+  };
+  const pickedModes = modePick?.projectId === projectId ? modePick : null;
+  const newThreadModes = pickedModes ?? projectModes;
+  const changeNewThreadMode = useCallback(
+    (mode: "short" | "lean", on: boolean) => {
+      setModePick((current) => ({
+        projectId,
+        ...(current?.projectId === projectId ? current : projectModes),
+        [mode]: on,
+      }));
+    },
+    // projectModes is rebuilt every render; its two booleans are what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, projectModes.lean, projectModes.short],
+  );
   const projectSources = useMemo(
     () => currentProject?.sources ?? [],
     [currentProject?.sources],
@@ -788,8 +822,7 @@ export function NewThreadComposer({
   const projectGitRemoteUrl = currentProject?.gitRemoteUrl;
   // Uploaded folders have no remote branches in Cloud.
   const gitlabProject = Boolean(gitlabRepository(projectGitRemoteUrl));
-  const cloudBranchPickerShown =
-    !isProjectless && (gitlabProject || /github\.com[/:]/.test(projectGitRemoteUrl ?? ""));
+  const cloudBranchPickerShown = false;
   const cloudBaseBranch =
     cloudBranchPickerShown && cloudBranch.projectId === projectId
       ? cloudBranch.branch
@@ -1127,21 +1160,16 @@ export function NewThreadComposer({
     supportsUltraFast,
     clearReuseEnvironment,
   } = creationOptions;
-  const {
-    checkBeforeSubmit: checkUncensoredBeforeSubmit,
-    gate: uncensoredGate,
-    setGate: setUncensoredGate,
-  } = useUncensoredSubmitGate(selectedProviderId);
   const isLocalOnlyModel =
     activeModel?.localOnly === true ||
     /^(?:custom:)?(?:ollama|lmstudio|lm-studio|llamacpp|llama\.cpp|vllm|mlx|localai|local)(?:[:/]|$)/iu.test(
       activeModel?.routeProviderId ?? selectedModel ?? "",
     );
-  const executionTarget = macIsOff()
-    ? "cloud"
-    : cloudLocked || isLocalOnlyModel
-      ? "local"
-      : agentExecutionTarget(storedExecutionTarget, cloudPicked, selectedProviderId);
+  // Build 72: new threads run on the server. The only local starts left
+  // are a fork that explicitly reuses a local environment, and an install
+  // with no server at all (cloudLocked) -- Paul's has one.
+  const executionTarget =
+    cloudLocked || seed?.environment !== undefined ? "local" : "cloud";
   useEffect(() => {
     if (executionTarget !== "cloud" || !cloudConnection.data?.ready) return;
     const select = () => void fetchWithAppSurface("/api/v1/cloudroom/account/project", {
@@ -1151,7 +1179,63 @@ export function NewThreadComposer({
     const timer = setInterval(() => { if (document.visibilityState === "visible") select(); }, 5 * 60_000);
     return () => clearInterval(timer);
   }, [executionTarget, projectId, cloudConnection.data?.ready]);
+  // War Room tweak #26: on Paul's self-hosted Core every thread is a Cloud
+  // thread, but the starting target is read from persisted state (the
+  // starting-machine preference plus a 24-hour per-project Local stick in
+  // localStorage) that nothing re-checked against the connected Core — a
+  // stale Local start left the home composer probing this Mac for CLIs it
+  // does not have, and it stayed Local however long the Core had been
+  // connected. When the connected Core is the self-hosted one, a new-thread
+  // composer that would start Local heals to Cloud as soon as the Core
+  // reports ready, and the stale stick is rewritten so later launches
+  // start in Cloud directly. An explicit Local pick in this draft
+  // (pickedEnvironment) is the user's word and is never overridden; seeds
+  // keep theirs; managed Cloud and local-only installs are untouched
+  // (selfHosted is false there).
+  const selfHostedCoreReady =
+    cloudConnection.data?.ready === true &&
+    cloudConnection.data?.selfHosted === true;
+  const healedLocalStartProjectsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!selfHostedCoreReady || cloudLocked) return;
+    if (selectionScope !== "new-thread") return;
+    if (seed?.executionTarget !== undefined || seed?.environment !== undefined)
+      return;
+    if (pickedEnvironment !== null) return;
+    if (storedExecutionTarget !== "local") return;
+    if (healedLocalStartProjectsRef.current.has(projectId)) return;
+    healedLocalStartProjectsRef.current.add(projectId);
+    saveStartedMachine("cloud", projectId);
+    setExecutionTarget("cloud");
+  }, [
+    cloudLocked,
+    pickedEnvironment,
+    projectId,
+    seed?.environment,
+    seed?.executionTarget,
+    selectionScope,
+    selfHostedCoreReady,
+    storedExecutionTarget,
+  ]);
+  // War Room tweak #26: the in-thread surfaces pass the Core preview
+  // catalogue to the picker (tweak #15); the new-thread composer never
+  // did, so opening the model picker here prefetched and previewed this
+  // Mac's execution options for every sibling provider — the burst of
+  // local CLI probes (and "could not find the Codex CLI on this machine")
+  // on a machine that runs no local harnesses. In Cloud on the self-hosted
+  // Core, previews come from the Core, like everywhere else.
+  const cloudPreviewCatalog = useCloudPickerCatalogLookup(
+    executionTarget === "cloud" && selfHostedCoreReady,
+  );
   const selectedThreadModel = activeModel?.model ?? selectedModel;
+  // War Room tweak #7: picking a gpu-box model wakes the box first.
+  // The gate only ever blocks Send (via submitDisabledReason below and
+  // the banner), never the pick itself.
+  const gpuBoxWake = useGpuBoxWakeGate({
+    providerId: selectedProviderId,
+    model: selectedThreadModel,
+    enabled: executionTarget === "cloud",
+  });
   const cloudLevels = cloudReasoningLevels(cloudConnection.data, selectedProviderId, selectedThreadModel);
   const cloudFastSupported = executionTarget === "cloud" && cloudServiceTierSupported(cloudConnection.data, selectedProviderId);
   // Cloud runs Ultra Fast only when its Core lists it for the model; otherwise the thread starts at standard speed.
@@ -1212,6 +1296,34 @@ export function NewThreadComposer({
     () => cloudOpenCodeModelIssue(cloudOpenCodeModelsRef, selectedThreadModel),
     [cloudOpenCodeModelsRef, selectedThreadModel],
   );
+  // War Room tweak #22 (Fix 4): the composer's own pair guard, matching
+  // the hook's reconciliation. On Paul's self-hosted Core with a live
+  // status, a selected model the Core doesn't list for the selected
+  // harness is a crossed pair from a mid-switch state — block the send
+  // here instead of letting the app server's validateReasoning answer
+  // with a 400. Claude Code is exempt (the Core runs exact Claude models
+  // its catalog omits, e.g. [1m] variants — ADR 0133), Pi's list is the
+  // curated OpenRouter set rather than the Core profile's, and the
+  // "default" sentinels always pass. When the status errored or the
+  // profile is absent, this stays silent and the server decides.
+  const cloudPairProfile =
+    executionTarget === "cloud" &&
+    cloudConnection.data?.selfHosted === true &&
+    cloudConnection.isSuccess &&
+    !cloudConnection.isError &&
+    selectedProviderId !== "claude-code" &&
+    selectedProviderId !== "pi"
+      ? cloudHarness(cloudConnection.data, selectedProviderId)
+      : undefined;
+  const cloudModelMismatch =
+    cloudPairProfile?.models != null &&
+    cloudPairProfile.models.length > 0 &&
+    selectedThreadModel !== "" &&
+    selectedThreadModel !== "default" &&
+    selectedThreadModel !== "acp-default" &&
+    !cloudPairProfile.models.some(
+      (entry) => entry.model === selectedThreadModel,
+    );
 
   const promptDraft = usePromptDraftStorage(draftStorage);
   const textEffects = useComposerTextEffects(promptDraft.storageKey);
@@ -1944,6 +2056,14 @@ export function NewThreadComposer({
           ? "Loading projects…"
         : !selectedThreadModel || isLoadingModels
           ? "Select a model"
+        : cloudModelMismatch
+          ? "Model doesn't match the selected agent — pick a model"
+        : gpuBoxWake.state === "checking"
+            ? "Checking gpu-box…"
+          : gpuBoxWake.state === "waking"
+            ? "Waking gpu-box…"
+          : gpuBoxWake.state === "error"
+            ? "gpu-box didn't wake up"
           : cloudFiltered && !cloudLevels.includes(reasoningLevel)
             ? "Select a reasoning level supported by the cloud model"
           : isSubmitting || isUploading || isCopyingAttachments
@@ -2007,6 +2127,7 @@ export function NewThreadComposer({
           ? {}
           : { sendAt: submitOptions.sendAt }),
         ...(pluginSubmission === undefined ? {} : { pluginSubmission }),
+        ...(pickedModes ? { shortMode: pickedModes.short, leanMode: pickedModes.lean } : {}),
       };
       if (executionTarget === "cloud")
         request.requestId = await cloudroomRequestId(
@@ -2021,9 +2142,6 @@ export function NewThreadComposer({
       setComposerError(null);
       await runWithBusyFlag(isSubmittingRef, setIsSubmitting, async () => {
         try {
-          if (!(await checkUncensoredBeforeSubmit())) {
-            return;
-          }
           await onSubmit(request);
           promptDraft.clearIfCurrentMatches(submittedDraft);
           if (executionTarget === "cloud")
@@ -2058,6 +2176,7 @@ export function NewThreadComposer({
       clearReuseEnvironment,
       executionTarget,
       executionInputSources,
+      pickedModes,
       onSubmit,
       permissionMode,
       projectDefaultsUnavailable,
@@ -2090,7 +2209,6 @@ export function NewThreadComposer({
       setIsSubmitting,
       setStoredMachineId,
       setUserPickedEnvironment,
-      checkUncensoredBeforeSubmit,
     ],
   );
 
@@ -2232,9 +2350,6 @@ export function NewThreadComposer({
                   : {}),
                 onAddMachine: () => navigate(getSettingsRoutePath("machines")),
               },
-              ...(executionTarget === "local" && !cloudLocked && !isLocalOnlyModel && !environmentLocked && cloudCanRunHarness(selectedProviderId)
-                ? { hint: <TryCloudHint draftLength={promptDraft.text.trim().length} github={cloudBranchPickerShown} onUseCloud={selectCloudTarget} /> }
-                : {}),
               value: effectiveEnvironmentValue,
               sources: projectSources,
               disabled: environmentLocked,
@@ -2261,23 +2376,6 @@ export function NewThreadComposer({
             cloudInputsSlot:
               executionTarget === "cloud" ? (
                 <>
-                  {cloudBranchPickerShown && !locks.baseBranch && projectId !== null ? (
-                    <CloudBranchPicker
-                      gitlab={gitlabProject}
-                      projectId={projectId}
-                      hostId={primaryHostId}
-                      fromRemote={
-                        gitlabProject || !primaryHostId ||
-                        !findLocalPathProjectSourceForHost(
-                          projectSources,
-                          primaryHostId,
-                        )
-                      }
-                      value={cloudBaseBranch}
-                      onChange={(branch) => setCloudBranch({ projectId, branch })}
-                      disabled={environmentLocked}
-                    />
-                  ) : null}
                   <CloudEnvPicker
                     enabled={executionTarget === "cloud"}
                     value={cloudEnvironmentId}
@@ -2289,36 +2387,21 @@ export function NewThreadComposer({
             footer: cloudQueue ? (
               <CloudQueueCard
                 queue={cloudQueue}
-                onUseLocal={() => {
-                  setExecutionTarget("local");
-                  setCloudPicked(false);
-                  setUserPickedEnvironment({ target: "local" });
-                }}
               />
             ) : cloudCapacity ? (
               <CloudCapacityCard
                 capacity={cloudCapacity}
-                onUseLocal={() => {
-                  setExecutionTarget("local");
-                  setCloudPicked(false);
-                  setUserPickedEnvironment({ target: "local" });
-                }}
               />
             ) : cloudLimit ? (
               <CloudLimitCard
                 limit={cloudLimit}
-                onUseLocal={() => {
-                  setExecutionTarget("local");
-                  setCloudPicked(false);
-                  setUserPickedEnvironment({ target: "local" });
-                }}
               />
             ) : <>{executionTarget === "cloud" && wantedCloudTarget === "vps" && !landsOnVps && vps.data ? (
               <p className="flex items-center gap-1.5 px-3.5 pt-1.5 text-xs text-muted-foreground">
                 <Icon name="AlertTriangle" className="size-3.5 shrink-0 text-warning-text" aria-hidden />
                 {vps.data.health ? `Your VPS is busy (${vps.data.busy}), so this thread starts in Cloud.` : "Your VPS is offline, so this thread starts in Cloud."}
               </p>
-            ) : null}{agyState !== "ready" && cloudBlockedReason === null ? <AntigravityCloudLogin state={agyState} /> : <OneClickScans fallback={<FreePlanTip />} />}</>,
+            ) : null}{agyState !== "ready" && cloudBlockedReason === null ? <AntigravityCloudLogin state={agyState} /> : null}</>,
             banner:
               executionTarget === "cloud" ? (
                 cloudBlockedReason !== null ? (
@@ -2338,6 +2421,27 @@ export function NewThreadComposer({
                           Use {cloudOpenCodeIssue.alternatives[0]}
                         </Button>
                       ) : null
+                    }
+                  />
+                ) : gpuBoxWake.state === "waking" ? (
+                  <ProviderRequirementBanner
+                    title="Waking gpu-box…"
+                    description="gpu-box was asleep. The wake-up call is sent — sending unlocks as soon as Qwen answers."
+                    action={null}
+                  />
+                ) : gpuBoxWake.state === "error" ? (
+                  <ProviderRequirementBanner
+                    title="gpu-box didn't wake up"
+                    description="The wake-up call went out, but Qwen still isn't answering. Check the box has power and Wake-on-LAN is on, then retry."
+                    action={
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-8 shrink-0 px-3"
+                        onClick={gpuBoxWake.retry}
+                      >
+                        Retry
+                      </Button>
                     }
                   />
                 ) : null
@@ -2406,6 +2510,7 @@ export function NewThreadComposer({
           }}
           execution={{
             providerRouting: executionOptionsRouting,
+            previewCatalogForProvider: cloudPreviewCatalog,
             provider: {
               options: providerOptions,
               selectedId: selectedProviderId,
@@ -2436,6 +2541,7 @@ export function NewThreadComposer({
               onChange: handleReasoningChange,
             },
             selectModel: locks.provider ? undefined : handleSelectModel,
+            modes: { ...newThreadModes, onChange: changeNewThreadMode },
           }}
         />
         </PromptDraftContextsContext.Provider>
@@ -2455,6 +2561,7 @@ export function NewThreadComposer({
       environmentProviders,
       environmentProvidersByHostId,
       executionOptionsRouting,
+      cloudPreviewCatalog,
       handleAttachFiles,
       handleModelChange,
       handleProjectChange,
@@ -2529,6 +2636,9 @@ export function NewThreadComposer({
       setUserPickedEnvironment,
       textEffects,
       serviceTierFastLabel,
+      changeNewThreadMode,
+      newThreadModes.lean,
+      newThreadModes.short,
     ],
   );
 
@@ -2549,8 +2659,10 @@ export function NewThreadComposer({
             />
           ) : null,
           projectId,
+          executionTarget,
           isProjectless,
           projects,
+          projectOptions,
           sidebarNavigation: sidebarNavigationQuery.data,
           sidebarNavigationError: sidebarNavigationQuery.isError,
           currentProject,
@@ -2573,13 +2685,6 @@ export function NewThreadComposer({
           setServiceTier,
           renderPromptBox,
         }}
-      />
-      <UncensoredGateDialog
-        gate={uncensoredGate}
-        inRouter
-        onClose={() => setUncensoredGate(null)}
-        onGateChange={setUncensoredGate}
-        onConfirmed={() => setUncensoredGate(null)}
       />
     </>
   );

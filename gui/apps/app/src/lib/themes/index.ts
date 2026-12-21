@@ -4,22 +4,48 @@ import {
   type BuiltInThemeId,
 } from "@cloudroom/domain";
 import { catppuccinThemeCss } from "./catppuccin";
+import { catppuccinMacchiatoThemeCss } from "./catppuccin-macchiato";
 import { defaultThemeCss } from "./default";
 import { draculaThemeCss } from "./dracula";
+import { gothicNoirThemeCss } from "./gothic-noir";
 import { gruvboxThemeCss } from "./gruvbox";
 import { nordThemeCss } from "./nord";
+import { oxbloodThemeCss } from "./oxblood";
 import { solarizedThemeCss } from "./solarized";
+import { tokyoNeonThemeCss } from "./tokyo-neon";
+import { duneThemeCss } from "./dune";
+import { sandbarThemeCss } from "./sandbar";
+import { parchmentThemeCss } from "./parchment";
+import { emberDeepThemeCss } from "./ember-deep";
+import { rosePineThemeCss } from "./rose-pine";
+import { everforestThemeCss } from "./everforest";
+import { radarThemeCss } from "./radar";
+import { dustyMauveThemeCss } from "./dusty-mauve";
+import { mauveRoseThemeCss } from "./mauve-rose";
 
 const APP_THEME_STYLE_ELEMENT_ID = "room-app-theme";
 export const APP_THEME_CSS_STORAGE_KEY = "room.appThemeCss";
 
-const builtInThemeCss: Record<BuiltInThemeId, string> = {
+export const builtInThemeCss: Record<BuiltInThemeId, string> = {
   default: defaultThemeCss,
   nord: nordThemeCss,
   dracula: draculaThemeCss,
   solarized: solarizedThemeCss,
   gruvbox: gruvboxThemeCss,
   catppuccin: catppuccinThemeCss,
+  "tokyo-neon": tokyoNeonThemeCss,
+  "catppuccin-macchiato": catppuccinMacchiatoThemeCss,
+  "gothic-noir": gothicNoirThemeCss,
+  oxblood: oxbloodThemeCss,
+  dune: duneThemeCss,
+  sandbar: sandbarThemeCss,
+  parchment: parchmentThemeCss,
+  "ember-deep": emberDeepThemeCss,
+  "rose-pine": rosePineThemeCss,
+  everforest: everforestThemeCss,
+  radar: radarThemeCss,
+  "dusty-mauve": dustyMauveThemeCss,
+  "mauve-rose": mauveRoseThemeCss,
 };
 
 export function resolveAppThemeCss(appearance: AppTheme): string {

@@ -8,7 +8,6 @@ import { ViewingMacCard } from "./YourComputers";
 const desktop = vi.hoisted(() => ({ platform: "windows" as RoomDesktopInfo["platform"] }));
 
 vi.mock("@/hooks/useDesktopUpdateInfo", () => ({
-  DESKTOP_DOWNLOAD_URL: "https://example.test",
   useDesktopUpdateInfo: () => ({
     desktopApi: { openComputer: vi.fn() },
     desktopInfo: {

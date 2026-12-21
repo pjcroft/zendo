@@ -13,6 +13,7 @@ import type {
 } from "@cloudroom/server-contract";
 import { useCommittedRef } from "@/hooks/useLatestRef";
 import { sdk } from "@/lib/sdk";
+import { deleteThreadWithVerification } from "@/lib/delete-thread";
 import type { LifecycleErrorOperation } from "@/lib/lifecycle-errors";
 import {
   applyReorderPinnedThreadResult,
@@ -504,7 +505,10 @@ export function useDeleteThread() {
       childThreadsConfirmed,
       id,
     }: DeleteThreadMutationRequest) => {
-      await sdk.threads.delete({ childThreadsConfirmed, threadId: id });
+      await deleteThreadWithVerification({
+        remove: () => sdk.threads.delete({ childThreadsConfirmed, threadId: id }),
+        read: () => sdk.threads.get({ threadId: id }),
+      });
     },
     onMutate: async ({ id }): Promise<DeleteThreadTransaction> =>
       beginDeleteThreadTransaction({ queryClient, threadId: id }),

@@ -1333,7 +1333,9 @@ READ_ONLY_OLD_KEYS = '(regex #"/bb-app\\.[^/]+/access\\.curl$")'
 # built-in browser's logins (Electron keeps cookies in plain text) and the app's own sessions. Names from the app's
 # DESKTOP_RELEASE_INFO (desktop-update-provider.ts), and main.ts for an unpackaged Cloudroom Dev, whose usual profile is
 # in its data folder anyway (run-electron-dev.mjs).
-DESKTOP_APPS = ('Cloudroom', 'Cloudroom Nightly', 'Cloudroom Dev')
+# Zendo's Electron profile still lives in the pinned 'War Room' userData folder, so both names belong here
+# beside the upstream ones — without them the read-only sandbox didn't hide the real profile at all.
+DESKTOP_APPS = ('Cloudroom', 'Cloudroom Nightly', 'Cloudroom Dev', 'War Room', 'Zendo')
 
 
 def real_paths(paths):

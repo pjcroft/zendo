@@ -36,12 +36,15 @@ it.each([
     prompts.forEach((state, index) => db.insert(cloudroomCommands).values({ id: `p${index}`, threadId: thread.id, command: "prompt", input: "{}", state, createdAt: index + 1 }).run());
     const statuses = states.map((state, index) => {
       const receipt = state.startsWith("receipt:") ? state.slice(8) : null;
-      projectRecord(db, thread.id, { sequence: index + 1, timestamp_ms: 1, session_id: "cr_attention", kind: receipt ? "receipt" : "state",
+      projectRecord(db, thread.id, { sequence: index + 1, timestamp_ms: 1_700_000_000_000 + index, session_id: "cr_attention", kind: receipt ? "receipt" : "state",
         data: receipt ? { request_id: "p0", command: "prompt", state: receipt, input: {} } : { state, reason: reason ?? null } });
       return getThread(db, thread.id)!.status;
     });
     expect(statuses).toEqual(shown);
+    // Moved means the Core's time for the change, never this Mac's replay clock: a weekend of finished
+    // work keeps the order it finished in.
     expect(getThread(db, thread.id)!.latestAttentionAt > 1).toBe(moved);
+    if (moved) expect(getThread(db, thread.id)!.latestAttentionAt).toBeLessThan(1_700_000_000_100);
   } finally {
     await harness.cleanup();
   }

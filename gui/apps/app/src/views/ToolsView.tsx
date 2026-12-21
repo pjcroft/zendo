@@ -227,7 +227,7 @@ export function PluginDetailPaneView({
     onSuccess: (_data, deleted) => {
       pluginToast.success(
         pluginIsLocalSource(deleted)
-          ? "Plugin removed from Cloudroom"
+          ? "Plugin removed from Zendo"
           : "Plugin uninstalled",
         deleted,
         "catalog",
@@ -321,7 +321,7 @@ export function PluginDetailPaneView({
         <ConfirmDeleteDialogContent
           title={
             pluginIsLocalSource(activeDeleteTarget)
-              ? "Remove plugin from Cloudroom?"
+              ? "Remove plugin from Zendo?"
               : "Uninstall plugin?"
           }
           description={pluginRemovalDescription(activeDeleteTarget)}

@@ -22,7 +22,7 @@ export function describeServerUrl(serverUrl: string): string {
   try {
     parsed = new URL(serverUrl);
   } catch {
-    return "the saved Cloudroom server";
+    return "the saved Zendo server";
   }
   return `the Cloudroom server at ${parsed.origin}`;
 }
@@ -54,7 +54,7 @@ export async function loadRemoteServerPage(
         `${BUILTIN_SERVER_NAME}.`,
       logs: "",
       retryable: true,
-      title: "Could not reach this Cloudroom server",
+      title: "Could not reach this Zendo server",
     });
     return false;
   }

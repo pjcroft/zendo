@@ -87,6 +87,20 @@ export type RoomDesktopWindowState = z.infer<typeof roomDesktopWindowStateSchema
 export const roomDesktopThemeSchema = z.enum(["system", "light", "dark"]);
 export type RoomDesktopTheme = z.infer<typeof roomDesktopThemeSchema>;
 
+// War Room tweak #10: on-device Whisper transcription. The renderer sends a
+// 16 kHz mono WAV (converted from the MediaRecorder capture in the renderer);
+// the desktop main process runs the bundled whisper-cli on it and returns the
+// transcript. Optional so older shells simply don't offer the local engine —
+// the renderer then falls back to the endpoint/Core paths.
+export interface RoomDesktopLocalWhisperRequest {
+  audio: ArrayBuffer;
+  prompt?: string;
+}
+
+export interface RoomDesktopLocalWhisperResult {
+  text: string;
+}
+
 export type RoomDesktopInfoChangeHandler = (info: RoomDesktopInfo) => void;
 export type RoomDesktopInfoUnsubscribe = () => void;
 export type RoomDesktopWindowStateChangeHandler = (
@@ -138,6 +152,10 @@ export interface RoomDesktopApi extends RoomDesktopInfo {
   openServerDaemonLogs?(): Promise<void>;
   /** Sets whether Cloudroom opens automatically when signing in to this computer. */
   setOpenAtLogin?(enabled: boolean): Promise<boolean>;
+  /** War Room tweak #10: transcribe a WAV recording with the bundled on-device Whisper engine. */
+  transcribeLocalWhisper?(
+    request: RoomDesktopLocalWhisperRequest,
+  ): Promise<RoomDesktopLocalWhisperResult>;
   setTheme(theme: RoomDesktopTheme): void;
   setBadgeCount?(count: number): void;
   focusWindow?(): void;

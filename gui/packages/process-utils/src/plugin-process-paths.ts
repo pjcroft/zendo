@@ -201,8 +201,11 @@ export const SEARCH_INDEX_DIR_NAME = "search";
 // a file rule stops holding once a rename replaces the file, and the token is
 // replaced at each refresh. Only the provider's own Pi reads it, in Full access.
 const PI_HOME = join("bridge-data", "pi-home");
-// Cloudroom Agent and Uncensored. A new Pi-based provider adds its plugin id.
-const PI_HOME_PLUGINS = ["provider-cloudroom-agent", "provider-uncensored"];
+// Cloudroom Agent. A new Pi-based provider adds its plugin id. A Pi home
+// an older build left on disk doesn't need naming here: privateDataPaths
+// scans every plugin folder and denies any pi-home that exists, so a
+// stale token stays unreadable without this list recreating its folder.
+const PI_HOME_PLUGINS = ["provider-cloudroom-agent"];
 
 // Listed folders that something writes while agents run.
 const PRIVATE_DATA_DIRS = [
@@ -235,7 +238,7 @@ function makePrivateDataDirs(root: string): void {
 // user-managed API keys (`env.json`), the cloud account token, the auth secret,
 // the browser broker token, Codex and Antigravity account tokens, share tokens,
 // plugin state backups, the app database, chat image copies, chat history and
-// the search index, and the Cloudroom Agent and Uncensored inference tokens.
+// the search index, and the Cloudroom Agent inference token.
 // Not the whole folder: managed worktrees, attachments, and thread storage live
 // there too, and agents need them.
 const PRIVATE_DATA_FILES = [

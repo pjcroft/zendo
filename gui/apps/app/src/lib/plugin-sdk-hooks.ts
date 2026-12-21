@@ -51,6 +51,7 @@ import {
   type PluginComposerHost,
 } from "@/components/plugin/plugin-composer-host";
 import { sdk } from "@/lib/sdk";
+import { runInBackgroundLane } from "@/lib/request-policy";
 import { getPluginBoundSdk } from "@/lib/plugin-bound-sdk";
 import { useSystemProviders } from "@/hooks/queries/system-queries";
 import { requestComposerFocus } from "@/lib/composer-focus-requests";
@@ -160,7 +161,7 @@ function serializePluginRpcInput(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export async function callPluginRpc(
+async function callPluginRpcNow(
   fetchImpl: FetchLike,
   pluginId: string,
   method: string,
@@ -173,6 +174,9 @@ export async function callPluginRpc(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: serializedInput,
+      // A plugin RPC that hangs must not hold a connection (or a lane
+      // slot) forever; 30 s is far past any healthy plugin answer.
+      signal: AbortSignal.timeout(30_000),
     },
   );
   const body = (await response.json().catch(() => null)) as {
@@ -204,12 +208,32 @@ export async function callPluginRpc(
   return body.result;
 }
 
-export async function fetchPluginSdkSettings(
+/** Build 56: plugin RPCs share the lane, body read included, so plugin
+ *  chatter can never hold the connection pool. They ride its interactive
+ *  side, though — the audit pointed out that "Sign in", an account switch
+ *  and a scan start are plugin RPCs too, and the first version queued a
+ *  click behind two 75-second hover prefetches with no bound on the wait.
+ *  Polls get the same treatment because nothing here can tell them apart,
+ *  and the lane's ceiling is what keeps that honest. */
+export function callPluginRpc(
+  fetchImpl: FetchLike,
+  pluginId: string,
+  method: string,
+  input?: unknown,
+): Promise<unknown> {
+  return runInBackgroundLane(() => callPluginRpcNow(fetchImpl, pluginId, method, input), {
+    kind: "interactive",
+    deadlineMs: 35_000,
+  });
+}
+
+async function fetchPluginSdkSettingsNow(
   fetchImpl: FetchLike,
   pluginId: string,
 ): Promise<Record<string, string | number | boolean> | null> {
   const response = await fetchImpl(
     `/api/v1/plugins/${encodeURIComponent(pluginId)}/settings`,
+    { signal: AbortSignal.timeout(10_000) },
   );
   if (!response.ok) return null;
   const body = (await response.json().catch(() => null)) as {
@@ -234,6 +258,13 @@ export async function fetchPluginSdkSettings(
     }
   }
   return values;
+}
+
+export function fetchPluginSdkSettings(
+  fetchImpl: FetchLike,
+  pluginId: string,
+): Promise<Record<string, string | number | boolean> | null> {
+  return runInBackgroundLane(() => fetchPluginSdkSettingsNow(fetchImpl, pluginId), { deadlineMs: 15_000 });
 }
 
 export function useRpc<
@@ -1101,7 +1132,7 @@ function replacedPromptDraft(
               attachment.sourceProjectId !== undefined
             ) {
               throw new Error(
-                "Cloudroom can only keep or remove attachments already in this draft.",
+                "Zendo can only keep or remove attachments already in this draft.",
               );
             }
             return kept;
@@ -1166,7 +1197,7 @@ function promptMentionResource(
       };
   }
   throw new Error(
-    "Attachment mentions and $ commands are not supported in Cloudroom yet.",
+    "Attachment mentions and $ commands are not supported in Zendo yet.",
   );
 }
 

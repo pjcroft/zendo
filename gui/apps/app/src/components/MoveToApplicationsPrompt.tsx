@@ -53,11 +53,11 @@ function DiskImageWindow() {
         </div>
         <div className="absolute inset-x-0 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-[#e5e5e7]">
           <img src={APP_ICON} alt="" className="size-4 rounded-[22%]" />
-          Cloudroom
+          Zendo
         </div>
       </div>
       <div className="flex items-center justify-center gap-10 py-9">
-        <Item label="Cloudroom">
+        <Item label="Zendo">
           <div className="flex size-[112px] items-center justify-center">
             <img src={APP_ICON} alt="" className="size-[92px] rounded-[22%]" />
           </div>
@@ -70,7 +70,7 @@ function DiskImageWindow() {
         </Item>
       </div>
       <div className="flex h-7 items-center gap-1.5 border-t border-black/40 bg-[#1c1c1e] px-3.5 text-[12px] text-[#a1a1a6]">
-        <img src={APP_ICON} alt="" className="size-3.5 rounded-[22%]" /> Cloudroom
+        <img src={APP_ICON} alt="" className="size-3.5 rounded-[22%]" /> Zendo
       </div>
     </div>
   );
@@ -104,17 +104,17 @@ export function MoveToApplicationsPrompt() {
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[6px] duration-200 animate-in fade-in-0">
-      <div ref={card} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Move Cloudroom to Applications" data-testid="move-to-applications"
+      <div ref={card} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Move Zendo to Applications" data-testid="move-to-applications"
         onKeyDown={(event) => { if (event.key === "Escape") notNow(); }}
         className="w-[540px] max-w-full rounded-2xl border border-border bg-popover p-7 shadow-[0_30px_80px_rgba(0,0,0,.6)] outline-none duration-200 animate-in fade-in-0 zoom-in-95">
         <DiskImageWindow />
-        <h2 className="mt-6 text-xl font-semibold text-foreground">Move Cloudroom to Applications</h2>
+        <h2 className="mt-6 text-xl font-semibold text-foreground">Move Zendo to Applications</h2>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
           It's running from the disk image or another disk, so it can't update itself. One click moves it and reopens it.
         </p>
         {failed ? (
           <p role="alert" className="mt-3 text-sm leading-relaxed text-destructive-text">
-            Cloudroom couldn't move itself. Quit it, drag it into Applications, then open it from there.
+            Zendo couldn't move itself. Quit it, drag it into Applications, then open it from there.
           </p>
         ) : null}
         <div className="mt-6 flex items-center justify-between">

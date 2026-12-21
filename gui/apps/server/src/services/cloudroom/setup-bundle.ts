@@ -3,11 +3,11 @@ import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  getAppKeybindingOverrides, getAppSettings, getExperiments, getStoredFaviconColor, getStoredThemeId,
+  getAppKeybindingOverrides, getAppSettings, getExperiments, getStoredFaviconColor, getStoredFont, getStoredThemeId,
   overwriteStoredUiPreference, setAppKeybindingOverrides, setAppSettings, setExperiments, setStoredAppearance,
 } from "@cloudroom/db";
 import {
-  appKeybindingOverridesSchema, appSettingsSchema, CUSTOM_THEME_CSS_MAX_LENGTH, customThemeNameSchema,
+  appFontIdSchema, appKeybindingOverridesSchema, appSettingsSchema, CUSTOM_THEME_CSS_MAX_LENGTH, customThemeNameSchema,
   experimentsSchema, faviconColorPreferenceSchema, isBuiltInThemeId, parseUiPreferenceValue, pluginIdSchema,
   type UiPreferenceKey,
 } from "@cloudroom/domain";
@@ -136,6 +136,8 @@ export const setupBundleSchema = z.object({
   theme: z.object({
     themeId: z.string().max(128).regex(THEME_ID),
     faviconColor: faviconColorPreferenceSchema,
+    // Optional so bundles exported before tweak #31 still import.
+    font: appFontIdSchema.optional(),
     customCss: z.string().max(CUSTOM_THEME_CSS_MAX_LENGTH).optional(),
   }).strict().optional(),
   instructions: z.object({
@@ -266,8 +268,9 @@ export async function exportSetupBundle(deps: AppDeps, plugins: PluginService, c
 
   const themeId = getStoredThemeId(deps.db);
   const faviconColor = getStoredFaviconColor(deps.db);
+  const font = getStoredFont(deps.db);
   const rawCss = isBuiltInThemeId(themeId) ? null : readCustomThemeCss(resolveThemeRootPath(deps.config.dataDir), themeId);
-  const theme: SetupBundle["theme"] = { themeId, faviconColor, ...(rawCss ? { customCss: redactSecrets(rawCss, known) } : {}) };
+  const theme: SetupBundle["theme"] = { themeId, faviconColor, font, ...(rawCss ? { customCss: redactSecrets(rawCss, known) } : {}) };
 
   const allMarketplaces = (catalog?.listMarketplaces() ?? []).filter((m) => !m.official);
   // A marketplace whose source holds a key stays home, and so do the plugins installed from it.
@@ -455,7 +458,11 @@ export async function applySetupBundle(deps: AppDeps, plugins: PluginService, ca
         await writeFile(resolveCustomThemeCssPath(resolveThemeRootPath(deps.config.dataDir), themeId), customCss, "utf8");
       }
     }
-    setStoredAppearance(deps.db, { themeId, faviconColor });
+    setStoredAppearance(deps.db, {
+      themeId,
+      faviconColor,
+      font: bundle.theme.font ?? getStoredFont(deps.db),
+    });
     applied.push(`theme (${themeId})`);
   }
 

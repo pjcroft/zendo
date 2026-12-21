@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { useIsCompactViewport } from "@cloudroom/shared-ui/hooks/use-compact-viewport";
 import { CORNER_CARDS, setCorner, useCornerState, type CornerAnswer, type CornerShown } from "@cloudroom/shared-ui/lib/corner";
-import { useCornerTop } from "@/components/ActivationChecklist";
+import { matchPath, useLocation } from "react-router";
+import { getRootComposeRoutePath, LEGACY_PROJECT_COMPOSE_ROUTE_PATH } from "@/lib/route-paths";
 import { useIsNativeBrowserViewShown } from "@/hooks/useBrowserDimmingModal";
 import { fetchWithAppSurface } from "@/lib/app-surface";
 
 // The one place that decides which card shows at the top right (ADR 20261115-004019, docs/scopes/corner-cards.md).
-// Cards ask with `useCorner`. The most important one that wants to show gets the corner. Wrapped and Scan wait for
-// the account's record to say yes; the others show at once. Every show and answer is saved on the account.
+// Cards ask with `useCorner`. Only an organization invite and Wrapped may use it now (build 65);
+// with no upstream account the record of shows and answers is a local file.
 const RETRY_MS = 10 * 60_000;
-/** Wrapped and Scan wait this long after the app starts, so a more important card that is still loading goes first. */
+/** Wrapped waits this long after the app starts, so an invite that is still loading goes first. */
 const SETTLE_MS = 5_000;
 const id = ({ card, key }: CornerShown) => `${card}/${key}`;
+
+/** Where a card in the top right corner starts: under the header, or below the new-thread composer so it never covers it. */
+function useCornerTop(): number {
+  const { pathname } = useLocation();
+  const composing = pathname === getRootComposeRoutePath() || matchPath(LEGACY_PROJECT_COMPOSE_ROUTE_PATH, pathname) !== null;
+  return composing ? 260 : 52;
+}
 
 export function CornerHost() {
   const { wants, shown } = useCornerState();

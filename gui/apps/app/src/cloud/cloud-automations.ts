@@ -10,8 +10,6 @@ type Json = Record<string, unknown>;
 
 const REVIEW_STORAGE_KEY = "cloudroom:mac-off-review-v1";
 const TEMPLATES_STORAGE_KEY = "cloudroom:loop-templates-v1";
-const TEMPLATES_FEED_URL = "https://www.cloudroom.dev/loops/templates.json";
-const TEMPLATES_CACHE_MS = 60_000;
 const REVIEW_MAX_ENTRIES = 500;
 const LIST_CACHE_MS = 60_000;
 const QUIET_AFTER_MS = 7 * 86_400_000;
@@ -143,7 +141,6 @@ export class CloudAutomations {
     null;
   private cachedTemplates: { at: number; catalog: LoopTemplatesCatalog } | null =
     null;
-  private templatesRefresh: Promise<LoopTemplatesCatalog> | null = null;
 
   private loadStoredTemplates(): LoopTemplatesCatalog {
     if (this.cachedTemplates) return this.cachedTemplates.catalog;
@@ -159,50 +156,13 @@ export class CloudAutomations {
     }
   }
 
-  private refreshTemplates(): Promise<LoopTemplatesCatalog> {
-    if (this.templatesRefresh) return this.templatesRefresh;
-    const run = (async () => {
-      let result = this.loadStoredTemplates();
-      try {
-        const res = await fetch(TEMPLATES_FEED_URL);
-        if (res.ok) {
-          const parsed = parseLoopTemplatesCatalog(await res.json());
-          if (parsed) {
-            result = parsed;
-            try {
-              window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(parsed));
-            } catch {
-              // Ignore storage errors (private mode / quota).
-            }
-          }
-        }
-      } catch {
-        // Keep stored/bundled catalog on network errors.
-      } finally {
-        this.cachedTemplates = { at: Date.now(), catalog: result };
-        this.templatesRefresh = null;
-      }
-      return result;
-    })();
-    this.templatesRefresh = run;
-    return run;
-  }
-
-  private async getTemplatesCatalog(refresh: boolean): Promise<{
+  private async getTemplatesCatalog(_refresh: boolean): Promise<{
     catalog: LoopTemplatesCatalog;
     refreshing: boolean;
   }> {
-    const current = this.loadStoredTemplates();
-    const stale =
-      !this.cachedTemplates?.at ||
-      Date.now() - this.cachedTemplates.at >= TEMPLATES_CACHE_MS;
-    if (!stale && !this.templatesRefresh) {
-      return { catalog: current, refreshing: false };
-    }
-    const pending = this.refreshTemplates();
-    if (refresh) return { catalog: await pending, refreshing: false };
-    void pending;
-    return { catalog: current, refreshing: true };
+    // Zendo build 65: bundled (or previously stored) templates only.
+    // Upstream revalidated against its website every minute here too.
+    return { catalog: this.loadStoredTemplates(), refreshing: false };
   }
 
   constructor(private readonly deps: CloudAutomationsDeps) {}

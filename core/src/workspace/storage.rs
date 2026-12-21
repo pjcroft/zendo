@@ -432,7 +432,7 @@ impl Guard {
             .as_ref()
             .map(|policy| {
                 let group = Arc::new(linux::Workload::create(policy)?);
-                group.attach(command, policy)?;
+                group.attach_bounded(command, policy, None)?;
                 Ok::<_, io::Error>(group)
             })
             .transpose()?;
@@ -908,4 +908,5 @@ mod tests {
         *guard.value.lock().unwrap() = (snapshot, Instant::now() - Duration::from_secs(6));
         assert!(guard.blocks());
     }
+
 }

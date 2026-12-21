@@ -24,10 +24,6 @@ import type {
   UpdateThreadRequest,
 } from "@cloudroom/server-contract";
 import type { ModelReasoningPickerSelection } from "@/components/pickers/ModelReasoningPicker";
-import {
-  UncensoredGateDialog,
-  useUncensoredSubmitGate,
-} from "@/components/pickers/UncensoredGateDialog";
 import type {
   AttachmentsConfig,
   HistoryConfig,
@@ -66,6 +62,8 @@ import {
   type ThreadTimelineSurfaceProps,
 } from "@/components/thread/timeline";
 import { useThreadCreationOptions } from "@/hooks/useThreadCreationOptions";
+import { useCloudPickerCatalogLookup } from "@/hooks/useCloudPickerCatalog";
+import { useGpuBoxWakeGate } from "@/hooks/useGpuBoxWakeGate";
 import {
   getLatestPendingInteraction,
   isPendingInteractionStateUnknown,
@@ -104,7 +102,7 @@ import { resolveModelReasoningLevel } from "@/hooks/thread-creation-options/mode
 import { plainError } from "@/lib/fix-prompts";
 import { useThreadReadTracking } from "@/hooks/useThreadReadTracking";
 import { useComposerTextEffects } from "@/lib/composer-text-effects";
-import { isDefiniteRejection, showMutationErrorToast } from "@/lib/mutation-errors";
+import { cloudReceiptFailure, isDefiniteRejection, showMutationErrorToast } from "@/lib/mutation-errors";
 import { FailedMessageNotice } from "@/components/promptbox/banner/FailedMessageNotice";
 import type { PromptDraftScope } from "@/hooks/usePromptDraftStorage";
 import { appToast } from "@/components/ui/app-toast";
@@ -330,6 +328,9 @@ function EmbeddedThreadChatWithComposer({
   const queryClient = useQueryClient();
   const cloudState = useCloudroomThread(threadId, isCloud);
   const cloudConnection = useCloudroomConnection();
+  // War Room tweak #15: picker previews for a Cloud thread come from the
+  // Core's harness list, not this Mac's execution options.
+  const previewCatalogForProvider = useCloudPickerCatalogLookup(isCloud);
   const setCloudReasoning = useSetCloudReasoning(threadId);
   const retryCloudStart = useRetryCloudStart(threadId);
   const { mutate: updateExecution } = useUpdateThread({
@@ -341,6 +342,44 @@ function EmbeddedThreadChatWithComposer({
     errorMessage: "Failed to save thread execution settings.",
     reasoning: true,
   });
+  // Short / Lean. The switch moves at once and the save follows, but the optimistic copy remembers what
+  // the server said when Paul flipped it — so a change that arrives from the other Mac wins over it
+  // instead of being hidden behind a stale local guess. A thread from before the toggles reads as off.
+  const savedModes = {
+    short: threadQuery.data?.shortMode === true,
+    lean: threadQuery.data?.leanMode === true,
+  };
+  const [modePick, setModePick] = useState<{
+    threadId: string;
+    base: { short: boolean; lean: boolean };
+    modes: { short: boolean; lean: boolean };
+  } | null>(null);
+  const threadModes =
+    modePick &&
+    modePick.threadId === threadId &&
+    modePick.base.short === savedModes.short &&
+    modePick.base.lean === savedModes.lean
+      ? modePick.modes
+      : savedModes;
+  const changeThreadMode = useCallback(
+    (mode: "short" | "lean", on: boolean) => {
+      setModePick((current) => {
+        const base = current && current.threadId === threadId ? current.base : savedModes;
+        const modes =
+          current && current.threadId === threadId && current.base.short === savedModes.short && current.base.lean === savedModes.lean
+            ? current.modes
+            : savedModes;
+        return { threadId, base, modes: { ...modes, [mode]: on } };
+      });
+      updateExecution(
+        { id: threadId, ...(mode === "short" ? { shortMode: on } : { leanMode: on }) },
+        { onError: () => setModePick(null) },
+      );
+    },
+    // savedModes is rebuilt every render; its two booleans are what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [savedModes.lean, savedModes.short, threadId, updateExecution],
+  );
   const pendingSwitchEntry = useMutationState({
     filters: {
       mutationKey: ["thread-update", threadId],
@@ -439,6 +478,14 @@ function EmbeddedThreadChatWithComposer({
   } = threadCreationOptions;
   const { save: saveModel, pendingModel } = useSaveThreadModel(threadId, setSelectedModel);
   const activeCloudProviderId = pendingSwitch?.providerId ?? threadProviderId;
+  // War Room tweak #7: a cloud thread on a gpu-box model wakes the box
+  // before a follow-up can send (the gate watches the thread's current
+  // — or just-picked — cloud model).
+  const gpuBoxWake = useGpuBoxWakeGate({
+    providerId: activeCloudProviderId,
+    model: cloudModel,
+    enabled: isCloud,
+  });
   const cloudProviderOptions = useMemo(
     () => providerOptions.filter((option) => cloudCanRunHarness(option.value)),
     [providerOptions],
@@ -764,13 +811,6 @@ function EmbeddedThreadChatWithComposer({
     threadId,
     promptDraft.clearIfCurrentMatches,
   );
-  const {
-    checkBeforeSubmit: checkUncensoredBeforeSubmit,
-    gate: uncensoredGate,
-    setGate: setUncensoredGate,
-  } = useUncensoredSubmitGate(
-    isCloud ? activeCloudProviderId : (pendingSwitch?.providerId ?? selectedProviderId),
-  );
   // Reads the stored draft, not this render's copy: a voice message can send after the chat closes.
   // Resolves true once the message is sent or queued.
   const handleSubmit = useCallback(async (): Promise<boolean> => {
@@ -780,7 +820,22 @@ function EmbeddedThreadChatWithComposer({
     if (submittedInput.length === 0) {
       return false;
     }
-    if (!(await checkUncensoredBeforeSubmit())) return false;
+    // War Room tweak #7: hold the send while gpu-box is waking. The
+    // draft stays put; the footer pill explains and offers Retry.
+    if (
+      gpuBoxWake.state === "checking" ||
+      gpuBoxWake.state === "waking" ||
+      gpuBoxWake.state === "error"
+    ) {
+      if (gpuBoxWake.state === "error") {
+        appToast.error(
+          "gpu-box didn't wake up — use Retry above the composer, then send again.",
+        );
+      } else {
+        appToast.message("Waking gpu-box… send again once Qwen is up.");
+      }
+      return false;
+    }
     const cleared = promptDraft.clearIfCurrentMatches(submittedDraft);
     dismissBottomAttachmentFailures();
     setPendingTurnSubmitCount((count) => count + 1);
@@ -788,7 +843,7 @@ function EmbeddedThreadChatWithComposer({
       await defaultSendOrQueueInput(submittedInput);
       return true;
     } catch (error) {
-      promptDraft.restoreFailedSend(submittedDraft, { cleared, refused: isDefiniteRejection(error) });
+      promptDraft.restoreFailedSend(submittedDraft, { cleared, refused: isDefiniteRejection(error), failure: cloudReceiptFailure(error) });
       showMutationErrorToast({
         error,
         fallbackMessage: "Failed to send message",
@@ -803,7 +858,7 @@ function EmbeddedThreadChatWithComposer({
       }
     }
   }, [
-    checkUncensoredBeforeSubmit,
+    gpuBoxWake.state,
     defaultSendOrQueueInput,
     displayStatus,
     promptDraft,
@@ -865,7 +920,7 @@ function EmbeddedThreadChatWithComposer({
         reportQueuedSendDelivery(result.delivery);
       })
       .catch((error) => {
-        promptDraft.restoreFailedSend(submittedDraft, { cleared, refused: isDefiniteRejection(error) });
+        promptDraft.restoreFailedSend(submittedDraft, { cleared, refused: isDefiniteRejection(error), failure: cloudReceiptFailure(error) });
         if (!isMountedRef.current) {
           return;
         }
@@ -1241,6 +1296,7 @@ function EmbeddedThreadChatWithComposer({
         options: reasoningOptions,
         onChange: handleReasoningChange,
       },
+      modes: { ...threadModes, onChange: changeThreadMode },
     }),
     [
       executionOptionsRouting,
@@ -1268,6 +1324,9 @@ function EmbeddedThreadChatWithComposer({
       setServiceTier,
       supportsServiceTier,
       ultraFast,
+      changeThreadMode,
+      threadModes.lean,
+      threadModes.short,
     ],
   );
   const inlineExecutionConfig = useMemo<ExecutionControlsProps | null>(() => {
@@ -1468,6 +1527,21 @@ function EmbeddedThreadChatWithComposer({
             </button>
           </div>
         )}
+        {gpuBoxWake.state === "waking" || gpuBoxWake.state === "error" ? (
+          <div role="status" aria-label="gpu-box wake status" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pl-3 pr-2 text-xs text-muted-foreground">
+            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", gpuBoxWake.state === "error" ? "bg-destructive" : "animate-pulse bg-foreground/40")} />
+            <span className="min-w-0 flex-1 truncate text-foreground">
+              {gpuBoxWake.state === "error"
+                ? "gpu-box didn't wake up — Qwen still isn't answering."
+                : "Waking gpu-box… sending unlocks as soon as Qwen answers."}
+            </span>
+            {gpuBoxWake.state === "error" ? (
+              <button type="button" className="shrink-0 text-foreground underline underline-offset-2" onClick={gpuBoxWake.retry}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         <PromptDraftContextsContext.Provider value={currentPromptDraft.contexts}>
         <FollowUpPromptBox
           threadProviderId={
@@ -1498,6 +1572,7 @@ function EmbeddedThreadChatWithComposer({
             isCloud
               ? {
                   ...bottomExecutionConfig,
+                  previewCatalogForProvider,
                   provider: {
                     ...bottomExecutionConfig.provider,
                     selectedId: activeCloudProviderId,
@@ -1542,12 +1617,6 @@ function EmbeddedThreadChatWithComposer({
           isPrimaryComposer={false}
         />
         </PromptDraftContextsContext.Provider>
-        <UncensoredGateDialog
-          gate={uncensoredGate}
-          onClose={() => setUncensoredGate(null)}
-          onGateChange={setUncensoredGate}
-          onConfirmed={() => setUncensoredGate(null)}
-        />
       </div>
     </div>
   );

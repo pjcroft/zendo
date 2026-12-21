@@ -341,14 +341,12 @@ interface Reattempts {
   error: boolean;
 }
 
-import { teleportBlocked } from "../cloudroom/store.js";
 
 function ensureLocalDispatchAllowed(
   deps: Pick<LoggedPendingInteractionWorkSessionDeps, "db">,
   threadId: string,
 ): void {
   if (
-    teleportBlocked(deps.db, threadId) ||
     getThread(deps.db, threadId)?.executionTarget === "cloud"
   ) {
     throw new ApiError(

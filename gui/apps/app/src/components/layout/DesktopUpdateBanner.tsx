@@ -7,11 +7,11 @@ import { cn } from "@cloudroom/shared-ui/lib/utils";
 import { PROMPT_STACK_ON_INPUT_CLASS, PromptStackCard } from "@/components/promptbox/banner/PromptStackCard";
 import { RoomLogo } from "@/components/ui/cloudroom-logo";
 import {
-  DESKTOP_DOWNLOAD_URL,
   useDesktopUpdateInfo,
 } from "@/hooks/useDesktopUpdateInfo";
 import { useHostDesktopUpdate } from "@/hooks/queries/cloudroom-queries";
 import { useSidebarNavigationThreadSelection } from "@/hooks/queries/sidebar-navigation-query";
+import { formatBuildVersion } from "@/lib/build-version";
 import { getRoomDesktopInfo } from "@/lib/room-desktop";
 import { rawStringLocalStorage } from "@/lib/browser-storage";
 import { useCard } from "@/lib/popups";
@@ -110,8 +110,8 @@ export function GitForWindowsBanner({ pinned = true }: { pinned?: boolean }) {
     >
       <Icon name="AlertTriangle" className="size-4 shrink-0 text-destructive-text" />
       <span className="min-w-0 flex-1 truncate">
-        <strong>Cloudroom needs Git for Windows.</strong> Install it, then
-        restart Cloudroom.
+        <strong>Zendo needs Git for Windows.</strong> Install it, then
+        restart Zendo.
       </span>
       <Button size="sm" onClick={() => openUrlInExternalBrowser(GIT_FOR_WINDOWS_URL)}>
         Download Git
@@ -169,7 +169,7 @@ function useDesktopUpdate() {
       void desktopApi.checkForUpdates().catch(() => undefined);
       return;
     }
-    openUrlInExternalBrowser(DESKTOP_DOWNLOAD_URL);
+    // Build 65: no upstream download page. Zendo is rebuilt from source.
   };
   const restart = () => {
     if (host !== null) {
@@ -213,7 +213,7 @@ export function DesktopUpdateBanner() {
             ? "Update didn't install"
             : ready
               ? "Update ready"
-              : `Cloudroom ${version} is available`}
+              : `Zendo ${formatBuildVersion(version)} is available`}
         </strong>
         <span>
           {" · "}
@@ -226,8 +226,8 @@ export function DesktopUpdateBanner() {
                 ? "Enter your Mac password once, then updates install by themselves."
                 : "Running agents resume automatically."
               : desktopInfo?.installNeedsMove
-                ? "Move Cloudroom to Applications, then reopen it there."
-                : `You have ${desktopInfo?.version}.`}
+                ? "Move Zendo to Applications, then reopen it there."
+                : `You have ${formatBuildVersion(desktopInfo?.version ?? "")}.`}
         </span>
       </span>
       {ready ? (
@@ -293,7 +293,7 @@ export function DesktopUpdateCard({ attached }: { attached: boolean }) {
   };
   return (
     <PromptStackCard
-      ariaLabel="Update Cloudroom"
+      ariaLabel="Update Zendo"
       className={cn(
         "mx-3 overflow-hidden rounded-xl border-primary/40 bg-[color-mix(in_oklab,var(--primary)_10%,var(--surface-raised-solid))] sm:mx-4",
         attached && PROMPT_STACK_ON_INPUT_CLASS,

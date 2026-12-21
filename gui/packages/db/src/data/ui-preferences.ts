@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { DbConnection, DbQueryConnection } from "../connection.js";
 import { uiPreferences } from "../schema.js";
+import { jsonDocumentsEqual } from "./json-equal.js";
 
 export interface StoredUiPreference {
   key: string;
@@ -10,6 +11,7 @@ export interface StoredUiPreference {
 
 export type ReplaceUiPreferenceResult =
   | { outcome: "updated"; revision: number }
+  | { outcome: "unchanged"; revision: number }
   | { outcome: "conflict"; revision: number };
 
 export function listStoredUiPreferences(
@@ -50,13 +52,16 @@ export function replaceStoredUiPreference(
 ): ReplaceUiPreferenceResult {
   return db.transaction((tx) => {
     const current = tx
-      .select({ revision: uiPreferences.revision })
+      .select({ revision: uiPreferences.revision, valueJson: uiPreferences.valueJson })
       .from(uiPreferences)
       .where(eq(uiPreferences.key, args.key))
       .get();
     const currentRevision = current?.revision ?? 0;
     if (currentRevision !== args.expectedRevision) {
       return { outcome: "conflict", revision: currentRevision };
+    }
+    if (current && jsonDocumentsEqual(current.valueJson, args.valueJson)) {
+      return { outcome: "unchanged", revision: currentRevision };
     }
     const revision = currentRevision + 1;
     upsertStoredUiPreference(tx, {
@@ -71,19 +76,22 @@ export function replaceStoredUiPreference(
 export function overwriteStoredUiPreference(
   db: DbConnection,
   args: { key: string; valueJson: string },
-): { revision: number } {
+): { revision: number; changed: boolean } {
   return db.transaction((tx) => {
     const current = tx
-      .select({ revision: uiPreferences.revision })
+      .select({ revision: uiPreferences.revision, valueJson: uiPreferences.valueJson })
       .from(uiPreferences)
       .where(eq(uiPreferences.key, args.key))
       .get();
+    if (current && jsonDocumentsEqual(current.valueJson, args.valueJson)) {
+      return { revision: current.revision, changed: false };
+    }
     const revision = (current?.revision ?? 0) + 1;
     upsertStoredUiPreference(tx, {
       key: args.key,
       revision,
       valueJson: args.valueJson,
     });
-    return { revision };
+    return { revision, changed: true };
   });
 }

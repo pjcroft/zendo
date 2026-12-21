@@ -8,7 +8,7 @@ import {
   useRestoreArchivedThread,
 } from "@/components/thread/ThreadUnarchiveButton";
 import { OverflowFade } from "@/components/ui/overflow-fade";
-import { useArchivedThreads } from "@/hooks/queries/thread-queries";
+import { useArchivedThreadCounts, useArchivedThreads } from "@/hooks/queries/thread-queries";
 import { getThreadRoutePath } from "@/lib/route-paths";
 import { getThreadDisplayTitle } from "@/lib/thread-title";
 import { showSidebarArchivedAtom } from "./sidebarCollapsedAtoms";
@@ -89,6 +89,12 @@ export function SidebarArchived({
     { kind: "root" },
     { enabled: show && open },
   );
+  // The count on the line itself, so the archive's size is visible without opening it. The line
+  // stays exactly the line Paul approved; it just says how many now.
+  const archivedTotal = useArchivedThreadCounts(
+    { kind: "root" },
+    { enabled: show },
+  ).data?.total;
   const { restore, restoredAt } = useRestoreArchivedThread(onNavigate);
   // By ID: two pages can overlap when a thread is archived between their loads.
   const threads = [
@@ -142,7 +148,7 @@ export function SidebarArchived({
               : "text-subtle-foreground group-hover/archived:text-sidebar-foreground",
           )}
         >
-          Archived
+          Archived{archivedTotal ? ` · ${archivedTotal}` : ""}
         </span>
         <span
           aria-hidden="true"

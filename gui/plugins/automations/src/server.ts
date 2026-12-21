@@ -89,16 +89,6 @@ export default async function plugin(room: RoomPluginApi) {
       db,
       trackScan,
       { kv: room.storage.kv, pluginId: room.pluginId },
-      {
-        sdk: room.sdk,
-        service,
-        catalog,
-        track: (action, properties = {}) =>
-          room.experimental_telemetry.capture("plan_loops", {
-            action,
-            ...properties,
-          }),
-      },
       catalog,
     ),
   );

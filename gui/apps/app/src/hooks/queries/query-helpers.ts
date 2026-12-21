@@ -49,7 +49,10 @@ function normalizeErrorMessage(message: string): string {
 }
 
 export function isTransientReadError(error: unknown): boolean {
-  if (toRecord(error)?.name === "AbortError") {
+  const name = toRecord(error)?.name;
+  // Build 56: a request deadline is transient, whether it surfaced from
+  // the policy wrapper or from a body read the deadline cut off.
+  if (name === "AbortError" || name === "RoomRequestTimeoutError" || name === "TimeoutError") {
     return true;
   }
   if (error instanceof HttpError || error instanceof RoomHttpError) {

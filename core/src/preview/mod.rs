@@ -340,6 +340,20 @@ impl Previews {
                 .values()
                 .any(|(at, r)| r.device == holder && now().saturating_sub(*at) <= BROWSING_SECONDS)
     }
+    /// Whether a registered holder is actually connected: it has a preview open (`browsing`), or it paired
+    /// within a pairing gap — an awake helper pairs every 60 s plus one check, so a longer silence may be a
+    /// sleep (PAIRING_GAP), and no check-in since Core started means the pairing predates this process.
+    /// War Room fork: `pair` uses this to tell a live holder from a stale leftover.
+    fn holder_connected(&self, holder: &str) -> bool {
+        if self.browsing(holder) {
+            return true;
+        }
+        self.checked_in
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(device, at, _)| device == holder && at.elapsed() < PAIRING_GAP)
+    }
     /// The device that holds the pairing, unless it is `device`, and whether it has a preview open.
     pub(crate) fn other_holder(&self, device: &str) -> Option<(String, bool)> {
         let holder = (self.saved.lock().unwrap().devices.keys().next().cloned())
@@ -598,7 +612,7 @@ impl Previews {
         let pending = match silent {
             Some(waited) => format!(
                 "The paired Mac is online but its preview helper hasn't reported this preview for {} seconds. \
-                 If this doesn't clear, the user can restart Cloudroom on that Mac; check again with room-cli preview status",
+                 If this doesn't clear, the user can restart Zendo on that Mac; check again with room-cli preview status",
                 waited.as_secs()
             ),
             None => pending,
@@ -667,16 +681,40 @@ impl Previews {
                     .is_some_and(|(next, at)| {
                         *next != device.device && at.elapsed() < Duration::from_secs(10)
                     });
-            if !saved.devices.is_empty() || reserved {
+            // War Room fork: a sole holder that is not actually connected is a stale leftover — its helper
+            // was reconfigured under a new device id (or removed) and can never pair again, so keeping the
+            // 409 below would lock every other Mac out until a manual revoke. Replace it, with the cleanup
+            // `release_for` and `revoke` do; the registry stays locked throughout, as there. A connected
+            // holder (see `holder_connected`) keeps the 409. Upstream only moves pairings on hosted
+            // sandboxes (#608); a self-hosted server has no other admin path, so the fork applies this
+            // there too — deliberately, for that case.
+            let stale_holder = if !reserved && saved.devices.len() == 1 {
+                saved
+                    .devices
+                    .keys()
+                    .next()
+                    .filter(|holder| !self.holder_connected(holder))
+                    .cloned()
+            } else {
+                None
+            };
+            if stale_holder.is_none() && (!saved.devices.is_empty() || reserved) {
                 return Err(conflict(
                     "Previews are paired with another Mac; disconnect its previews first",
                 ));
             }
             let mut next = saved.clone();
+            if let Some(old) = &stale_holder {
+                next.devices.remove(old);
+            }
             next.devices
                 .insert(device.device.clone(), device.public_key);
             self.save(&next)?;
             *saved = next;
+            if let Some(old) = &stale_holder {
+                self.clear_reports();
+                self.disconnect(|live| live.device == *old)?;
+            }
         }
         let mut checked_in = self.checked_in.lock().unwrap();
         let since = checked_in
@@ -810,7 +848,7 @@ impl Previews {
                 .await
                 .is_err()
             {
-                eprintln!("Cloudroom preview socket stopped");
+                eprintln!("Zendo preview socket stopped");
             }
         });
         Ok(())
@@ -997,6 +1035,12 @@ async fn pair(
 ) -> Result<Json<Value>> {
     let device = input.device.clone();
     let result = m.previews.pair(input);
+    if result.is_ok() {
+        // War Room fork: a helper that paired while its jobs stream was already open on standby keeps
+        // waiting on that stream, so Mac jobs only flowed after the app relaunched. Wake the standby
+        // stream so it re-attaches as paired now (a no-op when there is none or it is already paired).
+        m.mac.wake_standby(&device);
+    }
     if let Some(signal) = m.previews.pairing_signal(&device, result.is_ok()) {
         m.observability.record(signal);
     }
@@ -1316,7 +1360,7 @@ pub async fn cli(args: &[String]) -> io::Result<()> {
         let output = command.arg(format!("http://localhost{path}")).output()?;
         if output.status.code() == Some(28) {
             return Err(io::Error::other(
-                "Cloudroom is busy; retry room-cli preview in a moment",
+                "Zendo is busy; retry room-cli preview in a moment",
             ));
         }
         if !output.status.success() {

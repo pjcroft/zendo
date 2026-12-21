@@ -14,6 +14,7 @@ import { threadStatusValues } from "@cloudroom/domain/thread-status";
 import { threadOriginKindValues } from "@cloudroom/domain/thread-origin-kind";
 import { threadVisibilityValues } from "@cloudroom/domain/thread-visibility";
 import type {
+  AppFontId,
   EnvironmentProviderSelection,
   JsonValue,
   EnvironmentStatus,
@@ -154,6 +155,17 @@ export const projects = sqliteTable(
     gitRemoteUrl: text("git_remote_url"),
     githubRepoId: integer("github_repo_id"),
     sortKey: text("sort_key").notNull().default("V"),
+    /** What a new thread in this project starts with (Short / Lean). Null takes the app default, which is on.
+     *  Deliberately not in projectExecutionDefaults: that row is last-used, and one thread's pick must never
+     *  flip a project's standing default. */
+    shortModeDefault: integer("short_mode_default", { mode: "boolean" }),
+    leanModeDefault: integer("lean_mode_default", { mode: "boolean" }),
+    /** The grant folder this project's real files live in (build 75), when
+     *  Paul picked one from the Zendo share. The project folder on the
+     *  server stays small; every new thread here starts with this folder
+     *  in its boundary, on either Mac, so there's no pill step to
+     *  remember after the first message. Null for every other project. */
+    grantFolder: text("grant_folder"),
     deletedAt: integer("deleted_at"),
     hiddenAt: integer("hidden_at"),
     createdAt: integer("created_at").notNull(),
@@ -445,6 +457,7 @@ export const appTheme = sqliteTable("app_theme", {
     .$type<FaviconColorPreference>()
     .notNull()
     .default("default"),
+  font: text("font").$type<AppFontId>().notNull().default("default"),
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -568,6 +581,11 @@ export const threads = sqliteTable(
     reasoningLevelOverride: text(
       "reasoning_level_override",
     ).$type<ReasoningLevel>(),
+    /** Short / Lean for this thread, resolved once at creation and stored concrete. Null means the thread
+     *  predates the toggles (or arrived from elsewhere without them) and stays off until Paul flips it —
+     *  an open thread never changes quietly. */
+    shortMode: integer("short_mode", { mode: "boolean" }),
+    leanMode: integer("lean_mode", { mode: "boolean" }),
     title: text("title"),
     titleFallback: text("title_fallback"),
     purpose: text("purpose", { mode: "json" }).$type<ThreadPurpose>(),
@@ -692,6 +710,39 @@ export const cloudroomCommands = sqliteTable("cloudroom_commands", {
     .where(sql`${table.state} = 'sending'`),
 ]);
 
+/** Zendo cross-Mac sync: thread-metadata edits this Mac made that the Core hasn't taken yet, one row per
+ *  thread and field. Deliberately no foreign keys — a delete's or a Teleport to Local's `gone` has to outlive
+ *  the binding (and the row's usefulness), carrying its session ID with it. Local threads never get a row. */
+export const coreThreadPending = sqliteTable(
+  "core_thread_pending",
+  {
+    threadId: text("thread_id").notNull(),
+    field: text("field").notNull(),
+    sessionId: text("session_id"),
+    requestId: text("request_id").notNull(),
+    valueJson: text("value_json").notNull(),
+    changedAt: integer("changed_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.threadId, table.field] })],
+);
+
+/** What the Core last told this Mac about a thread: its canonical ID (existing adopted rows keep their local
+ *  ID, so references translate through this) and the metadata snapshot a local edit diffs against. */
+export const coreThreadSync = sqliteTable("core_thread_sync", {
+  threadId: text("thread_id").primaryKey(),
+  coreThreadId: text("core_thread_id").notNull(),
+  sessionId: text("session_id"),
+  seenJson: text("seen_json").notNull().default("{}"),
+  updatedAt: integer("updated_at").notNull(),
+  // Every pass looks parents, sources and canonical IDs up this way, over every server thread.
+}, (table) => [index("core_thread_sync_core_id_idx").on(table.coreThreadId)]);
+
+/** A Core project ID this Mac has proven is one of its own projects (same ID, GitHub repo, or remote). */
+export const coreProjectMap = sqliteTable("core_project_map", {
+  coreProjectId: text("core_project_id").primaryKey(),
+  projectId: text("project_id").notNull(),
+});
+
 export const threadPluginMetadata = sqliteTable(
   "thread_plugin_metadata",
   {
@@ -716,6 +767,19 @@ export const threadCustomInstructions = sqliteTable("thread_custom_instructions"
   /** Messages since then, counting the one that carried it. */
   messages: integer("messages").notNull(),
   /** That copy may be lost: its message was cancelled or failed, or the agent's session was replaced. */
+  resend: integer("resend", { mode: "boolean" }).notNull().default(false),
+});
+
+/** The Short / Lean block a thread's agent was last sent, kept apart from the custom instructions above so
+ *  modes never eat that budget and a change to one never resends the other. Same shape, same rules. */
+export const threadModeInstructions = sqliteTable("thread_mode_instructions", {
+  threadId: text("thread_id")
+    .primaryKey()
+    .references(() => threads.id, { onDelete: "cascade" }),
+  /** Hash of the mode state last sent (which modes, and the text version they carried). */
+  hash: text("hash").notNull(),
+  resetAt: integer("reset_at").notNull(),
+  messages: integer("messages").notNull(),
   resend: integer("resend", { mode: "boolean" }).notNull().default(false),
 });
 
@@ -1228,3 +1292,26 @@ export const environmentHookOperations = sqliteTable(
     error: text("error"),
   },
 );
+
+/** Build 56: every thread ID this Mac has deleted, and when. A delete whose
+ *  response was lost used to answer the next click with "not found", because
+ *  the row was already gone; the ledger lets the route say "already deleted"
+ *  instead, which is what makes the client's retry safe. IDs only, no content. */
+export const deletedThreadLedger = sqliteTable("deleted_thread_ledger", {
+  threadId: text("thread_id").primaryKey(),
+  deletedAt: integer("deleted_at").notNull(),
+});
+
+/** Build 70: every project ID this Mac has deleted, under every ID the
+ *  Core might name it by. Cross-Mac sync now creates a project row from
+ *  the Core's ID alone, because a server folder has no repository to
+ *  match on — which means a hard-deleted row needs somewhere to be
+ *  remembered, or the next sync pass would cheerfully recreate the
+ *  project Paul deleted. Unlike the thread ledger this doesn't expire:
+ *  a random project ID isn't going to mean something else in ninety
+ *  days, and resurrection after a quiet quarter is worse than a table
+ *  of IDs. */
+export const deletedProjectLedger = sqliteTable("deleted_project_ledger", {
+  projectId: text("project_id").primaryKey(),
+  deletedAt: integer("deleted_at").notNull(),
+});

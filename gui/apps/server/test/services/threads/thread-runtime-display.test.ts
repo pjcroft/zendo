@@ -224,6 +224,8 @@ function createThreadListEntry(
     ...args.thread,
     executionTarget: args.thread.executionTarget ?? "local",
     purpose: args.thread.purpose ?? null,
+    shortMode: args.thread.shortMode ?? null,
+    leanMode: args.thread.leanMode ?? null,
     modelOverride: null,
     reasoningLevelOverride: null,
     lastActivityAt: null,

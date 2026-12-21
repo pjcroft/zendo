@@ -279,6 +279,11 @@ function systemMessageTitleSegments(
       return subject !== null && subject.kind === "thread-batch"
         ? [verbSegment(`${subject.count} threads updated`)]
         : SYSTEM_MESSAGE_FALLBACK_SEGMENTS;
+    case "app-thread-gates-finished":
+      // Zendo reporting to the Lead, in the Lead's thread. It used to arrive
+      // as an ordinary user message, so a long notice about gates read as
+      // something Paul had typed himself.
+      return [verbSegment("Zendo: the gates finished")];
     case "unlabeled":
       return SYSTEM_MESSAGE_FALLBACK_SEGMENTS;
   }
@@ -349,7 +354,7 @@ function generatedConversationEmptyText(
     case "agent":
       return "Sent an agent message";
     case "system":
-      return "Sent a Cloudroom system message";
+      return "Sent a Zendo system message";
   }
 }
 
@@ -368,6 +373,8 @@ function systemMessageIconName(systemMessageKind: SystemMessageKind): IconName {
     case "child-interrupted":
       return "AlertCircle";
     case "child-outcome-batch":
+      return "ListTodo";
+    case "app-thread-gates-finished":
       return "ListTodo";
     case "unlabeled":
       return "Info";

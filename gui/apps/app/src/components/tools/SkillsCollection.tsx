@@ -58,7 +58,7 @@ function providerLabel(
   provider: SkillProvider | null,
   providerRoster: ProviderRoster,
 ): string {
-  if (provider === null) return "Cloudroom";
+  if (provider === null) return "Zendo";
   return providerRoster.get(provider)?.displayName ?? provider;
 }
 
@@ -71,7 +71,7 @@ function providerFilterLabel(
   providerRoster: ProviderRoster,
 ): string {
   return provider === "room"
-    ? "Cloudroom"
+    ? "Zendo"
     : providerLabel(provider, providerRoster);
 }
 
@@ -84,7 +84,7 @@ function skillSourceFilterId(skill: SkillSummary): ResourceSkillSourceFilter {
 function skillSourceFilterLabel(source: ResourceSkillSourceFilter): string {
   switch (source) {
     case "room-official":
-      return "Cloudroom Official";
+      return "Zendo Official";
     case "included":
       return "Included in plugin";
     case "user":
@@ -324,7 +324,7 @@ function SkillRow({
         title={skill.name}
         titleMeta={
           skill.scope === "room-builtin" ? (
-            <ProvenancePill label="Cloudroom Official" />
+            <ProvenancePill label="Zendo Official" />
           ) : skill.scope === "plugin" ? (
             <ProvenancePill
               label="Included"
@@ -752,9 +752,9 @@ export function SkillDetailDialogView({
       titleBadge={
         skill.scope === "room-builtin"
           ? {
-              label: "Cloudroom Official",
-              tooltip: "Ships with Cloudroom",
-              accessibleLabel: `${skill.name} is Cloudroom Official`,
+              label: "Zendo Official",
+              tooltip: "Ships with Zendo",
+              accessibleLabel: `${skill.name} is Zendo Official`,
             }
           : bundledPluginName !== null
             ? {

@@ -720,6 +720,7 @@ export function createPiDeltaTranslator(
                 message: "Provider error",
                 detail: lastAssistant.errorMessage,
                 willRetry: true,
+                ...piErrorInfo(lastAssistant.errorMessage),
               },
             ];
           }
@@ -1023,7 +1024,16 @@ const PI_NETWORK_ERROR =
 const PI_LLAMACPP_DISCONNECTED =
   /\bECONNREFUSED\b.*(?:127\.0\.0\.1|localhost|\[::1\]):9931\b/i;
 const PI_HTTP_STATUS_PREFIX = /^(?:HTTP\s+)?(\d{3})(?=[\s:]|$)/i;
-const PI_EMBEDDED_HTTP_STATUS = /\\?"code\\?"\s*:\s*(401|402|403|429|503|529)\b/;
+const PI_EMBEDDED_HTTP_STATUS = /\\?"code\\?"\s*:\s*(401|402|403|404|429|503|529)\b/;
+/**
+ * A model the provider won't serve — a retired id, or OpenRouter's only
+ * endpoint for it being down (`404 {"error":{...,"code":"model_not_found"}}`,
+ * "No endpoints found for …"). Tagging it the way Claude Code does is what
+ * lets the server refuse to replay the same dead model on a retry; Pi's own
+ * retry happens inside its CLI and isn't ours to stop.
+ */
+const PI_MODEL_NOT_FOUND_ERROR =
+  /model_not_found|modelNotFound|no endpoints found for\b|\bmodel\b[^\n]{0,80}\b(?:not found|does not exist|isn't available|is not available|unavailable|retired)\b|\bunknown model\b|\b404\b[^\n]{0,120}\bmodel\b|\bmodel\b[^\n]{0,120}\b404\b/i;
 const PI_HTTP_STATUS_CATEGORY = {
   401: "unauthorized",
   402: "billing",
@@ -1048,6 +1058,15 @@ function piErrorInfo(detail: string) {
   const statusMatch =
     PI_HTTP_STATUS_PREFIX.exec(trimmed) ?? PI_EMBEDDED_HTTP_STATUS.exec(trimmed);
   const status = statusMatch ? Number(statusMatch[1]) : null;
+  if (PI_MODEL_NOT_FOUND_ERROR.test(trimmed)) {
+    return {
+      errorInfo: {
+        category: "bad-request" as const,
+        providerCode: "model_not_found",
+        httpStatusCode: status,
+      },
+    };
+  }
   const statusCategory =
     status !== null && status in PI_HTTP_STATUS_CATEGORY
       ? PI_HTTP_STATUS_CATEGORY[status as keyof typeof PI_HTTP_STATUS_CATEGORY]

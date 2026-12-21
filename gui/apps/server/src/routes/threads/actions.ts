@@ -38,7 +38,6 @@ import {
 } from "@cloudroom/domain";
 import type { AppDeps } from "../../types.js";
 import { ApiError } from "../../errors.js";
-import { getGateAuthKind } from "../../request-context.js";
 import {
   emitPluginMessageCancelled,
   emitPluginThreadUnarchived,
@@ -81,7 +80,6 @@ import {
   installThreadMoves,
   moveThreadToProject,
 } from "../../services/threads/thread-move.js";
-import { cancelPendingThreadTeleport } from "../../services/threads/thread-teleport.js";
 import {
   cancelDirectorySwitchContinue,
   requestThreadWorktreeMove,
@@ -116,9 +114,7 @@ import {
 import { archiveThreadAndChildren, listThreadsArchivedWith, listThreadWithDescendants } from "../../services/threads/thread-archive.js";
 import { unarchiveThreadKeepingOpenParent } from "../../services/threads/thread-ownership.js";
 import { cloudExecution, cloudroom, isCloudThread } from "../../services/cloudroom/commands.js";
-import { teleports } from "../../services/cloudroom/teleport.js";
 import { binding } from "../../services/cloudroom/store.js";
-import { teleportToLocal } from "../../services/cloudroom/teleport-local.js";
 import {
   requireThreadCommandEnvironment,
   requireThreadHostCommandEnvironment,
@@ -277,17 +273,12 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
 
   post(routes.send, async (context, payload) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
-    if (isStandaloneBuiltinTeleportCommand(payload.input)) {
-      if (getGateAuthKind(context) === "machine") {
-        throw new ApiError(
-          403,
-          "machine_host_scope_forbidden",
-          "Remote hosts cannot teleport threads",
-        );
-      }
-      if (isCloudThread(thread)) await teleportToLocal(deps, thread.id);
-      else await teleports(deps).begin(thread.id);
-      return context.json({ ok: true, delivery: "sent" } as const);
+    // The builtin no longer appears in typeahead, so a plain typed
+    // "/teleport" arrives without a command mention. Catch both, or
+    // the words go to a bot that can't do anything with them.
+    if (isStandaloneBuiltinTeleportCommand(payload.input)
+      || (payload.input.length === 1 && payload.input[0]?.type === "text" && payload.input[0].text.trim() === "/teleport")) {
+      throw new ApiError(409, "teleport_removed", "Teleport was removed in build 72. Threads run on the server; linked folders bring the files back to this Mac.");
     }
     await adoptMovedThreadAttachments(deps, {
       threadId: thread.id,
@@ -469,8 +460,6 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
       db: deps.db,
       thread,
     });
-    teleports(deps).abandon(thread.id);
-    cancelPendingThreadTeleport(deps.db, thread.id);
     const cancelledRetries = cancelRetriesForExplicitStop(deps, thread.id);
     cancelDirectorySwitchContinue(thread.id);
     cancelInterruptedThreadStartInput(deps.db, thread.id);

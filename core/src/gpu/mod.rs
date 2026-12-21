@@ -50,7 +50,7 @@ async fn gpu(
     let Some(api) = &m.history.api else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Run room-cli gpu from a Cloudroom cloud thread",
+            "Run room-cli gpu from a Zendo cloud thread",
         ));
     };
     // Copying a large folder on the GPU box can use most of the website's 60 seconds.
@@ -64,7 +64,7 @@ async fn gpu(
             ),
             error => fail(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("Could not reach Cloudroom: {error}"),
+                &format!("Could not reach Zendo: {error}"),
             ),
         })?;
     if let Some(approval) = reply.get("approval").filter(|a| a.is_object()) {
@@ -96,7 +96,7 @@ fn link<'a>(value: &'a Value, path: &str) -> io::Result<(&'a str, &'a str)> {
         (Some(url), Some(local)) if url.starts_with("https://") && !local.is_empty() => {
             Ok((url, local))
         }
-        _ => Err(io::Error::other("invalid copy request from Cloudroom")),
+        _ => Err(io::Error::other("invalid copy request from Zendo")),
     }
 }
 
@@ -130,7 +130,7 @@ pub async fn cli(args: &[String]) -> io::Result<i32> {
         };
         argv = next["argv"]
             .as_array()
-            .ok_or_else(|| io::Error::other("invalid reply from Cloudroom"))?
+            .ok_or_else(|| io::Error::other("invalid reply from Zendo"))?
             .iter()
             .filter_map(|word| word.as_str().map(str::to_owned))
             .collect();

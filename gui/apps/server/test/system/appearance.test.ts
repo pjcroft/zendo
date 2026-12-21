@@ -1,7 +1,11 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { getStoredFaviconColor, getStoredThemeId } from "@cloudroom/db";
+import {
+  getStoredFaviconColor,
+  getStoredFont,
+  getStoredThemeId,
+} from "@cloudroom/db";
 import {
   appThemeSchema,
   builtInPaletteCodeThemes,
@@ -55,7 +59,7 @@ describe("appearance settings", () => {
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "nord", faviconColor: "default" }),
+        body: JSON.stringify({ themeId: "nord", faviconColor: "default", font: "default" }),
       });
       expect(put.status).toBe(200);
       expect(appThemeSchema.parse(await readJson(put))).toEqual(
@@ -78,7 +82,7 @@ describe("appearance settings", () => {
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "midnight", faviconColor: "default" }),
+        body: JSON.stringify({ themeId: "midnight", faviconColor: "default", font: "default" }),
       });
       expect(put.status).toBe(200);
       expect(appThemeSchema.parse(await readJson(put))).toEqual({
@@ -105,7 +109,7 @@ describe("appearance settings", () => {
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "default", faviconColor: "teal" }),
+        body: JSON.stringify({ themeId: "default", faviconColor: "teal", font: "default" }),
       });
       expect(put.status).toBe(200);
       expect(getStoredFaviconColor(harness.db)).toBe("teal");
@@ -115,7 +119,7 @@ describe("appearance settings", () => {
       );
       expect(config.appearance).toEqual({
         ...defaultAppTheme,
-        faviconColor: "teal",
+        faviconColor: "teal", font: "default",
       });
     });
   });
@@ -125,18 +129,19 @@ describe("appearance settings", () => {
       await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "default", faviconColor: "purple" }),
+        body: JSON.stringify({ themeId: "default", faviconColor: "purple", font: "default" }),
       });
 
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "nord", faviconColor: "purple" }),
+        body: JSON.stringify({ themeId: "nord", faviconColor: "purple", font: "inter" }),
       });
       expect(appThemeSchema.parse(await readJson(put))).toEqual(
-        appearanceForPalette("nord", { faviconColor: "purple" }),
+        appearanceForPalette("nord", { faviconColor: "purple", font: "inter" }),
       );
       expect(getStoredFaviconColor(harness.db)).toBe("purple");
+      expect(getStoredFont(harness.db)).toBe("inter");
     });
   });
 
@@ -149,7 +154,25 @@ describe("appearance settings", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             themeId: "default",
-            faviconColor: "chartreuse",
+            faviconColor: "chartreuse", font: "default",
+          }),
+        },
+      );
+      expect(response.status).toBe(400);
+    });
+  });
+
+  it("rejects an unknown font", async () => {
+    await withTestHarness(async (harness) => {
+      const response = await harness.app.request(
+        "/api/v1/settings/appearance",
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            themeId: "default",
+            faviconColor: "default",
+            font: "comic-sans",
           }),
         },
       );
@@ -251,7 +274,7 @@ describe("appearance settings", () => {
         {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ themeId, faviconColor: "default" }),
+          body: JSON.stringify({ themeId, faviconColor: "default", font: "default" }),
         },
       );
       expect(response.status).toBe(200);
@@ -269,7 +292,7 @@ describe("appearance settings", () => {
       await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "ghost", faviconColor: "default" }),
+        body: JSON.stringify({ themeId: "ghost", faviconColor: "default", font: "default" }),
       });
 
       await rm(join(harness.config.dataDir, "theme", "ghost"), {
@@ -295,7 +318,7 @@ describe("appearance settings", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             themeId: "nonexistent",
-            faviconColor: "default",
+            faviconColor: "default", font: "default",
           }),
         },
       );
@@ -310,7 +333,7 @@ describe("appearance settings", () => {
         {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ themeId: "../evil", faviconColor: "default" }),
+          body: JSON.stringify({ themeId: "../evil", faviconColor: "default", font: "default" }),
         },
       );
       expect(response.status).toBe(400);
@@ -335,7 +358,7 @@ describe("appearance settings", () => {
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "ocean", faviconColor: "default" }),
+        body: JSON.stringify({ themeId: "ocean", faviconColor: "default", font: "default" }),
       });
       expect(appThemeSchema.parse(await readJson(put))).toEqual({
         ...defaultAppTheme,
@@ -355,7 +378,7 @@ describe("appearance settings", () => {
       const put = await harness.app.request("/api/v1/settings/appearance", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ themeId: "dracula", faviconColor: "default" }),
+        body: JSON.stringify({ themeId: "dracula", faviconColor: "default", font: "default" }),
       });
       expect(appThemeSchema.parse(await readJson(put))).toEqual(
         appearanceForPalette("dracula"),

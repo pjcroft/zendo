@@ -3,6 +3,42 @@ import { createPiModelContextWindowResolverFrom } from "./delta-translation.js";
 import { buildPiAvailableModels } from "./model-list.js";
 
 describe("pi model list", () => {
+  it("never offers models from the deleted upstream provider's stale Pi config", () => {
+    const stale = {
+      id: "kimi-k3-1-pro-abliterated",
+      name: "Kimi K3.1 Pro Abliterated",
+      provider: "uncensored",
+      reasoning: true,
+      input: ["text"],
+      supportedThinkingLevels: ["off", "low", "high"],
+    };
+    const local = {
+      id: "qwen4-35b-a3b-uncensored",
+      name: "Qwen4 35B-A3B Uncensored",
+      provider: "ollama",
+      reasoning: true,
+      input: ["text"],
+      supportedThinkingLevels: ["off"],
+    };
+    // Scoped or not: a saved scope naming the stale model mustn't revive
+    // it, and a local model that merely carries the word stays offered.
+    for (const args of [
+      { models: [stale, local] },
+      {
+        models: [stale, local],
+        scopedModelIds: [
+          "uncensored/kimi-k3-1-pro-abliterated",
+          "ollama/qwen4-35b-a3b-uncensored",
+        ],
+      },
+    ]) {
+      const { models, selectedOnlyModels } = buildPiAvailableModels(args);
+      expect([...models, ...selectedOnlyModels].map((m) => m.id)).toEqual([
+        "ollama/qwen4-35b-a3b-uncensored",
+      ]);
+    }
+  });
+
   it("exposes off as none without changing models that lack off", () => {
     const { models } = buildPiAvailableModels({
       models: [

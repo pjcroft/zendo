@@ -22,6 +22,13 @@ import { hedge } from "./hedge.js";
 import { binding, commands, isDead, statusOf, type Binding, type Command } from "./store.js";
 
 export const HOSTED_WEBSITE = "https://www.cloudroom.dev";
+/**
+ * "No project", in the spelling every Core understands. It used to mean the workspace
+ * root itself; a build 70 Core allocates the thread its own folder under `.chats/`
+ * instead, and keeps this spelling working so an older Mac can't mint another thread
+ * in `/code`. The GUI deliberately doesn't send the newer `chat` word, because an
+ * older Core would register that as a project called chat.
+ */
 export const ROOT_WORKSPACE = "root";
 export const CHECKOUT_READ_TIMEOUT_MS = 60_000;
 /** How often a stale address is forgotten and its sandbox woken again before the command fails (#596, #1076). */
@@ -174,6 +181,12 @@ export const capabilitiesSchema = z.object({
   long_prompts: z.boolean().default(false),
   cloud_threads: z.boolean().default(false),
   room_ids: z.boolean().default(false),
+  thread_sync: z.boolean().default(false),
+  thread_modes: z.boolean().default(false),
+  /** Build 66: deleting a project purges its server threads and removes its server folder. Absent on an older Core, and the app refuses the delete then rather than leaving the folder behind a vanished sidebar row. */
+  project_delete: z.boolean().default(false),
+  /** Build 70: folderless chats get their own server directory, and the Core can plan, list and copy for Add a folder. */
+  chat_folders: z.boolean().default(false),
   harnesses: z.array(z.object({
     id: z.string(),
     model: z.string(),
@@ -199,6 +212,8 @@ export const capabilitiesSchema = z.object({
     /** Claude switches models in its session (`POST …/model`), as on Local; the others start a new session (ADR 0211). */
     set_model: z.boolean().default(false),
     idle_set_model: z.boolean().default(false),
+    /** False when the harness's tools run in a shared gateway the write boundary can't reach. Absent on a Core that doesn't say. */
+    boundary_enforced: z.boolean().optional(),
   })),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
@@ -387,16 +402,6 @@ export function coreModel(harness: CloudProvider, model: string, capabilities: C
 
 export function reasoningLevels(harness: string, model: string, capabilities: Capabilities): string[] | undefined {
   const profile = harnessProfile(capabilities, harness);
-  if (harness === "uncensored") {
-    // Core's `pi` harness advertises all Pi levels (including medium/xhigh), which Uncensored models reject (HTTP 409).
-    const modelId = model.includes("/") ? model.slice(model.indexOf("/") + 1) : model;
-    const allowed = modelId === "glm-5-3-flash-uncensored"
-      ? ["low", "high", "max"]
-      : ["none", "low", "high", "max"];
-    return profile?.reasoning_levels?.length
-      ? allowed.filter((level) => profile.reasoning_levels.includes(level))
-      : allowed;
-  }
   const resolved = isAcpProvider(harness) && model === "acp-default" ? "default" : model;
   if (harness === "acp-opencode" && (resolved === "default" || profile?.models === null)) return profile?.reasoning_levels;
   return profile?.models ? profile.models.find((item) => item.model === resolved)?.reasoning_levels : profile?.reasoning_levels;

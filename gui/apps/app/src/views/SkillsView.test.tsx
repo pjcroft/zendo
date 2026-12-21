@@ -9,13 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  MemoryRouter,
-  Route,
-  Routes,
-  useLocation,
-  useNavigate,
-} from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { focusManager } from "@tanstack/react-query";
 import type { ProviderInfo } from "@cloudroom/domain";
 import type { SkillSummary } from "@cloudroom/server-contract";
@@ -79,15 +73,6 @@ function makeRegistrySkill(
 function requestPath(input: RequestInfo | URL): string {
   const url = new URL(String(input), window.location.origin);
   return `${url.pathname}${url.search}`;
-}
-
-function LocationStateProbe() {
-  const location = useLocation();
-  return (
-    <output data-testid="location-state">
-      {JSON.stringify(location.state)}
-    </output>
-  );
 }
 
 function renderLibrarySkillRoute() {
@@ -271,15 +256,6 @@ function renderRegistrySkillRoute() {
         </Routes>
       </QueryClientWrapper>
     </MemoryRouter>,
-  );
-}
-
-function NavigateButton({ to, label }: { to: string; label: string }) {
-  const navigate = useNavigate();
-  return (
-    <button type="button" onClick={() => navigate(to)}>
-      {label}
-    </button>
   );
 }
 
@@ -933,339 +909,47 @@ describe("SkillsLibrary registry detail lifecycle", () => {
   });
 
   it.each(["/skills", "/skills/"])(
-    "opens %s on Browse before Library and installs a skill when clicking Add",
+    "opens %s on My skills with the registry Browse surface hidden (tweak #12)",
     async (path) => {
-      const registrySkill = makeRegistrySkill();
-      const installed: SkillSummary[] = [];
-      vi.spyOn(sdk.skills, "list").mockImplementation(async () => ({
-        skills: [...installed],
-      }));
-      const fetchMock = stubRegistryFetch(registrySkill, { list: true });
-      const baseImpl = fetchMock.getMockImplementation()!;
-      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
-        if (requestPath(input) === "/api/v1/skills-registry/install") {
-          installed.push(
-            makeSkill({
-              name: registrySkill.skillId,
-              provider: null,
-              scope: "room-user",
-              registrySkillId: registrySkill.id,
-            }),
-          );
-        }
-        return baseImpl(input);
-      });
+      vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
+      vi.spyOn(sdk.providers, "list").mockResolvedValue([]);
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
+        Response.json({
+          skills: [],
+          pagination: { page: 0, perPage: 24, total: 0, hasMore: false },
+          ranking: "trending",
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
       const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
       renderDom(
         <MemoryRouter initialEntries={[path]}>
           <QueryClientWrapper>
             <Routes>
               <Route path="/skills" element={<SkillsLibrary />} />
-              <Route path="/" element={<LocationStateProbe />} />
             </Routes>
-            <NavigateButton to={`${path}?view=library`} label="go-library" />
-            <NavigateButton to={path} label="go-browse" />
           </QueryClientWrapper>
         </MemoryRouter>,
       );
 
-      let addButton = await screen.findByRole("button", {
-        name: "Add Useful skill to Cloudroom",
-      });
-      expect(screen.queryByRole("tab")).toBeNull();
-      const registryListRequests = () =>
-        fetchMock.mock.calls.filter(([input]) =>
-          requestPath(input).startsWith("/api/v1/skills-registry?"),
-        );
-      expect(registryListRequests()).toHaveLength(1);
-
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-      await waitFor(() => expect(registryListRequests()).toHaveLength(1));
-
-      fireEvent.click(screen.getByText("go-library"));
+      // The library renders; there is no Browse option, no Add control for
+      // a registry skill, and no registry request is ever made.
       expect(
         await screen.findByRole("textbox", { name: "Search skills" }),
       ).toBeTruthy();
-      fireEvent.click(screen.getByText("go-browse"));
-      addButton = await screen.findByRole("button", {
-        name: "Add Useful skill to Cloudroom",
-      });
-      expect(registryListRequests()).toHaveLength(1);
-
-      fireEvent.click(addButton);
-
-      await waitFor(() => {
-        expect(
-          fetchMock.mock.calls.some(
-            ([input]) =>
-              requestPath(input) === "/api/v1/skills-registry/install",
-          ),
-        ).toBe(true);
-      });
+      expect(screen.queryByText("Browse")).toBeNull();
       expect(
-        await screen.findByLabelText("Useful skill is added"),
-      ).toBeTruthy();
+        screen.queryByRole("button", {
+          name: "Add Useful skill to Cloudroom",
+        }),
+      ).toBeNull();
+      expect(
+        fetchMock.mock.calls.filter(([input]) =>
+          requestPath(input).startsWith("/api/v1/skills-registry"),
+        ),
+      ).toHaveLength(0);
     },
   );
-
-  it("shows the lifetime install count, not the trending window the list ranks by", async () => {
-    const trendingEntry = makeRegistrySkill({ installs: 42, summary: null });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    stubRegistryFetch(trendingEntry, {
-      list: true,
-      entry: makeRegistrySkill({ installs: 9_000 }),
-    });
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByLabelText("9.0K installs")).toBeTruthy();
-    expect(screen.queryByLabelText("42 installs")).toBeNull();
-  });
-
-  it("shows no install count rather than the window count when the entry lookup fails", async () => {
-    const trendingEntry = makeRegistrySkill({ installs: 42, summary: null });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    stubRegistryFetch(trendingEntry, { list: true, entryFails: true });
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    expect(
-      await screen.findByRole("button", {
-        name: "View details for Useful skill",
-      }),
-    ).toBeTruthy();
-    expect(screen.queryByLabelText("42 installs")).toBeNull();
-    expect(screen.queryByLabelText(/installs$/)).toBeNull();
-  });
-
-  it("keeps the enriched star count when the entry supplies the install total", async () => {
-    const listed = makeRegistrySkill({
-      installs: 42,
-      summary: null,
-      stars: null,
-    });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = requestPath(input);
-      if (url.startsWith("/api/v1/skills-registry?")) {
-        return Response.json({
-          skills: [listed],
-          pagination: { page: 0, perPage: 24, total: 1, hasMore: false },
-          ranking: "trending",
-        });
-      }
-      if (url === "/api/v1/skills-registry/entries") {
-        return Response.json({
-          entries: [makeRegistrySkill({ installs: 9_000 })],
-        });
-      }
-      if (url.startsWith("/api/v1/skills-registry/repository-stars?")) {
-        return Response.json({ stars: 654 });
-      }
-      return new Response(null, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByLabelText("9.0K installs")).toBeTruthy();
-    expect(await screen.findByLabelText("654 stars")).toBeTruthy();
-  });
-
-  it("reveals registry cards only after repository stars finish loading", async () => {
-    const firstSkill = makeRegistrySkill({
-      id: "owner/shared-repo/first-skill",
-      source: "owner/shared-repo",
-      skillId: "first-skill",
-      name: "First skill",
-      stars: null,
-    });
-    const secondSkill = makeRegistrySkill({
-      id: "owner/shared-repo/second-skill",
-      source: "owner/shared-repo",
-      skillId: "second-skill",
-      name: "Second skill",
-      stars: null,
-    });
-    let resolveStars: ((response: Response) => void) | undefined;
-    const starsResponse = new Promise<Response>((resolve) => {
-      resolveStars = resolve;
-    });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = requestPath(input);
-      if (url.startsWith("/api/v1/skills-registry?")) {
-        return Promise.resolve(
-          Response.json({
-            skills: [firstSkill, secondSkill],
-            pagination: {
-              page: 0,
-              perPage: 24,
-              total: 2,
-              hasMore: false,
-            },
-            ranking: "trending",
-          }),
-        );
-      }
-      if (
-        url ===
-        "/api/v1/skills-registry/repository-stars?source=owner%2Fshared-repo"
-      ) {
-        return starsResponse;
-      }
-      return Promise.resolve(new Response(null, { status: 404 }));
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => {
-      expect(
-        fetchMock.mock.calls.filter(
-          ([input]) =>
-            requestPath(input) ===
-            "/api/v1/skills-registry/repository-stars?source=owner%2Fshared-repo",
-        ),
-      ).toHaveLength(1);
-    });
-    expect(screen.queryByText("First skill")).toBeNull();
-    expect(screen.queryByText("Second skill")).toBeNull();
-    expect(
-      screen.getByRole("status", { name: "Loading First skill" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("status", { name: "Loading Second skill" }),
-    ).toBeTruthy();
-
-    resolveStars?.(Response.json({ stars: 27_053 }));
-
-    expect(await screen.findByText("First skill")).toBeTruthy();
-    expect(screen.getByText("Second skill")).toBeTruthy();
-    expect(await screen.findAllByLabelText("27.1K stars")).toHaveLength(2);
-  });
-
-  it("resolves every card's entry through one batch request", async () => {
-    const firstSkill = makeRegistrySkill({
-      id: "owner/repo/first-skill",
-      skillId: "first-skill",
-      name: "First skill",
-      summary: null,
-    });
-    const secondSkill = makeRegistrySkill({
-      id: "owner/repo/second-skill",
-      skillId: "second-skill",
-      name: "Second skill",
-      summary: null,
-    });
-    let resolveEntries: ((response: Response) => void) | undefined;
-    const entriesResponse = new Promise<Response>((resolve) => {
-      resolveEntries = resolve;
-    });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    const isFeaturedRequest = (init?: RequestInit) =>
-      String(init?.body ?? "").includes("davidondrej/skills");
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestPath(input);
-      if (url.startsWith("/api/v1/skills-registry?")) {
-        return Promise.resolve(
-          Response.json({
-            skills: [firstSkill, secondSkill],
-            pagination: {
-              page: 0,
-              perPage: 24,
-              total: 2,
-              hasMore: false,
-            },
-            ranking: "trending",
-          }),
-        );
-      }
-      if (url === "/api/v1/skills-registry/entries") {
-        return isFeaturedRequest(init)
-          ? Promise.resolve(Response.json({ entries: [] }))
-          : entriesResponse;
-      }
-      return Promise.resolve(new Response(null, { status: 404 }));
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => {
-      expect(
-        fetchMock.mock.calls.filter(
-          ([input, init]) =>
-            requestPath(input) === "/api/v1/skills-registry/entries" &&
-            !isFeaturedRequest(init),
-        ),
-      ).toHaveLength(1);
-    });
-    expect(
-      fetchMock.mock.calls.filter(([input]) =>
-        requestPath(input).startsWith("/api/v1/skills-registry/entry?"),
-      ),
-    ).toHaveLength(0);
-    expect(screen.queryByText("First skill")).toBeNull();
-    expect(
-      screen.getByRole("status", { name: "Loading Second skill" }),
-    ).toBeTruthy();
-
-    resolveEntries?.(
-      Response.json({
-        entries: [
-          { ...firstSkill, summary: "First description" },
-          { ...secondSkill, summary: "Second description" },
-        ],
-      }),
-    );
-
-    expect(await screen.findByText("First skill")).toBeTruthy();
-    expect(screen.getByText("First description")).toBeTruthy();
-    expect(screen.getByText("Second skill")).toBeTruthy();
-    expect(screen.getByText("Second description")).toBeTruthy();
-  });
 });
 
 describe("RegistrySkillsBrowsePage", () => {
@@ -1339,159 +1023,6 @@ describe("RegistrySkillsBrowsePage", () => {
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   });
 
-  it("keeps the list's own count on the all-time ranking", async () => {
-    const listed = makeRegistrySkill({ installs: 42, summary: null });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    stubRegistryFetch(listed, {
-      list: true,
-      ranking: "all-time",
-      entry: makeRegistrySkill({ installs: 9_000 }),
-    });
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByLabelText("42 installs")).toBeTruthy();
-    expect(screen.queryByLabelText("9.0K installs")).toBeNull();
-  });
-});
-
-function stubIntersectionObserver() {
-  const callbacks: IntersectionObserverCallback[] = [];
-  class StubIntersectionObserver {
-    constructor(callback: IntersectionObserverCallback) {
-      callbacks.push(callback);
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("IntersectionObserver", StubIntersectionObserver);
-  return () => {
-    for (const callback of [...callbacks]) {
-      callback(
-        [{ isIntersecting: true }] as IntersectionObserverEntry[],
-        {} as IntersectionObserver,
-      );
-    }
-  };
-}
-
-describe("SkillsLibrary registry browse paging", () => {
-  function renderBrowse() {
-    const { wrapper: QueryClientWrapper } = createQueryClientTestHarness();
-    return renderDom(
-      <MemoryRouter initialEntries={["/skills?view=browse"]}>
-        <QueryClientWrapper>
-          <Routes>
-            <Route path="/skills" element={<SkillsLibrary />} />
-          </Routes>
-        </QueryClientWrapper>
-      </MemoryRouter>,
-    );
-  }
-
-  it("keeps loaded cards and offers an inline retry when a later page fails", async () => {
-    const alpha = makeRegistrySkill({
-      id: "owner/repo/alpha",
-      skillId: "alpha",
-      name: "Alpha",
-    });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = requestPath(input);
-      if (url.startsWith("/api/v1/skills-registry?")) {
-        const page = new URL(url, window.location.origin).searchParams.get(
-          "page",
-        );
-        if (page === "0") {
-          return Response.json({
-            skills: [alpha],
-            pagination: { page: 0, perPage: 24, total: 48, hasMore: true },
-            ranking: "trending",
-          });
-        }
-        return new Response(null, { status: 503 });
-      }
-      if (url === "/api/v1/skills-registry/entries") {
-        return Response.json({ entries: [alpha] });
-      }
-      return new Response(null, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const fireSentinel = stubIntersectionObserver();
-    renderBrowse();
-
-    expect(await screen.findByText("Alpha")).toBeTruthy();
-    fireSentinel();
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Couldn't load more from skills.sh.");
-    expect(screen.getByText("Alpha")).toBeTruthy();
-
-    const pageTwoCalls = () =>
-      fetchMock.mock.calls.filter(([input]) =>
-        requestPath(input).includes("page=1"),
-      ).length;
-    expect(pageTwoCalls()).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(pageTwoCalls()).toBe(2));
-    expect(screen.getByText("Alpha")).toBeTruthy();
-  });
-
-  it("restarts accumulation instead of mixing rankings when the server falls back", async () => {
-    const alpha = makeRegistrySkill({
-      id: "owner/repo/alpha",
-      skillId: "alpha",
-      name: "Alpha",
-    });
-    const bravo = makeRegistrySkill({
-      id: "owner/repo/bravo",
-      skillId: "bravo",
-      name: "Bravo",
-    });
-    vi.spyOn(sdk.skills, "list").mockResolvedValue({ skills: [] });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = requestPath(input);
-      if (url.startsWith("/api/v1/skills-registry?")) {
-        const page = new URL(url, window.location.origin).searchParams.get(
-          "page",
-        );
-        if (page === "0") {
-          return Response.json({
-            skills: [alpha],
-            pagination: { page: 0, perPage: 24, total: 48, hasMore: true },
-            ranking: "trending",
-          });
-        }
-        return Response.json({
-          skills: [bravo],
-          pagination: { page: 1, perPage: 24, total: 48, hasMore: false },
-          ranking: "all-time",
-        });
-      }
-      if (url === "/api/v1/skills-registry/entries") {
-        return Response.json({ entries: [alpha, bravo] });
-      }
-      return new Response(null, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const fireSentinel = stubIntersectionObserver();
-    renderBrowse();
-
-    expect(await screen.findByText("Alpha")).toBeTruthy();
-    fireSentinel();
-
-    expect(await screen.findByText("Bravo")).toBeTruthy();
-    expect(screen.queryByText("Alpha")).toBeNull();
-  });
 });
 
 describe("RegistrySkillDetailView add action", () => {

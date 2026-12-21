@@ -829,7 +829,7 @@ describe("SdkSession", () => {
           rmSync(join(root, "CLAUDE.local.md"));
         }
 
-        // 3c. Cloudroom Agent's and Uncensored's inference tokens: their whole Pi homes.
+        // 3c. Pi-home inference tokens, including one the deleted provider left on disk: whole folders.
         for (const plugin of ["provider-cloudroom-agent", "provider-uncensored"]) {
           const piHome = join(dataDir, "plugins", plugin, "bridge-data", "pi-home");
           const tokenSecret = `SECRET_PI_TOKEN_${plugin}`;

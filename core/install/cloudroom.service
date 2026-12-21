@@ -7,6 +7,8 @@ Wants=network-online.target
 User=cloudroom
 Group=cloudroom
 ExecStartPre=+/usr/bin/install -d -m 0700 -o cloudroom-agent -g cloudroom-agent /var/cache/cloudroom-agent
+# Folderless chats live in /code/.chats/<session>, and the agent makes those folders because /code is its. A root deploy fixture created .chats as root in build 70, which blocked every new chat while its own fixture passed; handing the parent back before each start makes that self-healing.
+ExecStartPre=+/usr/bin/install -d -m 0700 -o cloudroom-agent -g cloudroom-agent /code/.chats
 ExecStart=/usr/local/lib/cloudroom/cloudroom
 EnvironmentFile=/etc/cloudroom/core.env
 Environment=CLOUDROOM_STORAGE_POLICY=/etc/cloudroom/storage.json

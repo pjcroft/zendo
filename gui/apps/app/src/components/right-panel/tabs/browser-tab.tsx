@@ -937,7 +937,7 @@ export function BrowserTabContent({
             COARSE_POINTER_TEXT_SM_CLASS,
           )}
         >
-          The in-app web browser runs in the Cloudroom desktop app. Open this
+          The in-app web browser runs in the Zendo desktop app. Open this
           thread there to browse the web.
         </p>
       </div>

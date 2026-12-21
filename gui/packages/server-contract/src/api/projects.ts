@@ -242,10 +242,17 @@ export const updateProjectRequestSchema = z
   .object({
     name: z.string().min(1),
     hidden: z.boolean(),
+    /** Standing defaults for new threads in this project, set from the project menu. */
+    shortModeDefault: z.boolean(),
+    leanModeDefault: z.boolean(),
   })
   .partial()
   .refine(
-    (value) => value.name !== undefined || value.hidden !== undefined,
+    (value) =>
+      value.name !== undefined ||
+      value.hidden !== undefined ||
+      value.shortModeDefault !== undefined ||
+      value.leanModeDefault !== undefined,
     "At least one field must be provided",
   );
 export type UpdateProjectRequest = z.infer<typeof updateProjectRequestSchema>;
@@ -440,6 +447,10 @@ export type UpdateSkillRequest = z.infer<typeof updateSkillRequestSchema>;
 
 export const projectResponseSchema = projectSchema.extend({
   sources: z.array(projectSourceSchema),
+  /** The grant folder every thread here starts bounded to, if Paul picked one. */
+  grantFolder: z.string().nullable().optional(),
+  /** True when the project needs no checkout on any Mac, so its last dead checkout can go. */
+  serverOnly: z.boolean().optional(),
 });
 export type ProjectResponse = z.infer<typeof projectResponseSchema>;
 

@@ -6,6 +6,10 @@ export {
   createProject,
   ensurePersonalProject,
   createRemoteProject,
+  createServerOnlyProject,
+  deletedProjectAt,
+  grantFolderOk,
+  setProjectGrantFolder,
   findOrCreateProjectByLocalPathSource,
   getPersonalProject,
   getProject,
@@ -95,6 +99,9 @@ export {
   updateThread,
   setThreadPurpose,
   deleteThread,
+  listThreadDeleteFamilyRows,
+  purgeThreadHistoryRows,
+  purgeThreadRows,
   archiveThread,
   markThreadDeleted,
   markThreadStorageDeleted,
@@ -136,6 +143,7 @@ export {
   type ProjectSummaries,
 } from "./app-settings.js";
 export { getStoredThreadTabs, replaceStoredThreadTabs } from "./thread-tabs.js";
+export { deletedThreadAt, recordDeletedThread } from "./deleted-threads.js";
 export {
   listStoredUiPreferences,
   overwriteStoredUiPreference,
@@ -236,6 +244,7 @@ export {
 export {
   getStoredThemeId,
   getStoredFaviconColor,
+  getStoredFont,
   setStoredAppearance,
 } from "./app-theme.js";
 

@@ -33,6 +33,7 @@ import {
 } from "@/hooks/queries/host-path-queries";
 import { useHostCloneDefaultPath } from "@/hooks/queries/host-queries";
 import { getMutationErrorMessage } from "@/lib/mutation-errors";
+import { checkMountedDrive, isVolumesPath } from "@/components/dialogs/MountedDriveGuard";
 
 export interface ProjectMachineSetupDialogTarget {
   projectId: string;
@@ -161,6 +162,21 @@ function ProjectMachineSetupDialogContent({
     event.preventDefault();
     if (pending) return;
     setValidationMessage(null);
+    // A share under /Volumes isn't this machine's copy of the project,
+    // whichever option it was typed into. The project already lives on
+    // the server, so the guard gives the boundary-pill steps rather
+    // than a button.
+    const picked = option === "folder" ? folderPath : (cloneEdit !== null ? normalizeProjectPathInput(cloneEdit) : customClonePath);
+    if (picked && isVolumesPath(picked)) {
+      void checkMountedDrive(picked, {
+        steps: (match) => `This project already lives on the server, so it doesn't need the share set up as its folder here. In one of its threads, open the boundary pill in the composer and allow ${match.folder}.`,
+      }).then((decision) => { if (decision.action === "proceed") submitPicked(); });
+      return;
+    }
+    submitPicked();
+  };
+
+  const submitPicked = () => {
 
     if (option === "clone") {
       const draft =

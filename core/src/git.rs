@@ -23,7 +23,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: cloudroom git COMMAND
-The Git reads behind the Cloudroom app's Git panel and diff view, as JSON, from the current folder.
+The Git reads behind the Zendo app's Git panel and diff view, as JSON, from the current folder.
 
   status [--base BRANCH | --default-base] [--untracked-files N] [--untracked-bytes N]
   files TARGET [--max-files N]
@@ -74,7 +74,7 @@ pub(crate) const READ_ENV: &[(&str, &str)] = &[
     ("LC_ALL", "C"),
 ];
 /// Why a file has no diff when a partial clone lacks content: reads never fetch it, the user's own Git commands do.
-const NOT_DOWNLOADED: &str = "This partial clone hasn't downloaded the file content this diff needs, and Cloudroom \
+const NOT_DOWNLOADED: &str = "This partial clone hasn't downloaded the file content this diff needs, and Zendo \
     never downloads it. A Git command you run that reads it, like git diff HEAD, does; then retry.";
 
 /// Whether Git failed for content a partial clone never downloaded (Git's message: `READ_ENV` keeps it in English).

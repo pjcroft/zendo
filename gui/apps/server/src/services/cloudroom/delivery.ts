@@ -50,7 +50,7 @@ import type { CloudRuntime } from "./runtime.js";
 import { BUDGET_LIMIT, CLOUD_REGION, SANDBOX_PREFIX, SandboxAsleep, sandboxThread, startRefused } from "./sandboxes.js";
 import { forgetSentMessage, resolveClaudeAutoCompactWindowForCloud } from "./host-bridge.js";
 import type { CloudStatusPreviews } from "./status-previews.js";
-import { baseBranch, binding, bindings, command, commands, openBinding, projectCopyProgress, saveBinding, saveCommandState, TIMED_OUT, unsentDeletes, type Binding, type Command } from "./store.js";
+import { baseBranch, binding, bindings, command, commands, cursorResyncs, openBinding, projectCopyProgress, saveBinding, saveCommandState, TIMED_OUT, unsentDeletes, type Binding, type Command } from "./store.js";
 import { needsDelivery, pickDeliveries } from "./delivery-pick.js";
 import { promptContext } from "./delivery-notes.js";
 import type { CloudStream } from "./stream.js";
@@ -91,6 +91,11 @@ export class CloudDelivery {
     const saved = binding(this.rt.host.db, threadId);
     if (saved?.sessionId && saved.cursor === 0 && sandboxThread(saved.coreUrl) === threadId) {
       void this.stream.readHistory(threadId);
+    } else if (saved?.sessionId && saved.cursor === 0 && !sandboxThread(saved.coreUrl)) {
+      // An archived server thread a journal compaction left needing a rebuild (core-purge-sync):
+      // opening it streams its history back from the Core. Archived threads don't catch up in the
+      // background, so this is the moment they get their conversation back.
+      void this.deliver(threadId).catch(() => {});
     }
   }
 
@@ -115,7 +120,6 @@ export class CloudDelivery {
     syncAllProjectsToCloud(this.rt.host.deps, this.rt.sandboxes);
     void this.statusPreviews.warmRecentProject().catch(() => {});
     this.timer = setInterval(() => {
-      this.rt.host.hooks.teleportRecovery?.();
       void this.auth.uploadMacConfig(); // Rate-limited to once a minute; only changed skills are sent.
       void this.statusPreviews.reportOnboarding();
       if (this.rt.lastCapabilities) void this.statusPreviews.ensurePreviews(this.rt.lastCapabilities);
@@ -342,6 +346,19 @@ export class CloudDelivery {
         this.rt.host.db.update(cloudroomCommands).set({ input: JSON.stringify({ ...JSON.parse(initial.input), parent_thread: parent }) }).where(eq(cloudroomCommands.id, initial.id)).run();
       }
       const parentThread = relayed ? { parent_thread: parent } : {};
+      // A project whose real files live in a grant (build 75) starts
+      // every plain thread with that folder already in its boundary.
+      // Only the plain branch below sends it: a fork, a side chat and a
+      // continuation inherit their source's boundary, and the Core
+      // refuses one riding along on those. A child thread starts plain
+      // here and gets the same folder its parent's project holds, which
+      // is the point of storing it on the project.
+      const grantFolder = thread?.projectId && thread.projectId !== PERSONAL_PROJECT_ID
+        ? this.rt.host.getProject(thread.projectId)?.grantFolder
+        : null;
+      const standingBoundary = grantFolder
+        ? { boundary: { mode: "custom" as const, folders: [grantFolder] } }
+        : {};
       target = options.workspace && options.workspace !== ROOT_WORKSPACE ? options.workspace : null;
       if (fork && !capabilities.fork) throw new ApiError(503, "cloudroom_update", "Update the cloud core to fork Cloud threads. Your message is saved.");
       const plan = { key: copyKey(sandbox, target ?? ""), branch: recovering ? undefined : baseBranch(initial?.input) };
@@ -368,7 +385,7 @@ export class CloudDelivery {
                 const latest = command(this.rt.host.db, `first_${threadId}`)!;
                 this.rt.host.db.update(cloudroomCommands).set({ input: JSON.stringify({ ...JSON.parse(latest.input), fork: { ...fork, ...patch } }) }).where(eq(cloudroomCommands.id, latest.id)).run();
               })
-            : hedge((signal) => client.start(saved.startRequestId, CLOUD_HARNESSES[harness], { model, reasoning: !recovering && initial && JSON.parse(initial.input).default_reasoning ? undefined : saved.reasoning, ...options, ...parentThread, ...roomIds(capabilities, threadId, thread?.projectId), ...(provider ? { provider } : {}) }, signal), {
+            : hedge((signal) => client.start(saved.startRequestId, CLOUD_HARNESSES[harness], { model, reasoning: !recovering && initial && JSON.parse(initial.input).default_reasoning ? undefined : saved.reasoning, ...options, ...parentThread, ...standingBoundary, ...roomIds(capabilities, threadId, thread?.projectId), ...(provider ? { provider } : {}) }, signal), {
                 onHedge: () => markSlow("retrying connection"),
               }).then((accepted) => {
                 const transfer = `child_${threadId}`;
@@ -466,6 +483,9 @@ export class CloudDelivery {
     ctx: { deliveringCommand: boolean; rejectedCommand: boolean; step: string },
     recovered = false,
   ): Promise<number> {
+    // A cursor resync is settling this outbox from the Core's receipts.
+    // Sending now could resend a message the Core already finished.
+    if (cursorResyncs.has(threadId)) return 0;
     const sessionId = saved.sessionId!, harness = this.rt.host.getThread(threadId)?.providerId;
     // Queue deletes go first, so a message that can't be sent yet never holds one back.
     const pendingCommands = commands(this.rt.host.db, threadId).filter((c) => c.state === "sending").sort((a, b) => Number(b.command === "cancel") - Number(a.command === "cancel"));
@@ -533,7 +553,7 @@ export class CloudDelivery {
       const parsed = z.object({
         text: z.string(), reasoning: z.string().optional(), content: z.unknown().optional(),
         attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).optional(),
-        service_tier: z.string().optional(), customInstructions: z.string().default(""), workspaceContext: z.string().nullable().optional(), modelPickId: z.string().optional(),
+        service_tier: z.string().optional(), customInstructions: z.string().default(""), modeInstructions: z.string().default(""), workspaceContext: z.string().nullable().optional(), modelPickId: z.string().optional(),
         sender_thread_id: z.string().optional(),
       }).parse(JSON.parse(pending.input));
       requireClaudeSkillSupport(parsed.content, capabilities, harness);
@@ -544,7 +564,7 @@ export class CloudDelivery {
       const attachments = capabilities.attachments ? await this.queue.uploadAttachments(client, sessionId, pending.id, parsed.attachments ?? [], this.rt.host.getThread(threadId)?.projectId ?? "", capabilities.upload_parts) : [];
       // An upload can take minutes: a delete or a Stop saved meanwhile still wins.
       if (command(this.rt.host.db, pending.id)?.state !== "sending" || unsentDeletes(this.rt.host.db, threadId).has(pending.id)) return null;
-      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.text, content: cloudTextContent(parsed.content) }, parsed.customInstructions, cloudPromptLimit(capabilities));
+      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.text, content: cloudTextContent(parsed.content) }, parsed.customInstructions, cloudPromptLimit(capabilities), parsed.modeInstructions);
       // A fork's first message is a native fork of the copied conversation (fork.ts).
       const fork = pending.id === `first_${threadId}` ? cloudForkOf(pending.input) : null;
       const child = pending.id === `first_${threadId}` && Boolean(JSON.parse(pending.input).code_from);
@@ -567,10 +587,10 @@ export class CloudDelivery {
       const parsed = z.object({
         target_request_id: z.string(), expected_revision: z.number(), text: z.string(), reasoning: z.string().optional(), content: z.unknown().optional(),
         attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).optional(),
-        service_tier: z.string().optional(), customInstructions: z.string().default(""),
+        service_tier: z.string().optional(), customInstructions: z.string().default(""), modeInstructions: z.string().default(""),
       }).parse(JSON.parse(pending.input));
       requireClaudeSkillSupport(parsed.content, capabilities, harness);
-      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.text, content: cloudTextContent(parsed.content) }, parsed.customInstructions, cloudPromptLimit(capabilities));
+      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.text, content: cloudTextContent(parsed.content) }, parsed.customInstructions, cloudPromptLimit(capabilities), parsed.modeInstructions);
       const attachments = await this.queue.uploadAttachments(client, sessionId, pending.id, parsed.attachments ?? [], this.rt.host.getThread(threadId)!.projectId, capabilities.upload_parts);
       return client.edit(sessionId, pending.id, parsed.target_request_id, parsed.expected_revision, enriched.text, {
         ...(enriched.content === undefined ? {} : { content: enriched.content as never }), attachments: attachments as never,
@@ -603,20 +623,20 @@ export class CloudDelivery {
     if (pending.command === "cancel") return client.cancel(sessionId, pending.id, JSON.parse(pending.input).target_request_id);
     if (pending.command === "reorder") return client.reorder(sessionId, pending.id, z.object({ order: z.array(z.string()) }).parse(JSON.parse(pending.input)).order);
     if (pending.command === "steer") {
-      const parsed = z.object({ target_request_id: z.string(), text: z.string(), interrupt: z.boolean().default(false), customInstructions: z.string().default(""), attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).default([]) }).parse(JSON.parse(pending.input));
+      const parsed = z.object({ target_request_id: z.string(), text: z.string(), interrupt: z.boolean().default(false), customInstructions: z.string().default(""), modeInstructions: z.string().default(""), attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).default([]) }).parse(JSON.parse(pending.input));
       if (parsed.attachments.length && !capabilities.attachments) throw new ApiError(400, "cloudroom_unsupported", "Update the cloud core to use attachments. Your message is saved.");
       // Core steers text only, so files go up first and the agent gets their paths, as Core does for prompt files.
       const uploaded = await this.queue.uploadAttachments(client, sessionId, pending.id, parsed.attachments, this.rt.host.getThread(threadId)?.projectId ?? "", capabilities.upload_parts);
-      const text = [this.rt.host.prepareInstructionInput(parsed, parsed.customInstructions, cloudPromptLimit(capabilities)).text, ...uploaded.map((file) => `[Attached ${file.kind}: ${file.path}]`)].join("\n");
+      const text = [this.rt.host.prepareInstructionInput(parsed, parsed.customInstructions, cloudPromptLimit(capabilities), parsed.modeInstructions).text, ...uploaded.map((file) => `[Attached ${file.kind}: ${file.path}]`)].join("\n");
       return hedge((signal) => client.steer(sessionId, pending.id, parsed.target_request_id, text, signal, parsed.interrupt && feature(capabilities, "steer_interrupt")));
     }
     if (pending.command === "compact") return client.compact(sessionId, pending.id, z.object({ then: z.string().optional() }).parse(JSON.parse(pending.input)).then);
     if (pending.command === "clear") return client.clearContext(sessionId, pending.id);
     if (pending.command === "goal") return client.goal(sessionId, pending.id, JSON.parse(pending.input));
     if (pending.command === "rewind") {
-      const parsed = z.object({ before: z.string(), last_turn_id: z.string().optional(), customInstructions: z.string().default(""), replacement: z.object({ request_id: z.string(), text: z.string(), content: z.unknown().optional(), attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).optional(), reasoning: z.string().optional(), service_tier: z.string().optional() }) }).parse(JSON.parse(pending.input));
+      const parsed = z.object({ before: z.string(), last_turn_id: z.string().optional(), customInstructions: z.string().default(""), modeInstructions: z.string().default(""), replacement: z.object({ request_id: z.string(), text: z.string(), content: z.unknown().optional(), attachments: z.array(z.object({ name: z.string(), kind: z.enum(["image", "file"]), localPath: z.string().optional(), path: z.string().optional(), id: z.string().optional() })).optional(), reasoning: z.string().optional(), service_tier: z.string().optional() }) }).parse(JSON.parse(pending.input));
       requireClaudeSkillSupport(parsed.replacement.content, capabilities, harness);
-      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.replacement.text, content: cloudTextContent(parsed.replacement.content) }, parsed.customInstructions, cloudPromptLimit(capabilities));
+      const enriched = this.rt.host.prepareInstructionInput({ text: parsed.replacement.text, content: cloudTextContent(parsed.replacement.content) }, parsed.customInstructions, cloudPromptLimit(capabilities), parsed.modeInstructions);
       const attachments = await this.queue.uploadAttachments(client, sessionId, parsed.replacement.request_id, parsed.replacement.attachments ?? [], this.rt.host.getThread(threadId)!.projectId, capabilities.upload_parts);
       const windowOption = await this.autoCompactOption(threadId, capabilities, harness, saved.model);
       return client.rewind(sessionId, pending.id, parsed.before, parsed.last_turn_id, { ...parsed.replacement, ...enriched, content: enriched.content as never, attachments: attachments as never, ...windowOption });

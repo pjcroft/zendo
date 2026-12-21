@@ -81,7 +81,7 @@ function IssueLine({ issue, onDismiss }: { issue: { provider: CloudLoginProvider
       >
         {state.waiting ? <><Icon name="Spinner" className="size-3.5 animate-spin" aria-hidden />Waiting for sign-in</> : "Reconnect"}
       </Button>
-      <Button size="icon" variant="ghost" aria-label="Hide until Cloudroom restarts" onClick={onDismiss}>
+      <Button size="icon" variant="ghost" aria-label="Hide until Zendo restarts" onClick={onDismiss}>
         <Icon name="X" className="size-4" />
       </Button>
     </div>

@@ -5,6 +5,7 @@ import type {
   ThreadTimelineAddToChatHandler,
   ThreadTimelineAddToChatSource,
 } from "@/components/thread/timeline/types";
+import type { CloudReceiptFailure } from "@/lib/mutation-errors";
 import {
   appendMessageContextToDraft,
   appendQuoteAndAttachmentsToDraft,
@@ -299,6 +300,8 @@ export interface FailedPromptMessage {
   draft: PromptDraftState;
   uncertain: boolean;
   request?: { key: string; value: string };
+  /** A Cloud receipt that settled failed/unknown after delivery: the notice shows its real error. */
+  failure?: CloudReceiptFailure;
 }
 const FAILED_MESSAGES_PREFIX = "room.failed-messages:";
 const NO_FAILED_MESSAGES: FailedPromptMessage[] = [];
@@ -306,6 +309,14 @@ const failedMessagesCache = new Map<string, FailedPromptMessage[]>();
 const deniedFailedMessageScans = new Set<string>(); // Scanned while storage was denied: rescan once it works.
 const unsavedFailedMessages = new Map<string, FailedPromptMessage>(); // Storage full: kept for this session.
 const failedMessageKey = (storageKey: string, id: string) => `${FAILED_MESSAGES_PREFIX}${storageKey}:${id}`;
+
+/** A stored receipt failure is only trusted in the exact shape the send path writes. */
+function parseFailedPromptFailure(value: unknown): CloudReceiptFailure | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { state, error } = value as { state?: unknown; error?: unknown };
+  if (state !== "failed" && state !== "unknown" && state !== "unknown_after_restart") return undefined;
+  return { state, ...(typeof error === "string" && error.trim() ? { error } : {}) };
+}
 
 function readFailedMessages(storageKey: string | null): FailedPromptMessage[] {
   if (!storageKey || typeof window === "undefined") return NO_FAILED_MESSAGES;
@@ -321,11 +332,12 @@ function readFailedMessages(storageKey: string | null): FailedPromptMessage[] {
       const key = window.localStorage.key(index);
       if (!key?.startsWith(prefix)) continue;
       try {
-        const { uncertain, request, ...draft } = JSON.parse(readStoredPromptDraftValue(key) ?? "") as Omit<FailedPromptMessage, "id">;
+        const { uncertain, request, failure, ...draft } = JSON.parse(readStoredPromptDraftValue(key) ?? "") as Omit<FailedPromptMessage, "id">;
         const id = key.slice(prefix.length);
         const parsed = parsePromptDraftStorage(JSON.stringify(draft));
         if (isPromptDraftEmpty(parsed)) continue; // Corrupt or empty record: never show a blank notice.
-        byKey.set(key, { id, uncertain, ...(request ? { request } : {}), draft: parsed });
+        const parsedFailure = parseFailedPromptFailure(failure);
+        byKey.set(key, { id, uncertain, ...(request ? { request } : {}), ...(parsedFailure ? { failure: parsedFailure } : {}), draft: parsed });
       } catch {}
     }
     deniedFailedMessageScans.delete(storageKey);
@@ -363,9 +375,9 @@ function changeFailedMessage(storageKey: string, id: string, message?: FailedPro
   try {
     if (!message) window.localStorage.removeItem(key);
     else {
-      // Same shape as a saved draft, plus the two small fields: no bigger than main's draft write.
+      // Same shape as a saved draft, plus the small fields: no bigger than main's draft write.
       const draft = JSON.parse(serializePromptDraftStorage(message.draft) ?? "{}") as object;
-      window.localStorage.setItem(key, JSON.stringify({ ...draft, uncertain: message.uncertain, request: message.request }));
+      window.localStorage.setItem(key, JSON.stringify({ ...draft, uncertain: message.uncertain, request: message.request, failure: message.failure }));
     }
   } catch {
     saved = false;
@@ -386,20 +398,21 @@ export interface FailedSend {
   cleared: boolean;
   refused: boolean;
   request?: FailedPromptMessage["request"];
+  failure?: CloudReceiptFailure;
 }
 
 // Straight back into an empty composer when cleared and refused; otherwise kept as a failed message.
 function restoreFailedPromptDraft(
   storageKey: string | null,
   failed: PromptDraftState,
-  { cleared, refused, request }: FailedSend,
+  { cleared, refused, request, failure }: FailedSend,
 ): void {
   if (!storageKey || isPromptDraftEmpty(failed)) return;
   if (arePromptDraftStatesEqual(readPromptDraft(storageKey), failed)) return;
   if (cleared && refused && restorePromptDraftIfEmpty(storageKey, failed)) return;
   if (readFailedMessages(storageKey).some((message) => arePromptDraftStatesEqual(message.draft, failed))) return;
   const id = `${Date.now().toString(36).padStart(9, "0")}-${Math.random().toString(36).slice(2, 8)}`;
-  const message = { id, draft: failed, uncertain: !refused, ...(request ? { request } : {}) };
+  const message = { id, draft: failed, uncertain: !refused, ...(request ? { request } : {}), ...(failure ? { failure } : {}) };
   // Storage full: do what main does (back into an empty composer), so a reload is never worse than main.
   if (!changeFailedMessage(storageKey, id, message) && restorePromptDraftIfEmpty(storageKey, failed)) {
     changeFailedMessage(storageKey, id);

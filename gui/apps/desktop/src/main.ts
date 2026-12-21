@@ -96,7 +96,7 @@ import {
   WINDOWS_OCCLUSION_FEATURE,
   withDisabledFeature,
 } from "./desktop-app-window-policy.js";
-import { createLocalViewUrl, STARTUP_RETRY_CHANNEL } from "./local-view.js";
+import { createLocalViewUrl, RECOVERY_OPEN_LOGS_CHANNEL, RECOVERY_RETRY_CHANNEL, STARTUP_RETRY_CHANNEL } from "./local-view.js";
 import { installApplicationMenu } from "./menu.js";
 import { noteQuit, startMacVitals } from "./mac-vitals.js";
 import {
@@ -172,7 +172,7 @@ import {
   type DesktopAboutFacts,
 } from "./desktop-about-panel.js";
 import { registerDesktopContextMenu } from "./desktop-context-menu.js";
-import { buildBackendCrashLogs, captureBackendLogStart, isSessionEnding, saveCrash, startCrashReports, startProcessMetricsLog, watchWindowCrashes } from "./desktop-crash-report.js";
+import { buildBackendCrashLogs, captureBackendLogStart, isSessionEnding, saveCrash, startCrashReports, startProcessMetricsLog, watchWindowCrashes, crashMemorySummary } from "./desktop-crash-report.js";
 import {
   getDesktopVersion,
   resolveRoomDesktopPlatform,
@@ -228,6 +228,8 @@ import {
   ROOM_DESKTOP_FOCUS_WINDOW_CHANNEL,
   ROOM_DESKTOP_SET_BADGE_COUNT_CHANNEL,
 } from "./desktop-update-ipc.js";
+import { ROOM_DESKTOP_TRANSCRIBE_LOCAL_WHISPER_CHANNEL } from "./desktop-whisper-ipc.js";
+import { transcribeWithBundledWhisper } from "./desktop-local-whisper.js";
 import { allowQuitWithoutAsking, canQuitNow } from "./desktop-quit-prompt.js";
 import {
   ROOM_DESKTOP_APP_COMMAND_CHANNEL,
@@ -275,10 +277,11 @@ import {
   dropStaleAppImageMountPaths,
   ensurePackagedUserShellPath,
 } from "./desktop-shell-path.js";
+import { resolveDesktopReloadShortcut } from "./desktop-reload-shortcut.js";
 import {
-  reloadWhenRendererGone,
-  resolveDesktopReloadShortcut,
-} from "./desktop-reload-shortcut.js";
+  createRendererRecovery,
+  type RendererRecovery,
+} from "./desktop-renderer-recovery.js";
 import {
   createRendererAutoRefresh,
   type RendererAutoRefreshController,
@@ -470,6 +473,7 @@ let systemConfigSync: SystemConfigSync | null = null;
 let systemConfigRefreshToken = 0;
 let refreshRemoteSystemConfig: (() => void) | null = null;
 const applicationWindowWebContentsIds = new Set<number>();
+const rendererRecoveries = new Map<number, RendererRecovery>();
 // Made fresh at each launch and kept in memory: only this app can make a human click.
 const humanClickSigner = createHumanClickSigner();
 const localCallerAuth = createLocalCallerAuth({
@@ -669,6 +673,13 @@ function registerApplicationRendererReloadShortcut(
       return;
     }
     event.preventDefault();
+    const recovery = rendererRecoveries.get(webContents.id);
+    if (recovery) {
+      // A manual reload resets the crash guard, and leaves the recovery
+      // page for the route the window was on.
+      recovery.manualReload(shortcut === "force-reload");
+      return;
+    }
     const browserWindow = resolveApplicationWindow(webContents);
     if (browserWindow !== null) {
       desktopBrowserViewManager?.prepareWindowReload(browserWindow);
@@ -1503,7 +1514,7 @@ async function retryStartup(): Promise<void> {
       details: error instanceof Error ? error.message : String(error),
       logs: "",
       retryable: false,
-      title: "Could not open Cloudroom",
+      title: "Could not open Zendo",
     });
   } finally {
     startupRetryPending = false;
@@ -1907,7 +1918,7 @@ async function loadLogViewerWindow(
     minHeight: 520,
     minWidth: 840,
     show: false,
-    title: "Cloudroom - Server & Daemon Logs",
+    title: "Zendo - Server & Daemon Logs",
     titleBarStyle: "default",
     webPreferences: {
       contextIsolation: true,
@@ -2111,7 +2122,7 @@ function createLoadingViewUrl(): string {
     viewModel: {
       kind: "loading",
       logoSrc: getLoadingLogoSrc(),
-      title: "Opening Cloudroom",
+      title: "Opening Zendo",
     },
   });
 }
@@ -2231,6 +2242,17 @@ async function finishQuit(): Promise<void> {
     await Promise.race([working, new Promise((resolve) => setTimeout(resolve, 2_000))]).catch(() => undefined);
   }
   await stopOwnedRuntime();
+  // The cloudroom-preview and cloudroom-sync helpers stay up, and a quit
+  // that stopped them would be a bug, not tidiness. They aren't this app's
+  // children — they're LaunchAgents (RunAtLoad, KeepAlive) precisely so
+  // preview tunnels and Mac access keep answering while Zendo is closed,
+  // and each launch reconfigures them. What owns stopping them is an
+  // installer about to replace the bundle their Python lives in:
+  // build-on-mac.sh pauses them the way installer.nsh already did on
+  // Windows. On 2026-12-18 that script instead read the two preview
+  // processes as "Zendo is still running" and refused Paul's build 57
+  // install, which is the fault this comment is here to keep from being
+  // "fixed" from the wrong end.
 }
 
 const quitFile = () => join(app.getPath("userData"), "quit-with-agents.json");
@@ -2366,7 +2388,7 @@ async function installDownloadedUpdate(): Promise<void> {
     if (process.platform === "win32" && !handedOff) {
       desktopAutoUpdateService.endInstall();
       if (stoppingForQuit) {
-        desktopLogger.error("The update didn't start after Cloudroom stopped; reopening Cloudroom.");
+        desktopLogger.error("The update didn't start after Zendo stopped; reopening Zendo.");
         autoUpdater.autoInstallOnAppQuit = false;
         app.relaunch();
         app.exit(0);
@@ -2376,7 +2398,7 @@ async function installDownloadedUpdate(): Promise<void> {
     // hangs: exit, and reopenAfterExit brings Cloudroom back.
     if (reopens) {
       setTimeout(() => {
-        desktopLogger.error("The update didn't quit Cloudroom in time; exiting so it reopens.");
+        desktopLogger.error("The update didn't quit Zendo in time; exiting so it reopens.");
         void noteUpdateAttempt(attemptDir, { quit_timeout: true }).catch(() => {}).finally(() => app.exit(0));
       }, UPDATE_QUIT_TIMEOUT_MS);
     }
@@ -2533,6 +2555,16 @@ function registerDesktopUpdateIpc(): void {
       return setOpenAtLogin(payload);
     },
   );
+  // War Room tweak #10: on-device Whisper transcription (bundled engine).
+  ipcMain.handle(
+    ROOM_DESKTOP_TRANSCRIBE_LOCAL_WHISPER_CHANNEL,
+    async (event, payload: unknown) => {
+      if (!isPrivilegedAppSender(event)) {
+        throw new Error("whisper-failed: untrusted sender");
+      }
+      return transcribeWithBundledWhisper(payload);
+    },
+  );
   ipcMain.on(ROOM_DESKTOP_SET_THEME_CHANNEL, (event, payload: unknown) => {
     if (!isPrivilegedAppSender(event)) return;
     const parsed = roomDesktopThemeSchema.safeParse(payload);
@@ -2566,6 +2598,17 @@ function registerDesktopUpdateIpc(): void {
       return;
     }
     void retryStartup();
+  });
+  const recoverySender = (event: { sender: WebContents; senderFrame: { url: string } | null }) => {
+    const recovery = rendererRecoveries.get(event.sender.id);
+    if (!recovery || event.senderFrame !== event.sender.mainFrame) return null;
+    return event.senderFrame?.url === recovery.recoveryUrl() ? recovery : null;
+  };
+  ipcMain.on(RECOVERY_RETRY_CHANNEL, (event) => {
+    recoverySender(event)?.tryAgain();
+  });
+  ipcMain.on(RECOVERY_OPEN_LOGS_CHANNEL, (event) => {
+    if (recoverySender(event)) void shell.openPath(formatLogDirectory());
   });
 
   ipcMain.on(ROOM_DESKTOP_CLOSE_WINDOW_RESPONSE_CHANNEL, (event, payload) => {
@@ -2721,7 +2764,7 @@ async function startOwnedRuntime(
           )}.`,
           logs: roomProcess.logs.text(),
           retryable: false,
-          title: "Cloudroom stopped",
+          title: "Zendo stopped",
         }),
       );
   });
@@ -2755,7 +2798,7 @@ async function startOwnedRuntime(
       )}.`,
       logs: roomProcess.logs.text(),
       retryable: true,
-      title: "Could not start Cloudroom",
+      title: "Could not start Zendo",
     });
     setCurrentRuntime(null);
     return null;
@@ -2786,7 +2829,7 @@ async function startOwnedRuntime(
           : `Timed out waiting for Cloudroom at ${args.serverUrl}: ${raceResult.result.reason}.`,
       logs,
       retryable: true,
-      title: "Could not start Cloudroom",
+      title: "Could not start Zendo",
     });
   }
   return null;
@@ -2871,10 +2914,10 @@ async function decideOnExistingServer(
     await loadStartupError({
       details:
         `The Cloudroom at ${probe.serverUrl} records process ${String(stopResult.pid)}, but that ` +
-        "process no longer matches the record. Cloudroom did not stop it. Stop it yourself, then open Cloudroom again.",
+        "process no longer matches the record. Zendo did not stop it. Stop it yourself, then open Zendo again.",
       logs: "",
       retryable: false,
-      title: "Could not stop the running Cloudroom",
+      title: "Could not stop the running Zendo",
     });
     return "quit";
   }
@@ -2883,7 +2926,7 @@ async function decideOnExistingServer(
       details: `Cloudroom could not stop process ${String(stopResult.pid)}, even after SIGKILL.`,
       logs: "",
       retryable: false,
-      title: "Could not stop the running Cloudroom",
+      title: "Could not stop the running Zendo",
     });
     return "quit";
   }
@@ -2891,10 +2934,10 @@ async function decideOnExistingServer(
     await loadStartupError({
       details:
         `Another Cloudroom started at ${probe.serverUrl} while the question was open, so Cloudroom stopped nothing. ` +
-        "Open Cloudroom again to see the copy that runs now.",
+        "Open Zendo again to see the copy that runs now.",
       logs: "",
       retryable: false,
-      title: "Could not stop the running Cloudroom",
+      title: "Could not stop the running Zendo",
     });
     return "quit";
   }
@@ -2903,7 +2946,7 @@ async function decideOnExistingServer(
       details: `The Cloudroom at ${probe.serverUrl} stopped, but the address is still in use.`,
       logs: "",
       retryable: false,
-      title: "Could not stop the running Cloudroom",
+      title: "Could not stop the running Zendo",
     });
     return "quit";
   }
@@ -3034,9 +3077,16 @@ async function runDesktopApp(): Promise<void> {
     });
   prependPackagedMacGitBin();
 
+  // Zendo rename (tweak #52): the app name changed from "War Room", but
+  // Electron's userData — window state, renderer localStorage, cookies — stays
+  // on the old folder so an upgrade carries every setting over. This must run
+  // before the first getPath("userData") and before setName.
+  if (app.isPackaged) {
+    app.setPath("userData", join(app.getPath("appData"), "War Room"));
+  }
   const applicationName = app.isPackaged
     ? DESKTOP_RELEASE_INFO.applicationName
-    : "Cloudroom Dev";
+    : "Zendo Dev";
   app.setName(applicationName);
   installAboutPanel(applicationName);
 
@@ -3447,11 +3497,11 @@ async function runDesktopApp(): Promise<void> {
   const updateNeedsPassword = appUpdateNeedsPassword();
   if (updateNeedsMove) {
     desktopLogger.warn(
-      "Cloudroom runs from the disk image, Downloads or another disk, so it can't update itself until it's moved to Applications.",
+      "Zendo runs from the disk image, Downloads or another disk, so it can't update itself until it's moved to Applications.",
     );
   } else if (updateNeedsPassword) {
     desktopLogger.warn(
-      "This user can't write the Cloudroom app, so the next Restart to update asks for a password once.",
+      "This user can't write the Zendo app, so the next Restart to update asks for a password once.",
     );
   }
   desktopAutoUpdateService = createDesktopAutoUpdateService({
@@ -3698,12 +3748,33 @@ async function runDesktopApp(): Promise<void> {
       // Install before the factory loads the first URL, so no window is ever unguarded.
       installAppWindowNavigationGuard(window.webContents);
       watchWindowCrashes(window, writeDesktopLog);
-      reloadWhenRendererGone(window, {
+      const recovery = createRendererRecovery(window, {
         // Windows shutdown and sign-out skip before-quit.
         isQuitting: () => quitting || isSessionEnding(),
         beforeReload: () =>
           desktopBrowserViewManager?.prepareWindowReload(window),
+        log: writeDesktopLog,
+        fallbackUrl: () => currentWindowUrl,
+        memorySummary: crashMemorySummary,
+        recoveryPageUrl: (reason, retryInMs) =>
+          createLocalViewUrl({ viewModel: { kind: "recovery", reason, ...(retryInMs ? { retryInMs } : {}) } }),
+        showUnresponsiveDialog: async (signal) => {
+          const { response } = await dialog.showMessageBox(window, {
+            type: "warning",
+            message: "This window isn't responding",
+            detail:
+              "Your agents and the server keep running either way. Reloading brings the window back on the page you were on.",
+            buttons: ["Keep waiting", "Reload"],
+            defaultId: 0,
+            cancelId: 0,
+            signal,
+          });
+          return response === 1 ? "reload" : "wait";
+        },
       });
+      const recoveryWebContentsId = window.webContents.id;
+      rendererRecoveries.set(recoveryWebContentsId, recovery);
+      window.on("closed", () => rendererRecoveries.delete(recoveryWebContentsId));
       rendererAutoRefresh?.watch(window);
       return window;
     },
@@ -3774,6 +3845,6 @@ void runDesktopApp().catch((error) => {
     details: message,
     logs: "",
     retryable: false,
-    title: "Could not open Cloudroom",
+    title: "Could not open Zendo",
   });
 });

@@ -59,7 +59,7 @@ export function ExperimentalFileLinkMenu({
                 navigation.openFilePreview({ ...intent, viewer: "builtin" })
               }
             >
-              Cloudroom preview
+              Zendo preview
             </ContextMenuItem>
             {matchingOpeners.map((opener) => (
               <ContextMenuItem

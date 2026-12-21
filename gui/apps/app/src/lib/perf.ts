@@ -14,7 +14,11 @@ type PerfMetric =
   | "panel_toggle_noop"
   | "top_right_window_drag"
   | "thread_scroll_jump"
-  | "thread_scroll_event";
+  | "thread_scroll_event"
+  | "plugin_frontend_reconcile"
+  | "plugin_frontend_reconcile_start"
+  | "plugin_frontend_load"
+  | "plugin_frontend_watchdog";
 
 interface PerfEntry {
   metric: PerfMetric;
@@ -29,6 +33,10 @@ interface PerfEntry {
   kept?: number;
   panel?: string;
   wsMsgs?: number;
+  /** Build 56: the same messages broken down by type (one key per message,
+   *  changes joined), so the counts sum exactly to wsMsgs and the log can
+   *  name which emitter was loud. The aggregate alone could not. */
+  wsByType?: Record<string, number>;
   uptimeMin?: number;
   freezeCount?: number;
   maxFreezeMs?: number;
@@ -56,6 +64,11 @@ const PERF_ENDPOINT = "/api/v1/perf";
 const FLUSH_INTERVAL_MS = 10_000;
 const HEALTH_INTERVAL_MS = 60_000;
 const MAX_QUEUED_ENTRIES = 100;
+/** Plugin-frontend entries get a bigger cap of their own, not an exemption.
+ *  A boot emits about seventy, so 300 is several boots' worth; the audit
+ *  found the exemption meant a down server plus a reconciling plugin grew
+ *  the queue without bound, and every flush then tried every chunk in turn. */
+const MAX_QUEUED_PLUGIN_ENTRIES = 300;
 const UI_FREEZE_THRESHOLD_MS = 200;
 const SLOW_SPAN_MS = 16;
 const MAX_SLOW_SPANS = 24;
@@ -82,6 +95,7 @@ let threadNavigation: { startedAt: number; threadId: string } | null = null;
 let newThreadNavigationStartedAt: number | null = null;
 let lastEditorCreate: { at: number; ms: number } | null = null;
 let healthWsMsgs = 0;
+const healthWsByType = new Map<string, number>();
 let healthFreezeCount = 0;
 let healthFreezeMsSum = 0;
 let healthMaxFreezeMs = 0;
@@ -93,7 +107,15 @@ export function setPerfUiState(next: Partial<typeof uiState>): void {
   if (next.panel !== undefined) uiState.panel = next.panel.slice(0, 48);
 }
 
-export function notePerfWsMessage(): void {
+export function notePerfWsMessage(type = "unknown"): void {
+  // Plugin ids and channels come from plugins, so the key space has a
+  // ceiling and anything past it folds into one overflow bucket. Every
+  // message still lands in exactly one bucket.
+  const key =
+    healthWsByType.has(type) || healthWsByType.size < 64
+      ? type.slice(0, 160)
+      : "other";
+  healthWsByType.set(key, (healthWsByType.get(key) ?? 0) + 1);
   const sec = Math.floor(performance.now() / 1000);
   const slot = sec % WS_WINDOW_SECONDS;
   if (wsBucketSec[slot] !== sec) {
@@ -168,24 +190,116 @@ function readPerfSnapshot(options?: {
   };
 }
 
-function recordPerf(entry: PerfEntry): void {
-  if (queue.length >= MAX_QUEUED_ENTRIES) return;
-  queue.push({ ...entry, ms: Math.max(0, Math.round(entry.ms)) });
+// War Room (Tweak #36): the server batch schema accepts at most 100
+// entries per POST, so flushes are chunked to that size.
+const PERF_BATCH_MAX_ENTRIES = 100;
+
+function isPluginFrontendEntry(entry: PerfEntry): boolean {
+  return entry.metric.startsWith("plugin_frontend_");
 }
 
+function trimPerfQueue(): void {
+  // Oldest first in each class. The newest lines describe the hang that's
+  // happening now, which is the one anyone will go looking for.
+  for (const [matches, max] of [
+    [isPluginFrontendEntry, MAX_QUEUED_PLUGIN_ENTRIES],
+    [(entry: PerfEntry) => !isPluginFrontendEntry(entry), MAX_QUEUED_ENTRIES],
+  ] as const) {
+    let count = queue.filter(matches).length;
+    for (let i = 0; i < queue.length && count > max; ) {
+      if (matches(queue[i]!)) {
+        queue.splice(i, 1);
+        count -= 1;
+      } else i += 1;
+    }
+  }
+}
+
+function recordPerf(entry: PerfEntry): void {
+  // War Room (Tweak #36): ordinary UI metrics must not clip the
+  // plugin-frontend summary and watchdog lines the instrumentation exists
+  // to deliver, so the two classes are capped apart. Ordinary entries past
+  // their cap drop on arrival; plugin entries push their oldest out.
+  if (
+    !isPluginFrontendEntry(entry) &&
+    queue.filter((queued) => !isPluginFrontendEntry(queued)).length >= MAX_QUEUED_ENTRIES
+  ) {
+    return;
+  }
+  queue.push({ ...entry, ms: Math.max(0, Math.round(entry.ms)) });
+  trimPerfQueue();
+}
+
+function requeuePerfEntries(entries: PerfEntry[]): void {
+  // War Room (Tweak #36): a failed flush used to drop its whole batch, so
+  // one transient POST failure erased a boot's entire instrumentation.
+  // Restore the entries at the front, then hold both caps — a server that's
+  // down for an hour shouldn't turn the instrumentation into a load source.
+  queue.unshift(...entries);
+  trimPerfQueue();
+}
+
+let perfFlushInFlight = false;
+
 function flushPerf(): void {
-  if (queue.length === 0) return;
+  // Build 56: one perf request at a time, with a deadline. Chunks used to
+  // go out in parallel with no timeout, so the instrumentation meant to
+  // explain a hang could itself sit on several of the renderer's six
+  // connections to the local server for as long as the server took.
+  if (queue.length === 0 || perfFlushInFlight) return;
   const entries = queue.splice(0);
-  void fetchWithAppSurface(PERF_ENDPOINT, {
-    body: JSON.stringify({ entries }),
-    headers: { "content-type": "application/json" },
-    keepalive: true,
-    method: "POST",
-  }).catch(() => {});
+  perfFlushInFlight = true;
+  void (async () => {
+    try {
+      for (
+        let offset = 0;
+        offset < entries.length;
+        offset += PERF_BATCH_MAX_ENTRIES
+      ) {
+        const chunk = entries.slice(offset, offset + PERF_BATCH_MAX_ENTRIES);
+        let delivered = false;
+        try {
+          const response = await fetchWithAppSurface(PERF_ENDPOINT, {
+            body: JSON.stringify({ entries: chunk }),
+            headers: { "content-type": "application/json" },
+            keepalive: true,
+            method: "POST",
+            signal: AbortSignal.timeout(5_000),
+          });
+          delivered = response.ok;
+        } catch {
+          delivered = false;
+        }
+        if (!delivered) {
+          // The server just said no, or didn't answer. Trying the rest of
+          // the chunks anyway spends five seconds apiece learning the same
+          // thing; the next interval is soon enough.
+          requeuePerfEntries(entries.slice(offset));
+          break;
+        }
+      }
+    } finally {
+      perfFlushInFlight = false;
+    }
+  })();
+}
+
+/** Test seam: the per-type counts the next health entry will carry. */
+export function takePerfWsCountsForTest(): {
+  total: number;
+  byType: Record<string, number>;
+} {
+  const total = healthWsMsgs;
+  const byType = Object.fromEntries(healthWsByType);
+  healthWsMsgs = 0;
+  healthWsByType.clear();
+  return { total, byType };
 }
 
 function recordHealth(): void {
   const wsMsgs = healthWsMsgs;
+  const wsByType = Object.fromEntries(healthWsByType);
+  healthWsByType.clear();
   const freezeCount = healthFreezeCount;
   const freezeMsSum = healthFreezeMsSum;
   const maxFreezeMs = Math.round(healthMaxFreezeMs);
@@ -217,6 +331,7 @@ function recordHealth(): void {
     jankMs,
     ...(pluginCss !== undefined ? { pluginCss } : {}),
     ...readPerfSnapshot({ includeDom: true, wsMsgs }),
+    ...(Object.keys(wsByType).length > 0 ? { wsByType } : {}),
   });
 }
 
@@ -732,5 +847,43 @@ export function recordThreadScrollEvent(args: {
     ms: 0,
     ...(args.threadId ? { threadId: args.threadId.slice(0, 64) } : {}),
     detail: args.detail.slice(0, DETAIL_MAX_LEN),
+  });
+}
+
+// War Room (Tweak #34): one line per plugin-frontend reconcile attempt, so a
+// boot that silently collects nothing is visible in the server log.
+export function recordPluginFrontendReconcile(detail: string): void {
+  recordPerf({
+    metric: "plugin_frontend_reconcile",
+    ms: 0,
+    detail: detail.slice(0, DETAIL_MAX_LEN),
+  });
+}
+
+// War Room (Tweak #35): the reconcile's start line, per-bundle load lines,
+// and watchdog lines. recordPerf only queues entries; the flush runs on its
+// own interval with its own fetch, so none of these can be queued behind a
+// stalled plugin import.
+export function recordPluginFrontendReconcileStart(detail: string): void {
+  recordPerf({
+    metric: "plugin_frontend_reconcile_start",
+    ms: 0,
+    detail: detail.slice(0, DETAIL_MAX_LEN),
+  });
+}
+
+export function recordPluginFrontendLoad(detail: string): void {
+  recordPerf({
+    metric: "plugin_frontend_load",
+    ms: 0,
+    detail: detail.slice(0, DETAIL_MAX_LEN),
+  });
+}
+
+export function recordPluginFrontendWatchdog(detail: string): void {
+  recordPerf({
+    metric: "plugin_frontend_watchdog",
+    ms: 0,
+    detail: detail.slice(0, DETAIL_MAX_LEN),
   });
 }

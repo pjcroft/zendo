@@ -30,9 +30,9 @@ const SCRIPT_TYPES: [&str; 10] = [
 // so agents can change things in it without asking (in_temp).
 pub(super) const PRIVATE_TMP: &str = "/private/tmp";
 // Why a push into /tmp failed: it runs read-only (as_copy), as in client.py.
-const PUSH_HINT: &[u8] = b"\nCloudroom: a push into /tmp runs read-only, so it can land only in /tmp/cloudroom.NAME. Push there instead, such as `room-cli mac push FILE /tmp/cloudroom.NAME/`, or to a folder outside /tmp.\n";
+const PUSH_HINT: &[u8] = b"\nZendo: a push into /tmp runs read-only, so it can land only in /tmp/cloudroom.NAME. Push there instead, such as `room-cli mac push FILE /tmp/cloudroom.NAME/`, or to a folder outside /tmp.\n";
 /// Why a local device failed with "No route to host" on macOS (#2764), as in client.py.
-pub(super) const LOCAL_NETWORK_HINT: &str = "\nCloudroom: on macOS 15 or later, if this host is on the Mac's local network, macOS may be blocking Cloudroom's Local Network access (the router often still answers). Ask the user to turn on Cloudroom in System Settings → Privacy & Security → Local Network, then try again.\n";
+pub(super) const LOCAL_NETWORK_HINT: &str = "\nZendo: on macOS 15 or later, if this host is on the Mac's local network, macOS may be blocking Zendo's Local Network access (the router often still answers). Ask the user to turn on Zendo in System Settings → Privacy & Security → Local Network, then try again.\n";
 const NOT_APPROVED: &str =
     "The user did not approve this command on their Mac. Do not retry it unless they ask you to.";
 const CHANGED: &str = "The folder changed after it was approved, so this command did not run.";
@@ -157,14 +157,14 @@ pub(super) const READ_ONLY_TOOLS: &str = r#"(allow file-read* (literal (param "D
 pub(super) const READ_ONLY_OLD_KEYS: &str = r##"(regex #"/bb-app\.[^/]+/access\.curl$")"##;
 // The desktop app's name on each release channel. Its Electron profile, ~/Library/Application Support/NAME, holds the
 // built-in browser's logins (Electron keeps cookies in plain text) and the app's own sessions. As client.py's.
-const DESKTOP_APPS: [&str; 3] = ["Cloudroom", "Cloudroom Nightly", "Cloudroom Dev"];
-const ASK: &str = "on run argv\nactivate\ndisplay dialog (item 1 of argv) with title \"Cloudroom\" buttons {\"Allow\", \"Allow for this sandbox\", \"Deny\"} default button \"Deny\" cancel button \"Deny\" with icon caution giving up after 300\nreturn button returned of result\nend run";
+const DESKTOP_APPS: [&str; 3] = ["Zendo", "Cloudroom Nightly", "Cloudroom Dev"];
+const ASK: &str = "on run argv\nactivate\ndisplay dialog (item 1 of argv) with title \"Zendo\" buttons {\"Allow\", \"Allow for this sandbox\", \"Deny\"} default button \"Deny\" cancel button \"Deny\" with icon caution giving up after 300\nreturn button returned of result\nend run";
 
 const OFF: &str = "Mac access is off.";
 const LIMITED: &str = "This sandbox has only the API keys picked for its Cloud loop, so it can't use the Mac. Do not retry. If the loop needs the Mac, turn on Mac access in its loop settings (or `room-cli loop update ID --allow-mac`). That applies from its next run.";
 const NO_MAC: &str = "Mac access is turned off for this Cloud loop. Do not retry. If the loop needs the Mac, turn on Mac access in its loop settings (or `room-cli loop update ID --allow-mac`). That applies from its next run.";
 const ENVIRONMENT: &str = "This thread runs in a named Cloud environment, which keeps its logins and API keys apart from the Mac's, so it can't use the Mac. Do not retry. If the work needs the Mac, the user can run it in a Local thread or in a Cloud thread in the Default environment.";
-const UNCONFIRMED_KEYS: &str = "The Mac could not confirm this sandbox's API keys with Cloudroom, so the command did not run. Try again.";
+const UNCONFIRMED_KEYS: &str = "The Mac could not confirm this sandbox's API keys with Zendo, so the command did not run. Try again.";
 const BAD_COPY: &str = "This copy has a name or place the Mac cannot use, so nothing was copied.";
 pub(super) const STAGED_CHANGED: &str =
     "The staged copy on the Mac changed after it was checked, so nothing was copied. Try again.";
@@ -1698,10 +1698,10 @@ impl Jobs {
             return None;
         }
         if !cfg!(target_os = "macos") {
-            return Some("Read-only and Ask first Mac access need macOS. The user can switch Mac access to Full in the Cloudroom sidebar.".into());
+            return Some("Read-only and Ask first Mac access need macOS. The user can switch Mac access to Full in the Zendo sidebar.".into());
         }
         if current == "read-only" {
-            return Some("Mac access is Read-only, so this command cannot change the Mac. The user can switch it to Ask first or Full in the Cloudroom sidebar.".into());
+            return Some("Mac access is Read-only, so this command cannot change the Mac. The user can switch it to Ask first or Full in the Zendo sidebar.".into());
         }
         if current != "ask" {
             return Some(NOT_APPROVED.into());
@@ -2104,7 +2104,7 @@ impl Jobs {
                 denied("The agent stopped this command before it started, so it did not run.")
             } else if processes.stopping {
                 denied(
-                    "Cloudroom on the Mac is stopping, so this command did not run. Try again in a minute.",
+                    "Zendo on the Mac is stopping, so this command did not run. Try again in a minute.",
                 )
             } else if !self.wanted.lock().unwrap().contains(core) {
                 // end_unwanted only ends what started before: Off or a sleeping sandbox counts from here on. A write
@@ -2248,14 +2248,14 @@ impl Jobs {
             err.extend_from_slice(if truthy(&job["copy"]) {
                 PUSH_HINT
             } else if read_only {
-                b"\nCloudroom: Mac access is Read-only, so commands cannot change the Mac, reach its local servers or sockets, or read Cloudroom's files. They may write only in $TMPDIR, which is removed when the command ends, and in /tmp/cloudroom.NAME, which keeps files to pull later. macOS mktemp ignores $TMPDIR unless given a path: use `mktemp -d -p \"$TMPDIR\"` or `mktemp \"$TMPDIR/x.XXXXXX\"`.\n"
+                b"\nZendo: Mac access is Read-only, so commands cannot change the Mac, reach its local servers or sockets, or read Zendo's files. They may write only in $TMPDIR, which is removed when the command ends, and in /tmp/cloudroom.NAME, which keeps files to pull later. macOS mktemp ignores $TMPDIR unless given a path: use `mktemp -d -p \"$TMPDIR\"` or `mktemp \"$TMPDIR/x.XXXXXX\"`.\n"
             } else {
-                b"\nCloudroom: this ran read-only, without this Mac's local servers, sockets, or Cloudroom's files. It may write only in $TMPDIR, which is removed when the command ends, and in /tmp/cloudroom.NAME, which keeps files to pull later. macOS mktemp ignores $TMPDIR unless given a path: use `mktemp -d -p \"$TMPDIR\"` or `mktemp \"$TMPDIR/x.XXXXXX\"`. To change the Mac or reach them, rerun with `room-cli mac run --write ...`; the user approves it first.\n"
+                b"\nZendo: this ran read-only, without this Mac's local servers, sockets, or Zendo's files. It may write only in $TMPDIR, which is removed when the command ends, and in /tmp/cloudroom.NAME, which keeps files to pull later. macOS mktemp ignores $TMPDIR unless given a path: use `mktemp -d -p \"$TMPDIR\"` or `mktemp \"$TMPDIR/x.XXXXXX\"`. To change the Mac or reach them, rerun with `room-cli mac run --write ...`; the user approves it first.\n"
             });
         }
         // Reading an iCloud file that "Optimize Mac Storage" moved off the Mac downloads it, which the sandbox blocks (#144).
         if sandboxed && failed && contains(&lower, b"deadlock avoided") {
-            err.extend_from_slice(b"\nCloudroom: this iCloud file isn't downloaded to the Mac, and read-only commands cannot download it. ");
+            err.extend_from_slice(b"\nZendo: this iCloud file isn't downloaded to the Mac, and read-only commands cannot download it. ");
             err.extend_from_slice(if read_only {
                 &b"Mac access is Read-only, so ask the user to download it in Finder: Download Now, or Keep Downloaded so macOS doesn't move it off again.\n"[..]
             } else {

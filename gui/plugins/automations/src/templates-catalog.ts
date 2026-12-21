@@ -55,8 +55,11 @@ export function createTemplatesCatalog(options: TemplatesCatalogOptions = {}): T
   const ttlMs = options.ttlMs ?? CACHE_TTL_MS;
   const appVersion = options.appVersion !== undefined ? options.appVersion : (process.env.ROOM_DESKTOP_VERSION ?? null);
   const url = `${resolveWebsiteUrl(options.websiteUrl)}${TEMPLATES_PATH}`;
-  // Skip live network in unit tests unless a test injects its own fetchImpl.
-  const fetchImpl = options.fetchImpl ?? (process.env.VITEST ? null : fetch);
+  // Zendo build 65: no live network at all. Upstream revalidated this
+  // catalog against its website every 60 seconds; Zendo serves the bundled
+  // snapshot (or a copy an older build already stored). Only a test that
+  // injects its own fetchImpl exercises the refresh path.
+  const fetchImpl = options.fetchImpl ?? null;
 
   let cached: LoopTemplatesCatalog | null = null;
   let fetchedAt = 0;

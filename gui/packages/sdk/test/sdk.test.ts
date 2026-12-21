@@ -379,6 +379,7 @@ describe("@cloudroom/sdk", () => {
       themeId: "nord",
       customCss: null,
       faviconColor: "teal" as const,
+      font: "inter" as const,
       resolvedCodeTheme: {
         dark: "nord",
         light: "nord",
@@ -395,23 +396,28 @@ describe("@cloudroom/sdk", () => {
     });
 
     await expect(
-      sdk.theme.set({ themeId: "nord", faviconColor: "teal" }),
+      sdk.theme.set({ themeId: "nord", faviconColor: "teal", font: "inter" }),
     ).resolves.toEqual(appearance);
     expect(queue.requests).toEqual([
       {
-        bodyText: JSON.stringify({ themeId: "nord", faviconColor: "teal" }),
+        bodyText: JSON.stringify({
+          themeId: "nord",
+          faviconColor: "teal",
+          font: "inter",
+        }),
         method: "PUT",
         url: "http://bb.test/api/v1/settings/appearance",
       },
     ]);
   });
 
-  it("preserves the favicon color for the theme-id shorthand", async () => {
+  it("preserves the favicon color and font for the theme-id shorthand", async () => {
     const current = {
       appearance: {
         themeId: "dracula",
         customCss: null,
         faviconColor: "purple" as const,
+        font: "georgia" as const,
         resolvedCodeTheme: {
           dark: "dracula",
           light: "dracula",
@@ -423,6 +429,7 @@ describe("@cloudroom/sdk", () => {
       themeId: "nord",
       customCss: null,
       faviconColor: "purple" as const,
+      font: "georgia" as const,
       resolvedCodeTheme: {
         dark: "nord",
         light: "nord",
@@ -446,7 +453,11 @@ describe("@cloudroom/sdk", () => {
         url: "http://bb.test/api/v1/system/config",
       },
       {
-        bodyText: JSON.stringify({ themeId: "nord", faviconColor: "purple" }),
+        bodyText: JSON.stringify({
+          themeId: "nord",
+          faviconColor: "purple",
+          font: "georgia",
+        }),
         method: "PUT",
         url: "http://bb.test/api/v1/settings/appearance",
       },

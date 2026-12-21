@@ -25,7 +25,7 @@ impl Manager {
         if self.storage.blocks() || self.is_stopping() {
             let handle = handle.clone();
             tokio::spawn(async move {
-                let _ = handle.child_result(&request, json!({"id":key,"error":"Cloudroom cannot start a child while storage or shutdown blocks execution"})).await;
+                let _ = handle.child_result(&request, json!({"id":key,"error":"Zendo cannot start a child while storage or shutdown blocks execution"})).await;
             });
             return Ok(());
         }
@@ -39,6 +39,9 @@ impl Manager {
         if !session.command_guard_enabled() {
             input["command_guard_enabled"] = json!(false);
         }
+        // A child shares the workspace, so it shares the boundary: a parent that can't write to
+        // a share shouldn't be able to spawn something that can.
+        input["boundary"] = session.boundary().to_json();
         if !session.strip_ai_co_authors() {
             input["strip_ai_co_authors"] = json!(false);
         }
@@ -189,7 +192,7 @@ pub(super) fn silent_children(local: &mut Local, now: u64) -> Vec<(String, Strin
             .collect();
         let key = format!("silent-{}", &id[id.len().saturating_sub(33)..]);
         silent.push((s.session_id.clone(), key, format!(
-            "[Cloudroom] Child thread {me} has sent nothing for 10 minutes since its turn began. Its agent may be stuck. Cloudroom has not stopped it, so it may still finish. Check it with `room-cli thread show {me}`. If it is stuck, stop it with `room-cli thread stop {me}` and retry with another agent."
+            "[Cloudroom] Child thread {me} has sent nothing for 10 minutes since its turn began. Its agent may be stuck. Zendo has not stopped it, so it may still finish. Check it with `room-cli thread show {me}`. If it is stuck, stop it with `room-cli thread stop {me}` and retry with another agent."
         )));
         s.silent_told = Some(request);
     }
@@ -528,7 +531,7 @@ pub(super) fn save_reply(state_dir: &std::path::Path, child: &str, request: &str
 }
 
 /// The whole saved reply to `request`, or else the journal's copy of it.
-fn saved_reply(
+pub(super) fn saved_reply(
     state_dir: &std::path::Path,
     child: &str,
     (request, kept): &(String, String),
@@ -708,7 +711,7 @@ fn moved_out(local: &Local, caller: &str, child: &Session) -> bool {
 }
 
 /// `thread show --self` when the website couldn't say who this thread's parent is now (#2785).
-const PARENT_UNCONFIRMED: &str = "Cloudroom's website didn't answer, so `parent` is the one this thread started with; the user may have moved it since. Retry to confirm.";
+const PARENT_UNCONFIRMED: &str = "Zendo's website didn't answer, so `parent` is the one this thread started with; the user may have moved it since. Retry to confirm.";
 
 pub(super) const MOVED_OUT: &str = "this child was moved to the top level, out of this thread's tree, so this thread can no longer read, tell or stop it";
 
@@ -917,9 +920,9 @@ pub(super) fn notice(
         // It continues by itself at the reset, after an account switch, or after a new sign-in (accounts.rs).
         // Not Antigravity's quota: nothing resumes it, so its parent resends (#2598).
         _ if error.as_deref().is_some_and(|e| {
-            e.contains(crate::runtime::LOGIN_REJECTED)
-                || (e.contains(crate::runtime::PLAN_LIMIT)
-                    && !e.starts_with(crate::runtime::antigravity::QUOTA_USED_UP))
+            crate::runtime::contains_login_rejected(e)
+                || (crate::runtime::contains_plan_limit(e)
+                    && !crate::runtime::antigravity::starts_with_quota_used_up(e))
         }) =>
         {
             format!(
@@ -956,7 +959,7 @@ impl Manager {
                 Err(Error::Conflict(why)) if why.contains("account could not be verified") => {
                     if started.elapsed() >= UNVERIFIED_RETRY {
                         return Err(Error::Refused(format!(
-                            "{why}. Cloudroom retried for {} seconds and started no child; try again in a minute",
+                            "{why}. Zendo retried for {} seconds and started no child; try again in a minute",
                             UNVERIFIED_RETRY.as_secs()
                         )));
                     }
@@ -975,6 +978,26 @@ impl Manager {
         key: &str,
         spawn: Spawn,
     ) -> Result<(String, Receipt)> {
+        // A parent names the model it saw in the picker ("Gemini 4 Hydrogen"); only the offered ID
+        // (`gemini-4-hydrogen`) runs. Resolve an explicit Antigravity display name before the start
+        // is recorded, so the idempotency checks below compare the same model the child is stored
+        // with — a same-key retry then gets the original receipt instead of a content conflict.
+        // ID-shaped requests (slugify is a no-op on them) skip the `agy models` call entirely.
+        let mut spawn = spawn;
+        let parent_kind = {
+            let local = self.local.lock().unwrap();
+            local.sessions.get(parent).map(|p| p.harness)
+        };
+        if spawn.harness.or(parent_kind) == Some(runtime::Kind::Antigravity)
+            && let Some(requested) = spawn
+                .model
+                .as_deref()
+                .filter(|m| *m != "default" && runtime::antigravity::slugify(m) != *m)
+            && let Some(resolved) =
+                runtime::antigravity::resolve_model(&self.config, &self.storage, requested).await
+        {
+            spawn.model = Some(resolved);
+        }
         let id = format!("cr_child_{key}");
         let start_id = format!("child_{key}");
         let no_effort = spawn.reasoning.is_none()
@@ -984,6 +1007,9 @@ impl Manager {
         let (kind, input, model, provider, workspace) = {
             let local = self.local.lock().unwrap();
             let p = local.sessions.get(parent).ok_or(Error::NotFound)?;
+            if p.gone() || local.tombstones.contains_key(&id) {
+                return Err(Error::Conflict(super::DELETED));
+            }
             if p.close_request.is_some() || p.state == SessionState::Closed {
                 return Err(Error::Conflict("the parent thread is closed"));
             }
@@ -992,6 +1018,22 @@ impl Manager {
                 return Err(Error::Conflict(
                     "Only codex, claude-code, pi, opencode, hermes, devin, droid, kimi, antigravity, openclaw and agent-zero children can share this sandbox. Omit --shared-sandbox to start it in a sandbox of its own.",
                 ));
+            }
+            // Children inherit the boundary, but inheriting it only means something when the
+            // child's tools run in a process the ruleset can reach. OpenClaw's and a gateway
+            // Hermes's run in a gateway shared across threads, so a bounded thread could
+            // otherwise spawn its way straight out of its own boundary and write to someone else's
+            // share through the child. A thread the user deliberately started on either
+            // harness still runs, with the pill saying nothing enforces it; an agent choosing
+            // that escape for itself doesn't.
+            if p.boundary().bounded()
+                && let Some(why) = super::gateway_reason(&self.config, kind)
+            {
+                return Err(Error::Refused(format!(
+                    "This thread has an edit boundary, and a {} child wouldn't be held by it: {why} \
+                     Spawn a harness the boundary can enforce, or ask the user to change this thread's boundary first.",
+                    json!(kind).as_str().unwrap_or("gateway")
+                )));
             }
             let same = kind == p.harness;
             // Pi models are `provider/model`, as in the app's picker.
@@ -1038,6 +1080,7 @@ impl Manager {
             if !p.command_guard_enabled() {
                 input["command_guard_enabled"] = json!(false);
             }
+            input["boundary"] = p.boundary().to_json();
             if !p.strip_ai_co_authors() {
                 input["strip_ai_co_authors"] = json!(false);
             }
@@ -1226,6 +1269,9 @@ impl Manager {
             let s = local.sessions.get(&fork.session).ok_or(Error::Conflict(
                 "the side chat's source thread was not found",
             ))?;
+            if s.gone() || local.tombstones.contains_key(&id) {
+                return Err(Error::Conflict(super::DELETED));
+            }
             let checkpoint_fits = match s.harness {
                 _ if fork.fresh => {
                     fork.before.is_none() && fork.through.is_none() && fork.last_turn_id.is_none()
@@ -1285,6 +1331,7 @@ impl Manager {
             if !s.command_guard_enabled() {
                 input["command_guard_enabled"] = json!(false);
             }
+            input["boundary"] = s.boundary().to_json();
             if !s.strip_ai_co_authors() {
                 input["strip_ai_co_authors"] = json!(false);
             }
@@ -1769,6 +1816,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_child_failure_is_recognised_under_every_app_name() {
+        for name in ["Zendo", "War Room", "Cloudroom"] {
+            for error in [
+                format!("Claude's plan limit (not {name}'s). Switch accounts."),
+                format!("Claude's login was rejected (not {name}'s)."),
+            ] {
+                let text = super::notice("c", None, "failed", Some(error), None);
+                assert!(text.contains("Do not resend its task."), "{text}");
+            }
+            let quota = format!(
+                "Antigravity's quota is used up (not {name}'s). Antigravity said: plan limit (not {name}'s)."
+            );
+            let text = super::notice("c", None, "failed", Some(quota), None);
+            assert!(text.contains("resend the task if it still matters"), "{text}");
+        }
+    }
+
+    #[test]
     fn thread_output_serves_the_whole_saved_reply_of_a_sleeping_child() {
         let dir = std::env::temp_dir().join(format!("cloudroom-replies-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2108,5 +2173,51 @@ mod tests {
         assert_eq!(may_tell(&local, "after_crash", "lost_kid"), None);
         assert_eq!(may_tell(&local, "lost", "lost_kid"), Some(true));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// The audit's second must-fix: children inherited the boundary on paper, but OpenClaw's
+    /// and a gateway Hermes's tools run in a gateway shared across threads, so a bounded
+    /// thread could spawn its way out and write to someone else's share through the child.
+    #[tokio::test]
+    async fn a_bounded_thread_cant_spawn_a_child_the_boundary_cant_reach() {
+        // A Hermes new enough to have a gateway, which is the only thing `uses_gateway` asks.
+        let probe = std::env::temp_dir().join(format!("zendo-hermes-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&probe);
+        std::fs::create_dir_all(probe.join("hermes-agent/acp_adapter")).unwrap();
+        std::fs::write(probe.join("hermes-agent/acp_adapter/gateway_server.py"), "").unwrap();
+        let mut harnesses = std::collections::BTreeMap::new();
+        harnesses.insert(runtime::Kind::Hermes, crate::config::HarnessConfig {
+            binary: "hermes".into(), home: probe.clone(), model: "default".into(), provider: None,
+        });
+        let (m, dir) = super::test_manager("boundary-children", harnesses);
+        for (id, boundary) in [
+            ("bounded", json!({"mode":"project","folders":[]})),
+            ("custom", json!({"mode":"custom","folders":["/code/grants/nas/work/Acme"]})),
+            ("full", json!({"mode":"full","folders":[]})),
+        ] {
+            m.local.lock().unwrap().append(id, "receipt", json!({"request_id":"s","command":"start",
+                "state":"completed","input":{"harness":"codex","boundary":boundary}}), None).unwrap();
+        }
+        let spawn = |kind| Spawn {
+            harness: Some(kind), model: None, reasoning: None, title: None,
+            prompt: "write to the share".into(), service_tier: None, pin: false,
+        };
+        for parent in ["bounded", "custom"] {
+            for kind in [runtime::Kind::OpenClaw, runtime::Kind::Hermes] {
+                let refused = m.spawn_child(parent, &format!("k-{parent}-{kind:?}"), spawn(kind)).await
+                    .expect_err("a gateway child must not start");
+                let why = refused.message();
+                assert!(why.contains("edit boundary") && why.contains("shared gateway"), "{parent} {kind:?}: {why}");
+                assert!(!m.local.lock().unwrap().sessions.contains_key(&format!("cr_child_k-{parent}-{kind:?}")));
+            }
+        }
+        // Full access is the user's call to make, and it still means what it says: the spawn
+        // gets past the boundary and stops only where this test Core has no OpenClaw configured.
+        let stopped = m.spawn_child("full", "k-full", spawn(runtime::Kind::OpenClaw)).await.unwrap_err();
+        assert!(stopped.message().contains("not configured"), "{}", stopped.message());
+        // An enforced harness is untouched by any of this.
+        let stopped = m.spawn_child("bounded", "k-codex", spawn(runtime::Kind::Codex)).await.unwrap_err();
+        assert!(stopped.message().contains("not configured"), "{}", stopped.message());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&probe);
     }
 }

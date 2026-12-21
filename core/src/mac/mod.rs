@@ -67,7 +67,7 @@ const STALE: &str = "Mac not responding: the paired Mac is connected but didn't 
 /// The Mac's helper process restarted while running this command, so its result never arrives (#569).
 const LOST: &str = "The Mac app restarted while this command was running, so its output is lost. It may have finished: check its effects before running it again.";
 /// Core keeps jobs in memory, so a Core restart (update, crash, sandbox wake) forgets them (#1952).
-const RESTARTED: &str = "Cloudroom restarted in this sandbox after this command started, so its result is lost. It may have run, fully or in part: check its effects before running it again.";
+const RESTARTED: &str = "Zendo restarted in this sandbox after this command started, so its result is lost. It may have run, fully or in part: check its effects before running it again.";
 /// The helper connection changed while this command waited for it to confirm the command.
 const RECONNECTED: &str = "Mac unavailable: the connection to the Mac restarted while this command was starting. Run it again.";
 /// How long room-cli waits for a read Core answers from what it knows (`status`): under Codex's 10 s command
@@ -590,11 +590,11 @@ impl Mac {
         let after = |at: &Instant| left.is_none_or(|left| *at > left);
         let reported = self.report.lock().unwrap();
         match reported.as_ref().filter(|(_, at)| at.elapsed() < REPORTED) {
-            Some((AppReport { unsupported: true, .. }, _)) => ("unsupported", "Mac unavailable: the user's Cloudroom app on Windows is too old to let cloud agents use their computer. If you need it, ask them to update Cloudroom, then pick Computer access in its sidebar; otherwise continue cloud work.".into()),
-            Some((report, _)) if report.access == "off" => ("access_off", "Mac unavailable: the user turned Mac access off. If you need their Mac, ask them to turn it on in Cloudroom on that computer: Settings → Machines → its row → Mac access (Computer access on Linux and Windows), or the Off chip at the bottom of the sidebar; otherwise continue cloud work.".into()),
-            Some((AppReport { problem: Some(problem), .. }, at)) if after(at) => ("mac_problem", format!("Mac unavailable: the user's Mac is online, but Mac access can't connect to Cloudroom{since}. Cloudroom shows them why in Settings → Machines, with a Check now link: {problem} Continue cloud work; mention it only if you need their Mac.")),
-            Some((_, at)) if after(at) && kept_out => ("paired_away", format!("Mac unavailable: this sandbox is paired with another of the user's Macs, which is away (asleep or offline){since}. It moves to the Mac the user is on once they send this thread a message from Cloudroom there. Continue cloud work meanwhile.")),
-            Some((_, at)) if after(at) => ("not_connected", format!("Mac unavailable: the user's Mac is online with Mac access on, but it isn't connected to this sandbox{since}. Cloudroom asked the Mac to reconnect; try again in a minute or two. If it still doesn't connect within a few minutes, the user can restart Cloudroom on their Mac. Continue cloud work meanwhile.")),
+            Some((AppReport { unsupported: true, .. }, _)) => ("unsupported", "Mac unavailable: the user's Zendo app on Windows is too old to let cloud agents use their computer. If you need it, ask them to update Zendo, then pick Computer access in its sidebar; otherwise continue cloud work.".into()),
+            Some((report, _)) if report.access == "off" => ("access_off", "Mac unavailable: the user turned Mac access off. If you need their Mac, ask them to turn it on in Zendo on that computer: Settings → Machines → its row → Mac access (Computer access on Linux and Windows), or the Off chip at the bottom of the sidebar; otherwise continue cloud work.".into()),
+            Some((AppReport { problem: Some(problem), .. }, at)) if after(at) => ("mac_problem", format!("Mac unavailable: the user's Mac is online, but Mac access can't connect to Zendo{since}. Zendo shows them why in Settings → Machines, with a Check now link: {problem} Continue cloud work; mention it only if you need their Mac.")),
+            Some((_, at)) if after(at) && kept_out => ("paired_away", format!("Mac unavailable: this sandbox is paired with another of the user's Macs, which is away (asleep or offline){since}. It moves to the Mac the user is on once they send this thread a message from Zendo there. Continue cloud work meanwhile.")),
+            Some((_, at)) if after(at) => ("not_connected", format!("Mac unavailable: the user's Mac is online with Mac access on, but it isn't connected to this sandbox{since}. Zendo asked the Mac to reconnect; try again in a minute or two. If it still doesn't connect within a few minutes, the user can restart Zendo on their Mac. Continue cloud work meanwhile.")),
             _ => left.map_or(("never_connected", UNAVAILABLE.into()), |at| ("disconnected", format!("Mac unavailable: the paired Mac disconnected {} ago. It may be asleep, offline, or have Mac access turned off. Continue cloud work and try again later.", ago(at)))),
         }
     }
@@ -1199,7 +1199,7 @@ pub async fn listen(manager: &Arc<Manager>) -> io::Result<()> {
             .await
             .is_err()
         {
-            eprintln!("Cloudroom Mac access socket stopped");
+            eprintln!("Zendo Mac access socket stopped");
         }
     });
     Ok(())
@@ -1357,7 +1357,7 @@ pub(crate) async fn request_within(
     let exchange = async {
         let mut stream = UnixStream::connect(socket).await.map_err(|error| {
             io::Error::other(format!(
-                "Cloudroom agent access is not installed on this VM ({socket}: {error})"
+                "Zendo agent access is not installed on this VM ({socket}: {error})"
             ))
         })?;
         let body = body.map(|b| b.to_string()).unwrap_or_default();
@@ -1378,7 +1378,7 @@ pub(crate) async fn request_within(
             io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "Cloudroom Core did not {} this request within {} s: it is busy or restarting. Continue other work and try again in a minute.",
+                    "Zendo Core did not {} this request within {} s: it is busy or restarting. Continue other work and try again in a minute.",
                     if sent.load(Ordering::Relaxed) { "answer" } else { "take" },
                     limit.as_secs_f64().round()
                 ),
@@ -1465,8 +1465,16 @@ else under that new name, which must not exist yet.";
             if stdin {
                 std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)?;
             }
+            // The helper exports only its connection's thread, which a core serving many threads (a
+            // self-hosted one) never has, so prefix the caller's own thread the way `computer_use`
+            // below does — otherwise this thread's Mac jobs arrive threadless and its sidebar
+            // browser scope is unreachable. No thread in env: send the command unchanged.
+            let command = match env_thread_prefix() {
+                Some(prefix) => format!("{prefix}{}", words.join(" ")),
+                None => words.join(" "),
+            };
             let body =
-                json!({"command":words.join(" "),"stdin":hex(&input),"cwd":cwd,"write":write});
+                json!({"command":command,"stdin":hex(&input),"cwd":cwd,"write":write});
             let value = request(&socket, "POST", "/jobs", Some(body)).await?;
             print_result(value).await
         }
@@ -1509,11 +1517,29 @@ else under that new name, which must not exist yet.";
     }
 }
 
+/// `ROOM_THREAD_ID=<id> ` when this process runs inside a thread (#199), so a Mac job's shell carries
+/// the caller's thread. Same validation as `computer_use`.
+fn env_thread_prefix() -> Option<String> {
+    thread_prefix(std::env::var("ROOM_THREAD_ID").ok().as_deref())
+}
+
+fn thread_prefix(thread: Option<&str>) -> Option<String> {
+    let thread = thread?;
+    if thread.is_empty()
+        || !thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(format!("ROOM_THREAD_ID={thread} "))
+}
+
 /// The Cloudroom app's CLI on the user's computer: its `~/.local/bin` link, else the macOS app's copy, else PATH's.
 const APP_CLI: &str = "c=\"$HOME/.local/bin/room-cli\"; [ -x \"$c\" ] || \
-     c=/Applications/Cloudroom.app/Contents/Resources/app.asar.unpacked/node_modules/room-runtime/host-daemon/dist/room-cli; \
+     c=/Applications/Zendo.app/Contents/Resources/app.asar.unpacked/node_modules/room-runtime/host-daemon/dist/room-cli; \
      [ -x \"$c\" ] || \
-     c=/Applications/Cloudroom.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/room-cli; \
+     c=/Applications/Zendo.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/room-cli; \
      [ -x \"$c\" ] || c=room-cli;";
 /// Where `mac computer-use` saves the screenshots its replies carry.
 const SHOTS: &str = "/tmp/cloudroom-mac-computer-use";
@@ -1536,7 +1562,7 @@ async fn computer_use(socket: &str, args: &[String]) -> io::Result<i32> {
         }
         _ => {
             return Err(io::Error::other(
-                "Run this from a Cloudroom thread (ROOM_THREAD_ID is not set).",
+                "Run this from a Zendo thread (ROOM_THREAD_ID is not set).",
             ));
         }
     };
@@ -1594,8 +1620,8 @@ async fn computer_use(socket: &str, args: &[String]) -> io::Result<i32> {
     print_result(value).await
 }
 
-const NO_OWNER: &str = "This shared child has no thread of its own, and the Cloudroom app on the user's computer is too old to use its parent's. Ask the user to update Cloudroom on that computer, or to finish browser setup there in Settings > Plugins > Computer Use (Browser control), then retry.";
-const OLD_APP_CU: &str = "The Cloudroom app on the user's computer is too old for Computer Use. Ask the user to update Cloudroom on that computer, then retry.";
+const NO_OWNER: &str = "This shared child has no thread of its own, and the Zendo app on the user's computer is too old to use its parent's. Ask the user to update Zendo on that computer, or to finish browser setup there in Settings > Plugins > Computer Use (Browser control), then retry.";
+const OLD_APP_CU: &str = "The Zendo app on the user's computer is too old for Computer Use. Ask the user to update Zendo on that computer, then retry.";
 
 /// Drops what came before `mark`, and saves the screenshots the app sends Cloud threads inline (`NAME_png_b64`) here,
 /// as `NAME_file` paths like a Local thread gets: the agent can't read the user's computer's files.
@@ -1688,6 +1714,18 @@ async fn print_result(value: Value) -> io::Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mac_run_prefixes_only_a_valid_thread() {
+        assert_eq!(
+            super::thread_prefix(Some("thr_26mj362vfs")).as_deref(),
+            Some("ROOM_THREAD_ID=thr_26mj362vfs ")
+        );
+        assert_eq!(super::thread_prefix(None), None);
+        assert_eq!(super::thread_prefix(Some("")), None);
+        assert_eq!(super::thread_prefix(Some("thr x; rm -rf")), None);
+        assert_eq!(super::thread_prefix(Some("thr'x")), None);
+    }
+
     #[test]
     fn a_shot_is_named_by_its_bytes_not_its_key() {
         // Cua 0.73 sends JPEG browser screenshots under `screenshot_png_b64`.
@@ -1800,6 +1838,7 @@ mod tests {
             rpc_timeout: std::time::Duration::from_secs(30),
             diagnostic_upload: std::time::Duration::from_secs(1),
             previous_exit_wait: std::time::Duration::ZERO,
+            boundary: None,
         };
         let m = super::Manager::open(config.clone()).unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));

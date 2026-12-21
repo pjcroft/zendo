@@ -29,7 +29,7 @@ import {
   experimental_defineProviderBridge,
 } from "@cloudroom/plugin-sdk/provider-bridge";
 import { randomUUID } from "node:crypto";
-import { checkCommand } from "@cloudroom/plugin-sdk/internal/command-guard";
+import { checkCommand, gitStateFor } from "@cloudroom/plugin-sdk/internal/command-guard";
 import { isDeepStrictEqual } from "node:util";
 import {
   forkSession,
@@ -1454,7 +1454,7 @@ function buildSessionTrackingHooks(
 
 /** The last line of a pull request Claude opens, in place of its own "Generated with Claude Code" (ADR
  *  20261117-113618). Never on commits. Cloud uses the same line: `PR_FOOTER` in core/src/runtime/claude.rs. */
-const PR_FOOTER = "Built with [Cloudroom](https://cloudroom.dev)";
+const PR_FOOTER = "Built with Zendo"; // Build 65: Paul's PRs don't advertise upstream.
 
 function buildTrackedSessionOptions(
   params: SessionConstructionParams,
@@ -1481,7 +1481,11 @@ function buildTrackedSessionOptions(
       hooks: [async (input) => {
         if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "Bash") return {};
         const command = (input.tool_input as { command?: unknown }).command;
-        const reason = typeof command === "string" ? checkCommand(command) : "Cloudroom Command Guard could not inspect this command. Execution blocked.";
+        // Local threads get the checker but no folder boundary — Landlock is Linux-only, and a
+        // Mac boundary that only the shell hook enforced wouldn't be one.
+        const reason = typeof command === "string"
+          ? checkCommand(command, { cwd: params.cwd, workspace: params.cwd, gitState: gitStateFor })
+          : "Cloudroom Command Guard could not inspect this command. Execution blocked.";
         return reason ? { hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",

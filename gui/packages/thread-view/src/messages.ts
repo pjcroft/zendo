@@ -104,12 +104,23 @@ export function splitNoCapacityReply(
   return { model: words.join(" "), rest: rest.join("\n").trim() };
 }
 
-const CORE_PLAN_LIMIT = "plan limit (not Cloudroom's).";
+// Core writes its own name into these notices, and the name has changed twice (Cloudroom, War Room, Zendo).
+// Saved history keeps whichever form its Core wrote, so every matcher accepts all three — a matcher that
+// knew only "Cloudroom" silently stopped recognising the current Core's quota error.
+const CORE_NAMES = ["Zendo", "War Room", "Cloudroom"] as const;
+const coreNotices = (before: string, after = ".") =>
+  CORE_NAMES.map((name) => `${before} (not ${name}'s)${after}`);
+const CORE_PLAN_LIMITS = coreNotices("plan limit");
 /** How Core's error for Antigravity's quota notice starts (core/src/runtime/antigravity.rs `QUOTA_USED_UP`, #2598). */
 export const ANTIGRAVITY_QUOTA_USED_UP =
-  "Antigravity's quota is used up (not Cloudroom's).";
+  "Antigravity's quota is used up (not Zendo's).";
+const ANTIGRAVITY_QUOTA_FORMS = coreNotices("Antigravity's quota is used up");
+/** Whether text starts with Core's Antigravity quota error, under any of the app's names. */
+export function startsWithAntigravityQuota(text: string): boolean {
+  return ANTIGRAVITY_QUOTA_FORMS.some((form) => text.startsWith(form));
+}
 /** How Core marks a login the agent rejected mid-thread (core/src/runtime/mod.rs `LOGIN_REJECTED`). */
-const CORE_LOGIN_REJECTED = "login was rejected (not Cloudroom's).";
+const CORE_LOGIN_REJECTED_FORMS = coreNotices("login was rejected");
 /** Claude/Codex plan-limit text when an older Core or saved history missed the wrapper ("You've hit your Fable limit · resets …"). */
 const PROVIDER_PLAN_LIMIT_RE =
   /\bYou['’]ve (?:hit|reached) your (?:\S+\s+){0,4}limit\b/iu;
@@ -118,6 +129,30 @@ const CODEX_POLICY_CODES = new Set([
   "misalignmentPolicyViolation",
 ]);
 const RECONNECT_LINE_RE = /^Reconnecting\.\.\.\s+\d+\/\d+$/u;
+/**
+ * A model the provider won't serve: OpenRouter answers a dead endpoint with raw JSON
+ * (`404 {"error":{...,"code":"model_not_found"}}`, "No endpoints found for …"), and
+ * Pi passes that text through untouched — on Local threads as a provider error, from
+ * Core as a system error, so saved history holds both forms. The JSON says nothing a
+ * person can act on beyond "pick another model", so the row says that instead. Kept
+ * narrow on purpose: Claude Code's own "There's an issue with the selected model …
+ * It may not exist" is already plain words and stays as it is.
+ */
+export const MODEL_UNAVAILABLE_TITLE = "Model isn't available";
+const MODEL_NOT_FOUND_CODES = new Set(["model_not_found", "modelNotFound"]);
+const MODEL_UNAVAILABLE_RE =
+  /model_not_found|modelNotFound|no endpoints found for\b|\bmodel\b[^\n]{0,80}\b(?:not found|does not exist|isn't available|is not available|unavailable|retired)\b|\bunknown model\b|\b404\b[^\n]{0,120}\bmodel\b|\bmodel\b[^\n]{0,120}\b404\b/iu;
+/** The model id inside the provider's text, when it names one plainly. */
+const MODEL_UNAVAILABLE_NAME_RE =
+  /no endpoints found for\s+["'`]?([^\s"'`,}]+)|\\?"model\\?"\s*:\s*\\?"([^"\\]+)|\bmodel\s+["'`]([^"'`]+)["'`]/iu;
+
+function modelUnavailableDetail(text: string): string {
+  const named = MODEL_UNAVAILABLE_NAME_RE.exec(text);
+  const model = (named?.[1] ?? named?.[2] ?? named?.[3])
+    ?.trim()
+    .replace(/[.:;]+$/u, "");
+  return `${model ? `${model} isn't` : "That model isn't"} available right now — the provider's endpoint is down or the model was retired. Pick another model.`;
+}
 export const HIDDEN_OPERATIONS: ReadonlySet<string> = new Set<string>([
   "plugin_interaction",
   "edit_message",
@@ -381,10 +416,24 @@ export function buildErrorRow(
     (event.type === "provider/error" && event.willRetry === true) ||
     (event.type === "system/error" && event.code === "provider_reconnect");
 
+  const combinedText = `${rawMessage}\n${rawDetail ?? ""}`;
+  const modelUnavailable =
+    MODEL_NOT_FOUND_CODES.has(providerErrorInfo?.providerCode ?? "") ||
+    MODEL_NOT_FOUND_CODES.has(
+      event.type === "system/error" ? (event.code ?? "") : "",
+    ) ||
+    MODEL_UNAVAILABLE_RE.test(combinedText);
+
   let title: string;
   let detail: string | null;
 
-  if (reconnectState !== null) {
+  if (modelUnavailable) {
+    // Before the reconnect and category branches: a retrying attempt and the
+    // final failure must read the same plain words, or the fold can't tell
+    // they're one failure and the thread shows the provider's JSON twice.
+    title = MODEL_UNAVAILABLE_TITLE;
+    detail = modelUnavailableDetail(combinedText);
+  } else if (reconnectState !== null) {
     title = `Reconnecting... ${reconnectState.attempt}/${reconnectState.total}`;
     const trimmed = rawDetail?.trim() ?? "";
     detail = trimmed.length > 0 ? trimmed : null;
@@ -409,7 +458,7 @@ export function buildErrorRow(
       } else if (event.type === "provider/error") {
         title = rawDetail ?? rawMessage;
         detail = null;
-      } else if (rawMessage.includes(CORE_LOGIN_REJECTED)) {
+      } else if (CORE_LOGIN_REJECTED_FORMS.some((form) => rawMessage.includes(form))) {
         // The sign-in row (AuthFailureRow), with the agent's own words under it.
         title = PROVIDER_AUTH_FAILED_TITLE;
         detail = rawMessage.replace(/^.*?said: /su, "");
@@ -424,14 +473,14 @@ export function buildErrorRow(
     }
   }
 
-  const combinedText = `${rawMessage}\n${rawDetail ?? ""}`;
   const planLimit =
     !isReconnect &&
+    !modelUnavailable &&
     (providerErrorInfo?.category === "rate-limit" ||
-      combinedText.includes(CORE_PLAN_LIMIT) ||
+      CORE_PLAN_LIMITS.some((form) => combinedText.includes(form)) ||
       // Core's own error, so it stays a limit row after the thread switches away from Antigravity.
       (event.type === "system/error" &&
-        rawMessage.startsWith(ANTIGRAVITY_QUOTA_USED_UP)) ||
+        startsWithAntigravityQuota(rawMessage)) ||
       // The wording fallback is only for unclassified errors: an overload saying "requests per minute limit" is no plan limit.
       ((!providerErrorInfo || providerErrorInfo.category === "unknown") &&
         PROVIDER_PLAN_LIMIT_RE.test(combinedText)));
@@ -948,7 +997,11 @@ export function parseOperationEvent(
         : event.operation === THREAD_CONTEXT_CLEAR_OPERATION &&
             event.status === "completed"
           ? "Context cleared"
-          : `${capitalize(event.operation.replace(/_/g, " "))} ${event.status}`;
+          : event.operation === "folder_added"
+            ? "This thread has a folder now"
+            : event.operation === "folder_changed"
+              ? "This thread changed folders"
+              : `${capitalize(event.operation.replace(/_/g, " "))} ${event.status}`;
 
       const branch =
         typeof event.metadata?.branch === "string"

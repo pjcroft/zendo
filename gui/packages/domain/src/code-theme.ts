@@ -64,6 +64,36 @@ export const builtInPaletteCodeThemes = {
   solarized: { dark: "solarized-dark", light: "solarized-light" },
   gruvbox: { dark: "gruvbox-dark-medium", light: "gruvbox-light-medium" },
   catppuccin: { dark: "catppuccin-mocha", light: "catppuccin-latte" },
+  // War Room Tweak #18: the three promoted palettes. Names verified against
+  // the shiki collection bundled in @pierre/theming (the resolver
+  // @pierre/diffs@1.2.9 uses): catppuccin-macchiato gets its exact flavour;
+  // Tokyo Night has no light variant in the set, so its light half pairs
+  // with Kanagawa Lotus (cool ink-and-violet light); Gothic Noir pairs with
+  // the near-monochrome Min pair.
+  "tokyo-neon": { dark: "tokyo-night", light: "kanagawa-lotus" },
+  "catppuccin-macchiato": {
+    dark: "catppuccin-macchiato",
+    light: "catppuccin-latte",
+  },
+  "gothic-noir": { dark: "min-dark", light: "min-light" },
+  // War Room Tweak #19: Oxblood is a Dracula derivative (Dracula's palette
+  // with its purple swapped for oxblood red), so it keeps Dracula's exact
+  // syntax pairing rather than a near-match.
+  oxblood: { dark: "dracula", light: "bb:dracula:light" },
+  // 2026-12-17: themes promoted from Paul's runtime folders. Rosé Pine and
+  // Everforest get their exact shiki flavours; the warm beige set pairs with
+  // Gruvbox/Vitesse/Kanagawa earth tones, Ember Deep with Kanagawa's teal-ink
+  // wave, Radar keeps the Catppuccin pink/graphite family it came from, and
+  // the mauve pair rides Rosé Pine's muted plum syntax.
+  dune: { dark: "gruvbox-dark-medium", light: "gruvbox-light-medium" },
+  sandbar: { dark: "kanagawa-dragon", light: "kanagawa-lotus" },
+  parchment: { dark: "vitesse-dark", light: "vitesse-light" },
+  "ember-deep": { dark: "kanagawa-wave", light: "kanagawa-lotus" },
+  "rose-pine": { dark: "rose-pine", light: "rose-pine-dawn" },
+  everforest: { dark: "everforest-dark", light: "everforest-light" },
+  radar: { dark: "catppuccin-mocha", light: "catppuccin-latte" },
+  "dusty-mauve": { dark: "rose-pine-moon", light: "rose-pine-dawn" },
+  "mauve-rose": { dark: "rose-pine", light: "rose-pine-dawn" },
 } as const satisfies Record<string, CodeThemePair>;
 
 export interface DeclaredCodeThemeSlot {

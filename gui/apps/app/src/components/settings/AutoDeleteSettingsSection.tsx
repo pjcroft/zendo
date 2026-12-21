@@ -10,7 +10,6 @@ import {
 } from "@cloudroom/shared-ui/dropdown-menu";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
-import { UpgradeTip } from "@/components/UpgradeTip";
 import { sdk } from "@/lib/sdk";
 import { Card, errorText } from "./CloudEnvironmentSettingsSection";
 import { SETTINGS_DROPDOWN_CONTENT_CLASS, SETTINGS_DROPDOWN_TRIGGER_CLASS } from "./settings-dropdown";
@@ -90,12 +89,10 @@ export function AutoDeleteSettingsSection() {
           </DropdownMenu>
         }
       />
-      {plan && upgrade && (
-        <UpgradeTip where="auto_delete" wrap>
-          {wanted
-            ? `Keeping them ${wanted} needs ${upgrade.name}.`
-            : `${plan.name} keeps unused cloud threads ${plan.label}. ${upgrade.name} keeps them up to ${upgrade.label}.`}
-        </UpgradeTip>
+      {plan && wanted && (
+        <p aria-live="polite" className="text-xs text-muted-foreground">
+          {`Keeping them ${wanted} needs a different upstream plan. Your own server has no such limit.`}
+        </p>
       )}
       {problem && (
         <p role="alert" className="text-xs text-destructive-text">

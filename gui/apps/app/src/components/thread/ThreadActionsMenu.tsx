@@ -38,10 +38,7 @@ import { getThreadDisplayTitle } from "@/lib/thread-title";
 import { useThreadActions } from "./ThreadActionsProvider";
 import { useThreadSectionMove } from "./ThreadSectionMoveProvider";
 import { sdk } from "@/lib/sdk";
-import { openTeleportLogin } from "@/components/CodexConnectionPanel";
 import { showMutationErrorToast } from "@/lib/mutation-errors";
-import { useTeleportLocal, useTeleportThread } from "@/hooks/queries/cloudroom-queries";
-import { showCloudSignIn, useCloudLocked } from "@/hooks/useCloudLocked";
 import { appToast } from "@/components/ui/app-toast";
 import { useSidebarProjects } from "@/hooks/queries/sidebar-navigation-query";
 import { SIDEBAR_CONTENT_SELECTOR } from "@/components/ui/sidebar";
@@ -79,19 +76,8 @@ interface ThreadActionsMenuItemsProps extends ThreadActionsMenuBaseProps {
   surface: ThreadActionsMenuSurface;
 }
 
-export function canTeleportLocalThread(thread: Thread): boolean {
-  return thread.executionTarget === "cloud" && !thread.parentThreadId && thread.archivedAt == null && ["codex", "pi", "uncensored", "claude-code", "acp-cursor", "acp-opencode", "acp-antigravity"].includes(thread.providerId) && (!thread.teleport || ["complete", "cancelled", "error"].includes(thread.teleport.phase));
-}
 
-/** Each cloud thread works on its own branch; the user decides how the work comes back (docs/scopes/sandboxes.md). */
-export function canReturnCloudWork(thread: Thread): boolean {
-  return thread.executionTarget === "cloud" && !thread.parentThreadId && thread.archivedAt == null && thread.deletedAt == null;
-}
-const RETURN_PR_PROMPT = "Commit all your work on this thread's branch, push the branch to origin, and open a pull request into the default branch with gh. Reply with the pull request link.";
 
-export function canTeleportThread(thread: Thread): boolean {
-  return thread.executionTarget !== "cloud" && !thread.parentThreadId && thread.archivedAt == null && ["codex", "pi", "claude-code", "acp-opencode", "acp-antigravity"].includes(thread.providerId) && (!thread.teleport || ["cancelled", "error"].includes(thread.teleport.phase));
-}
 
 function ThreadSectionMoveMenu({
   drawerStep = false,
@@ -347,19 +333,6 @@ function ThreadActionsMenuItems({
   const isArchived = thread.archivedAt != null;
   const isPinned = thread.pinnedAt !== null;
   const threadName = getThreadDisplayTitle(thread);
-  const teleport = useTeleportThread(thread.id);
-  const cloudLocked = useCloudLocked();
-  const startTeleport = async () => {
-    if (cloudLocked) return showCloudSignIn();
-    try { await teleport.mutateAsync("start"); }
-    catch (error) { if (!openTeleportLogin(error, thread.providerId)) showMutationErrorToast({ error, fallbackMessage: "Could not start Teleport" }); }
-  };
-  const canTeleport = canTeleportThread(thread);
-  const teleportLocal = useTeleportLocal(thread.id);
-  const askAgent = async (text: string) => {
-    try { await sdk.threads.send({ threadId: thread.id, mode: "auto", input: [{ type: "text", text, mentions: [] }] }); }
-    catch (error) { showMutationErrorToast({ error, fallbackMessage: "Could not send the request" }); }
-  };
 
   if (isDrawer && compactStep === "project") {
     return (
@@ -387,9 +360,6 @@ function ThreadActionsMenuItems({
 
   return (
     <>
-      {canTeleport && <ActionMenuItem surface={surface} icon="Cloud" disabled={teleport.isPending} onSelect={() => void startTeleport()}>Teleport to Cloud</ActionMenuItem>}
-      {canTeleportLocalThread(thread) && <ActionMenuItem surface={surface} icon="Laptop" disabled={teleportLocal.isPending} onSelect={() => teleportLocal.mutate()}>Teleport to Local</ActionMenuItem>}
-      {canReturnCloudWork(thread) && <ActionMenuItem surface={surface} icon="GitPullRequestArrow" onSelect={() => void askAgent(RETURN_PR_PROMPT)}>Open pull request</ActionMenuItem>}
       {responsiveActions.length > 0 ? (
         <>
           {responsiveActions.map((action) =>

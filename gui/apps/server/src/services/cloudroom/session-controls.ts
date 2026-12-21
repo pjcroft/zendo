@@ -4,14 +4,13 @@ import { ApiError } from "../../errors.js";
 import { feature, harnessProfile } from "./protocol.js";
 import type { CloudQueue } from "./queue.js";
 import type { CloudRuntime } from "./runtime.js";
-import { binding, command, saveCommandState, teleportBlocked } from "./store.js";
+import { binding, command, saveCommandState } from "./store.js";
 
 /** Cloud session controls that queue one Core command: compact, clear context, and Goal. Split out of messaging.ts. */
 type Deliver = (threadId: string) => Promise<void>;
 export type CloudGoal = { status?: "active" | "paused"; objective?: string; clear?: boolean };
 
 export async function compact(rt: CloudRuntime, queue: CloudQueue, deliverWhenAwake: Deliver, thread: Thread, then?: string): Promise<void> {
-  if (teleportBlocked(rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Compaction is disabled until Teleport finishes.");
   const saved = binding(rt.host.db, thread.id);
   if (!saved?.sessionId) throw new ApiError(409, "cloudroom_missing_binding", "Cloud session is unavailable");
   await rt.requireOwnThread(saved);
@@ -28,7 +27,6 @@ export async function compact(rt: CloudRuntime, queue: CloudQueue, deliverWhenAw
 
 /** Resets the Cloud harness's conversation in place while keeping the Core session, workspace, and loops. */
 export async function clearContext(rt: CloudRuntime, queue: CloudQueue, deliverWhenAwake: Deliver, thread: Thread): Promise<void> {
-  if (teleportBlocked(rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Clearing context is disabled until Teleport finishes.");
   if (rt.peek(thread.id)?.switching) throw new ApiError(409, "thread_busy", "This thread is switching agents. Try again in a moment.");
   const saved = binding(rt.host.db, thread.id);
   if (!saved?.sessionId) throw new ApiError(409, "cloudroom_missing_binding", "Cloud session is unavailable");

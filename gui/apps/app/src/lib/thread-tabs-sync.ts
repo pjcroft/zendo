@@ -147,6 +147,38 @@ function isThreadTabsConflict(error: unknown): boolean {
   );
 }
 
+// A tabs write is background bookkeeping, and it is queued the moment a
+// thread's view mounts — for a fresh thread that is while the thread is
+// still being provisioned, the window where a fetch to the local server
+// can be lost outright and reject with no HTTP response at all (a
+// TypeError "Failed to fetch", a request timeout, a dropped socket).
+// One lost fetch must not become an error toast when a retry a moment
+// later lands, so transport failures retry quietly first. An HTTP error
+// means the server answered and the failure is real: it surfaces
+// immediately, and so does a transport failure that outlasts the
+// retries. The retried operations are safe to run again: each re-reads
+// the current server state and writes under revision checking.
+const TABS_WRITE_TRANSPORT_RETRY_DELAYS_MS = [400, 1_200] as const;
+
+function isTabsTransportFailure(error: unknown): boolean {
+  return !(error instanceof RoomHttpError);
+}
+
+async function runTabsWrite(operation: () => Promise<void>): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await operation();
+      return;
+    } catch (error) {
+      const delayMs = TABS_WRITE_TRANSPORT_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined || !isTabsTransportFailure(error)) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 export function mergeThreadTabChanges(
   serverTabs: readonly ThreadTab[],
   previousTabs: readonly FixedPanelTab[],
@@ -243,7 +275,9 @@ function enqueueThreadTabsWrite(
   const queue = getWriteQueue(queryClient);
   const previous = queue.get(threadId) ?? Promise.resolve();
   adjustPendingWriteCount(queryClient, threadId, 1);
-  const next = previous.catch(() => undefined).then(operation);
+  const next = previous
+    .catch(() => undefined)
+    .then(() => runTabsWrite(operation));
   queue.set(threadId, next);
 
   let didFail = false;

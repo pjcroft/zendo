@@ -133,23 +133,32 @@ export function useQueuedMessageActions({
     ) {
       return;
     }
+    const queuedMessage = queuedMessagesRef.current.find(
+      (message) => message.id === inlineEditingQueuedMessage.queuedMessageId,
+    );
     if (
       inlineEditingQueuedMessage.ownerThreadId !== threadId ||
-      !queuedMessagesRef.current.some(
-        (message) => message.id === inlineEditingQueuedMessage.queuedMessageId,
-      )
+      queuedMessage === undefined
     ) {
       dismissInlineQueuedMessageEditor();
       return;
     }
     const { expectedUpdatedAt, ownerThreadId, queuedMessageId } =
       inlineEditingQueuedMessage;
+    // The editor only ever shows the visible parts, so the draft coming back
+    // has no agent-only content in it. Reattach the original's, or a small
+    // edit to the visible line would silently strip the Humanizer skill and
+    // the tapped draft from a queued Humanize request — and do the same to
+    // a side-chat reply reference.
+    const agentOnlyInput = queuedMessage.content.filter(
+      (part) => part.visibility === "agent-only",
+    );
     setProcessingQueuedMessage({ id: queuedMessageId, action: "edit" });
     try {
       await updateQueuedMessage.mutateAsync({
         expectedUpdatedAt,
         id: ownerThreadId,
-        input: activeComposerDraftInput,
+        input: [...activeComposerDraftInput, ...agentOnlyInput],
         queuedMessageId,
       });
       onSaveSuccess?.();

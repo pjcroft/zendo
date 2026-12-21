@@ -7,8 +7,12 @@ import { z } from "zod";
 import type { ServerLogger } from "../../types.js";
 import type { TelemetryService } from "./telemetry.js";
 
-/** Core's plan-limit error (PLAN_LIMIT in core/src/runtime/mod.rs). Cloud threads get no error category of their own. */
-export const CORE_PLAN_LIMIT = "plan limit (not Cloudroom's)";
+/** Core's plan-limit error (PLAN_LIMIT in core/src/runtime/mod.rs). Cloud threads get no error category of their own.
+ *  Stored errors keep whichever name the Core had when it wrote them, so the matcher accepts every form. */
+export const CORE_PLAN_LIMIT = "plan limit (not Zendo's)";
+const CORE_PLAN_LIMIT_FORMS = [CORE_PLAN_LIMIT, "plan limit (not War Room's)", "plan limit (not Cloudroom's)"] as const;
+export const includesCorePlanLimit = (text: string | null | undefined): boolean =>
+  text !== null && text !== undefined && CORE_PLAN_LIMIT_FORMS.some((form) => text.includes(form));
 /** The website's loop that continues a Cloud thread once its plan limit resets (ADR 0212). */
 export const LIMIT_RESUME = /^\[Cloudroom automation "Resume after .+ plan limit/;
 

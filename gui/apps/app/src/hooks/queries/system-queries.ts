@@ -17,6 +17,7 @@ import {
   providerModelCatalogDependsOnWorkspace,
 } from "@cloudroom/domain";
 import { z } from "zod";
+import { runInBackgroundLane } from "@/lib/request-policy";
 import { systemUsageAnalyticsResponseSchema } from "@cloudroom/server-contract";
 import type {
   SystemCliSkillsStatusResponse,
@@ -153,12 +154,26 @@ function resolveExecutionOptionsPlaceholder({
   const providers =
     previousProviders ??
     (remembered !== null && remembered.length > 0 ? remembered : null);
-  if (
-    providers === null ||
-    (providerId !== null &&
-      !providers.some((provider) => provider.id === providerId))
-  ) {
+  if (providers === null) {
     return undefined;
+  }
+  // War Room tweak #22 (Fix 3a): a remembered list that doesn't contain
+  // the newly selected provider used to withhold the placeholder
+  // entirely, so the picker's provider list emptied on every switch to
+  // such a provider (OpenCode, by construction) until the fresh response
+  // landed. Keep the tabs from the remembered list; only the models wait
+  // for the fetch. The verified flags stay false via isPlaceholderData.
+  if (
+    providerId !== null &&
+    !providers.some((provider) => provider.id === providerId)
+  ) {
+    return {
+      providers,
+      models: [],
+      selectedOnlyModels: [],
+      permissionCeiling: PLACEHOLDER_PERMISSION_CEILING,
+      modelLoadError: null,
+    };
   }
   return {
     providers,
@@ -395,13 +410,22 @@ export function prefetchSystemExecutionOptions(
   },
 ): void {
   for (const providerId of args.providerIds) {
-    void queryClient.prefetchQuery(
-      systemExecutionOptionsQueryOptions({
-        ...providerModelsRoute(queryClient, args.routing, providerId),
-        providerId,
-        writeLastKnown: false,
-      }),
-    );
+    // Build 56: one prefetch per provider used to fan out at once; they
+    // share the background lane now.
+    void runInBackgroundLane(
+      () =>
+        queryClient.prefetchQuery({
+          ...systemExecutionOptionsQueryOptions({
+            ...providerModelsRoute(queryClient, args.routing, providerId),
+            providerId,
+            writeLastKnown: false,
+          }),
+          // One 75-second attempt is already the longest thing the lane
+          // carries; a retry of it isn't a prefetch any more.
+          retry: false,
+        }),
+      { deadlineMs: 80_000 },
+    ).catch(() => {});
   }
 }
 

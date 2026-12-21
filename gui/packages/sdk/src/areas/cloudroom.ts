@@ -209,6 +209,8 @@ export type AutoDeleteDays = 30 | 90 | 180 | 365 | null;
 /** A plan's name and how long it keeps unused cloud threads, in days and in words. */
 export type AutoDeleteLimit = { name: string; days: number; label: string };
 /** The setting, the days unused threads really stay, the plan limit that caps them, and the plan that allows longer. Null from older websites. */
+/** What a purging Core last said it's holding; null until one has answered. */
+export type CoreStorage = { live: number; archived: number; tombstones: number; journal_bytes: number; at: number };
 export type AutoDeleteSetting = { days: AutoDeleteDays; kept: number | null; plan: AutoDeleteLimit | null; upgrade: AutoDeleteLimit | null };
 /** What Cloud agents may do with the user's other threads, outside their own thread tree (ADR 0286). */
 export type ThreadAccessLevel = "off" | "read" | "full";
@@ -216,20 +218,6 @@ export type ThreadAccessLevel = "off" | "read" | "full";
 /** The user's own VPS for Cloud threads (ADR 0319). `health` is live, null while the VPS is offline; `busy` names what
  *  is over its limit, when new threads would go to Cloud instead. `critical`: memory or disk so full that its threads
  *  may break, so the app offers to move them to Cloud. */
-export type CloudroomUncensoredStatus = {
-  eligible: boolean;
-  accepted: boolean;
-  acceptedAt: string | null;
-  minPaidCredits: number;
-  creditsPerUsd: number;
-  token?: string;
-  expiresAt?: number;
-  baseUrl?: string;
-  models?: ({ id: string; name?: string } & Record<string, unknown>)[];
-  parameterCounts?: Record<string, string>;
-  modelInfo?: Record<string, Record<string, unknown>>;
-};
-
 export type LocalEngineId = "ollama" | "lmstudio" | "llamacpp" | "vllm" | "mlx";
 export type DownloadableLocalEngineId = "ollama" | "lmstudio" | "llamacpp";
 
@@ -554,6 +542,7 @@ export interface CloudroomArea {
   environment(signal?: AbortSignal, envId?: string | null): Promise<CloudEnvironment>;
   updateEnvironment(change: CloudEnvironmentChange): Promise<CloudEnvironment>;
   autoDelete(signal?: AbortSignal): Promise<AutoDeleteSetting>;
+  coreStorage(signal?: AbortSignal): Promise<{ storage: CoreStorage | null }>;
   vps(signal?: AbortSignal): Promise<CloudVps>;
   /** `code` returns the one-time install command; `settings` and `disconnect` return the new state. */
   vpsAction(input: CloudVpsAction): Promise<CloudVps | { code: string; expiresAt: number; command: string } | { ok: true }>;
@@ -573,8 +562,6 @@ export interface CloudroomArea {
   gpu(input: { argv: string[]; thread?: string }): Promise<unknown>;
   /** Cloudroom Agent (docs/scopes/cloudroom-agent.md): a token from `/api/desktop/inference` that can only buy inference. */
   inference(): Promise<unknown>;
-  /** Uncensored harness (docs/scopes/uncensored.md): eligibility, one-time confirmation, and scoped token from `/api/desktop/uncensored`. */
-  uncensored(input?: { action?: "status" | "accept" | "refresh" }): Promise<CloudroomUncensoredStatus>;
   /** Local inference engines, installed models, starter catalog, and the download queue. */
   localModels(signal?: AbortSignal): Promise<LocalModelsSnapshot>;
   /** The download queue alone, without probing engines. For showing progress outside the picker. */
@@ -819,6 +806,7 @@ export function createCloudroomArea({ transport }: CreateSdkAreaArgs): Cloudroom
     environment: (signal, envId) => transport.readJson(request(envId ? `/environment?envId=${encodeURIComponent(envId)}` : "/environment", undefined, signal)) as Promise<CloudEnvironment>,
     updateEnvironment: (change) => transport.readJson(request("/environment", change)) as Promise<CloudEnvironment>,
     autoDelete: (signal) => transport.readJson(request("/auto-delete", undefined, signal)) as Promise<AutoDeleteSetting>,
+    coreStorage: (signal) => transport.readJson(request("/core-storage", undefined, signal)) as Promise<{ storage: CoreStorage | null }>,
     vps: (signal) => transport.readJson(request("/vps", undefined, signal)) as Promise<CloudVps>,
     vpsAction: (input) => transport.readJson(request("/vps", input)) as Promise<CloudVps | { code: string; expiresAt: number; command: string } | { ok: true }>,
     automations: (input) => transport.readJson(request("/automations", input)) as Promise<CloudAutomationResponse>,
@@ -829,7 +817,6 @@ export function createCloudroomArea({ transport }: CreateSdkAreaArgs): Cloudroom
     director: (input) => transport.readJson(request("/director", input)),
     gpu: (input) => transport.readJson(request("/gpu", input)),
     inference: () => transport.readJson(request("/inference", {})),
-    uncensored: (input = {}) => transport.readJson(request("/uncensored", input)) as Promise<CloudroomUncensoredStatus>,
     localModels: (signal) => transport.readJson(transport.fetch(`${transport.baseUrl}/api/v1/cloudroom/local-models`, { signal })) as Promise<LocalModelsSnapshot>,
     localModelDownloads: (signal) => transport.readJson(transport.fetch(`${transport.baseUrl}/api/v1/cloudroom/local-models/downloads`, { signal })) as Promise<LocalModelDownloadSnapshot[]>,
     downloadLocalModel: (input) => transport.readJson(transport.fetch(`${transport.baseUrl}/api/v1/cloudroom/local-models/download`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "download", ...input }) })) as Promise<LocalModelDownloadSnapshot[]>,

@@ -76,6 +76,11 @@ export interface UsageStoreSnapshot {
 const CARD_MAX_AGE_MS = 2 * 60_000;
 const FOCUS_MAX_AGE_MS = 5 * 60_000;
 const BACKGROUND_REFRESH_MS = 5 * 60_000;
+// Until the session's first snapshot lands, retry on a short cadence: a
+// slow first read (dead local provider probes) must not leave the card
+// empty for a whole background interval.
+const FIRST_DATA_RETRY_MS = 15_000;
+const FIRST_DATA_MAX_RETRIES = 10;
 const storeListeners = new Set<() => void>();
 let storeSnapshot: UsageStoreSnapshot = {
   data: null,
@@ -99,6 +104,12 @@ function subscribeStore(listener: () => void): () => void {
 
 function getStoreSnapshot(): UsageStoreSnapshot {
   return storeSnapshot;
+}
+
+function snapshotHasReportedUsage(snapshot: UsageSnapshot): boolean {
+  return snapshot.machines.some((machine) =>
+    hasReportedUsage(machine.providers),
+  );
 }
 
 function rpcErrorMessage(body: unknown): string | null {
@@ -148,11 +159,34 @@ function refreshUsage({
           rpcErrorMessage(body) ?? "Provider usage could not be loaded.",
         );
       }
-      updateStore({
-        data: parsed.data.result,
-        error: null,
-        isRefreshing: activeRefreshCount > 1,
-      });
+      // War Room (Item 0, connection-drop resilience): a refresh that
+      // "succeeds" with a snapshot listing no machines at all — the
+      // server's inventory momentarily empty during a connection blip —
+      // must not discard the last-good snapshot on screen. Keep the old
+      // data and surface the same refresh-failed state a failed request
+      // produces; the next refresh that lists machines again replaces
+      // it. The guard is deliberately narrow: a snapshot that lists
+      // machines but reports no usage for them is a real answer (an
+      // account signed out, a source emptied) and lands as before. (A
+      // first load has nothing to protect, so an empty first snapshot
+      // still lands and renders its empty state.)
+      if (
+        storeSnapshot.data !== null &&
+        snapshotHasReportedUsage(storeSnapshot.data) &&
+        parsed.data.result.machines.length === 0
+      ) {
+        updateStore({
+          ...storeSnapshot,
+          error: "Couldn’t refresh usage.",
+          isRefreshing: activeRefreshCount > 1,
+        });
+      } else {
+        updateStore({
+          data: parsed.data.result,
+          error: null,
+          isRefreshing: activeRefreshCount > 1,
+        });
+      }
     } catch (cause) {
       if (signal?.aborted === true) {
         return;
@@ -321,16 +355,6 @@ function PlanUsage({ plan }: { plan: PlanSummary }) {
         <span className="min-w-0 flex-1 truncate text-subtle-foreground">
           {plan.plan}
         </span>
-        {/* Every plan can buy extra credits or upgrade on the billing page (ADR 20261112-235440). */}
-        <UrlLink
-          href={BILLING_URL}
-          target="_blank"
-          rel="noreferrer"
-          onClick={() => { lastPlanAt = 0; }}
-          className="ml-auto shrink-0 border border-primary/60 px-1.5 leading-5 text-primary-text no-underline hover:bg-primary/10"
-        >
-          + buy more
-        </UrlLink>
       </h2>
       {plan.meters.map((meter, index) => (
         <p
@@ -909,7 +933,6 @@ const PLAN_REUSE_MS = 60_000;
 const MONO_CLASS = "font-mono text-[10.5px] leading-[1.75]";
 const CARD_HEADER_CLASS =
   "mx-1.5 flex h-9 min-w-0 shrink-0 items-center gap-1 border-b border-sidebar-border pr-1 font-mono text-[10.5px] text-subtle-foreground";
-const BILLING_URL = "https://www.cloudroom.dev/billing?from=usage_panel";
 
 function usePlanSummary(): [PlanSummary | null, () => void] {
   const [plan, setPlan] = useState(lastPlan);
@@ -1248,11 +1271,18 @@ export default definePluginApp((app) => {
       let timer: number | null = null;
       let hiddenAt = document.visibilityState === "hidden" ? Date.now() : null;
       let blurredAt: number | null = null;
+      let firstDataRetries = 0;
       const scheduleSafetyRefresh = () => {
         if (timer !== null) window.clearTimeout(timer);
         timer = null;
         if (signal.aborted) return;
-        timer = window.setTimeout(runSafetyRefresh, BACKGROUND_REFRESH_MS);
+        const waitingForFirstData =
+          storeSnapshot.data === null &&
+          firstDataRetries < FIRST_DATA_MAX_RETRIES;
+        timer = window.setTimeout(
+          runSafetyRefresh,
+          waitingForFirstData ? FIRST_DATA_RETRY_MS : BACKGROUND_REFRESH_MS,
+        );
       };
       const reconcile = async (maxAgeMs: number) => {
         if (storeSnapshot.data === null)
@@ -1269,6 +1299,8 @@ export default definePluginApp((app) => {
           await refreshUsage({ force: false, machineIds, maxAgeMs, signal });
       };
       const runSafetyRefresh = () => {
+        if (storeSnapshot.data === null) firstDataRetries += 1;
+        else firstDataRetries = 0;
         void reconcile(BACKGROUND_REFRESH_MS);
         scheduleSafetyRefresh();
       };

@@ -259,6 +259,12 @@ export function startCrashReports(dataDir: string, version: string, isQuitting: 
   process.on("exit", clearRunningFile);
 }
 
+/** One log-ready line of recent memory, for the recovery controller's exit log. */
+export function crashMemorySummary(): string {
+  const context = crashMemoryContext();
+  return `rendererMB=${context.renderer_mb ?? "?"} gpuMB=${context.gpu_mb ?? "?"} renderers=${context.renderer_count ?? "?"} freeMB=${context.free_mem_mb} uptimeS=${context.uptime_s ?? "?"}`;
+}
+
 /** App windows only (main.ts's window factory), not the log viewer or dialogs. */
 export function watchWindowCrashes(window: BrowserWindow, log?: (message: string) => void): void {
   // A frozen window. The main process fires these, so a frozen main process itself stays "unknown".
@@ -272,6 +278,7 @@ export function watchWindowCrashes(window: BrowserWindow, log?: (message: string
   };
   window.webContents.on("render-process-gone", (_event, details) => {
     clearUnresponsive(false);
+    log?.(`[desktop-crash] window ${id} renderer gone reason=${details.reason} exitCode=${details.exitCode} ${crashMemorySummary()}`);
     if (details.reason !== "clean-exit") saveCrash({ what: "window", reason: details.reason, exit_code: details.exitCode, ...crashMemoryContext() });
   });
   window.on("unresponsive", () => {

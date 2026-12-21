@@ -28,12 +28,13 @@ export class AiServiceCallError extends ApiError {
     code: ExperimentalAiServiceErrorCode,
     message: string,
   ) {
-    super(
-      502,
-      AI_SERVICE_ERROR_CODES[code],
-      message,
-      TRANSIENT_CODES.has(code),
-    );
+    // 502 because the server answered and a provider behind it didn't; the
+    // service id rides along so the app can name who needs sign-in instead
+    // of showing the provider's raw text or blaming the server.
+    super(502, AI_SERVICE_ERROR_CODES[code], message, {
+      details: { serviceId },
+      retryable: TRANSIENT_CODES.has(code),
+    });
     this.name = "AiServiceCallError";
     this.serviceId = serviceId;
     this.code = code;

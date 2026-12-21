@@ -1241,6 +1241,7 @@ function repairBranchLocalQueuedGroupingBeforeInitialThreadSections(
 const STAGED_CONNECT_MACHINE_ID_COLUMN = "_bb_connect_machine_id_pending";
 const STAGED_THREAD_STORAGE_DELETED_AT_COLUMN =
   "_bb_thread_storage_deleted_at_pending";
+const STAGED_APP_THEME_FONT_COLUMN = "_bb_app_theme_font_pending";
 
 function stageExistingConnectMachineIdColumn(
   db: DbConnection,
@@ -1321,6 +1322,50 @@ function restoreStagedThreadStorageDeletedAtColumn(db: DbConnection): void {
   db.$client.exec(
     `UPDATE threads SET storage_deleted_at = ${STAGED_THREAD_STORAGE_DELETED_AT_COLUMN};
      ALTER TABLE threads DROP COLUMN ${STAGED_THREAD_STORAGE_DELETED_AT_COLUMN};`,
+  );
+}
+
+// War Room tweak #31: same staging treatment as the columns above, for the
+// app_theme.font column added by 0145_app_theme_font. A rewind that clears
+// 0145's journal row without dropping the column would otherwise make the
+// re-run ALTER fail with "duplicate column name".
+function stageExistingAppThemeFontColumn(
+  db: DbConnection,
+  migrationsFolder: string,
+): boolean {
+  if (
+    !tableExists(db, "__drizzle_migrations") ||
+    !tableExists(db, "app_theme") ||
+    !columnExists(db, "app_theme", "font")
+  ) {
+    return false;
+  }
+  const migration = requireExpectedAppliedMigration(
+    readExpectedAppliedMigrations(migrationsFolder),
+    "0145_app_theme_font",
+  );
+  if (readAppliedMigrationCreatedAts(db).has(migration.createdAt)) {
+    return false;
+  }
+  db.$client.exec(
+    `ALTER TABLE app_theme RENAME COLUMN font TO ${STAGED_APP_THEME_FONT_COLUMN}`,
+  );
+  return true;
+}
+
+function restoreStagedAppThemeFontColumn(db: DbConnection): void {
+  if (!columnExists(db, "app_theme", STAGED_APP_THEME_FONT_COLUMN)) {
+    return;
+  }
+  if (!columnExists(db, "app_theme", "font")) {
+    db.$client.exec(
+      `ALTER TABLE app_theme RENAME COLUMN ${STAGED_APP_THEME_FONT_COLUMN} TO font`,
+    );
+    return;
+  }
+  db.$client.exec(
+    `UPDATE app_theme SET font = ${STAGED_APP_THEME_FONT_COLUMN};
+     ALTER TABLE app_theme DROP COLUMN ${STAGED_APP_THEME_FONT_COLUMN};`,
   );
 }
 
@@ -1563,12 +1608,17 @@ export function migrate(db: DbConnection, options: MigrateOptions = {}): void {
     );
     const stagedThreadStorageDeletedAt =
       stageExistingThreadStorageDeletedAtColumn(db, migrationsFolder);
+    const stagedAppThemeFont = stageExistingAppThemeFontColumn(
+      db,
+      migrationsFolder,
+    );
     try {
       drizzleMigrate(db, { migrationsFolder });
     } finally {
       if (stagedConnectMachineId) restoreStagedConnectMachineIdColumn(db);
       if (stagedThreadStorageDeletedAt)
         restoreStagedThreadStorageDeletedAtColumn(db);
+      if (stagedAppThemeFont) restoreStagedAppThemeFontColumn(db);
     }
     applyReorderedCleanupMigrations(db, migrationsFolder);
     applyQueuedMessageGroupingSchema(db);

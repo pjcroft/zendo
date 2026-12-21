@@ -27,6 +27,9 @@ import { registerTerminalRoutes } from "./routes/terminals.js";
 import { installCloudroomRoutes } from "./services/cloudroom/routes.js";
 import { registerThreadRoutes } from "./routes/threads/index.js";
 import { registerQueueRoutes } from "./routes/queue.js";
+import { registerLinkedFolderRoutes } from "./routes/linked-folder.js";
+import { registerAddFolderRoutes } from "./routes/add-folder.js";
+import { registerMountedDriveRoutes } from "./routes/mounted-drive.js";
 import { registerPluginRoutes } from "./routes/plugins.js";
 import { registerPluginCatalogRoutes } from "./routes/plugin-catalog.js";
 import { registerSkillsRegistryRoutes } from "./routes/skills-registry.js";
@@ -73,11 +76,9 @@ import {
 } from "./internal/auth.js";
 import {
   captureTrustedRemoteAddress,
-  getGateAuthKind,
   resolveRequestAppSurface,
 } from "./request-context.js";
 import { enforceMachineAccessGuard } from "./machine-access-guard.js";
-import { notePhoneUse } from "./services/cloudroom/activation.js";
 import { startWindowsSetupToken } from "./services/cloudroom/claude-token.js";
 import { runEventLoopWork } from "./services/system/event-loop-work.js";
 import { runWithTelemetryAppSurface } from "./services/system/telemetry.js";
@@ -465,7 +466,6 @@ export function createApp(
     captureTrustedRemoteAddress(context);
     captureCallerTrust(context, deps.callerProofs);
     enforceMachineAccessGuard(deps, context);
-    if (getGateAuthKind(context) === "session") void notePhoneUse(deps).catch(() => {});
     return runWithTelemetryAppSurface(resolveRequestAppSurface(context), next);
   });
   app.use("*", async (context, next) => {
@@ -765,6 +765,9 @@ export function createApp(
     db: deps.db,
     appVersion: roomCompatAppVersion(deps.config.appVersion),
     marketplaceUrl: deps.config.marketplaceUrl,
+    // War Room tweak #12: bb-community is snapshot-only (empty) — the app
+    // server must never pull the third-party catalogue from cloudroom.dev.
+    curatedMarketplaceSnapshotOnly: true,
     dataDir: deps.config.dataDir,
     plugins: pluginService,
     notifyCatalogChanged: () => deps.hub.notifySystem(["plugins-changed"]),
@@ -784,6 +787,9 @@ export function createApp(
   registerEnvironmentRoutes(publicApi, deps);
   registerThreadRoutes(publicApi, deps);
   registerQueueRoutes(publicApi, deps);
+  registerLinkedFolderRoutes(publicApi, deps);
+  registerAddFolderRoutes(publicApi, deps);
+  registerMountedDriveRoutes(publicApi, deps);
   registerSystemRoutes(publicApi, deps, pluginService);
   registerUiPreferenceRoutes(publicApi, deps);
   registerPluginCatalogRoutes(publicApi, pluginCatalogService);

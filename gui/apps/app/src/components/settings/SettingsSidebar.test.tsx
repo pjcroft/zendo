@@ -15,7 +15,6 @@ import { SettingsSidebarContent } from "./SettingsSidebar";
 const pluginEntries = [
   "accounts",
   "cloudroom-guide",
-  "connect",
   "custom-instructions",
   "keep-awake",
   "linear",
@@ -83,12 +82,11 @@ describe("SettingsSidebarContent navigation", () => {
   it("shows one flat row per group", () => {
     renderSidebar();
     expect(rowLabels()).toEqual([
-      "Account",
+      "Analytics",
       "General",
       "Agents",
       "Prompts",
       "Cloud",
-      "Machines",
       "Projects",
       "Appearance",
       "Keyboard",
@@ -103,7 +101,20 @@ describe("SettingsSidebarContent navigation", () => {
   });
 
   it("puts every built-in settings page in exactly one group", () => {
+    // War Room tweaks #3/#11/#13: these pages are intentionally in no nav
+    // group — they stay reachable by direct route only (machines and
+    // cloud-environment since #3/#11; account since #13 took the Account
+    // tab out of the nav. Build 65 deleted leaderboard and referrals
+    // outright, so they are not sections at all any more).
+    const directRouteOnly = new Set([
+      "machines",
+      "cloud-environment",
+      "account",
+    ]);
+    expect(SETTINGS_NAV_SECTIONS.map((s) => s.id)).not.toContain("leaderboard");
+    expect(SETTINGS_NAV_SECTIONS.map((s) => s.id)).not.toContain("referrals");
     for (const section of SETTINGS_NAV_SECTIONS) {
+      if (directRouteOnly.has(section.id)) continue;
       const owners = SETTINGS_NAV_GROUPS.filter((group) =>
         group.members.some(
           (member) => member.kind === "section" && member.id === section.id,
@@ -143,7 +154,7 @@ describe("SettingsSidebarContent navigation", () => {
     expect(resultLabels()[0]).toBe("ThemeAppearance");
     fireEvent.change(search, { target: { value: "how to disable telemetry" } });
     expect(resultLabels()).toEqual([
-      "Share usage data and setup errorsGeneral › Privacy & diagnostics",
+      "Usage data stays hereGeneral › Privacy & diagnostics",
     ]);
     fireEvent.change(search, { target: { value: "archived" } });
     fireEvent.keyDown(search, { key: "Enter" });

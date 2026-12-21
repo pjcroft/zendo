@@ -184,13 +184,25 @@ export function createLocalCallerAuth(args: {
       details: HeaderDetails,
       callback: (response: { requestHeaders: Record<string, string> }) => void,
     ): void {
+      // Electron expects exactly one callback invocation per request. The
+      // .then/.catch pair below is mutually exclusive by construction, but
+      // if the callback itself throws inside .then, .catch would invoke it
+      // a second time — guard against that.
+      let called = false;
+      const done = (response: {
+        requestHeaders: Record<string, string>;
+      }): void => {
+        if (called) return;
+        called = true;
+        callback(response);
+      };
       const target =
         details.webContentsId !== undefined &&
         args.isAppWebContents(details.webContentsId)
           ? callerTokenTarget(details.url, origins)
           : null;
       if (target === null) {
-        callback({ requestHeaders: details.requestHeaders });
+        done({ requestHeaders: details.requestHeaders });
         return;
       }
       // A human click is only the app's own page asking the server: never a frame
@@ -205,24 +217,32 @@ export function createLocalCallerAuth(args: {
       } catch {
         ownPage = false;
       }
-      void tokenFor(target).then((token) => {
-        const requestHeaders: Record<string, string> = {};
-        for (const [name, value] of Object.entries(details.requestHeaders)) {
-          const lower = name.toLowerCase();
-          if (lower !== CALLER_TOKEN_HEADER && lower !== HUMAN_CLICK_HEADER) {
-            requestHeaders[name] = value;
+      void tokenFor(target)
+        .then((token) => {
+          const requestHeaders: Record<string, string> = {};
+          for (const [name, value] of Object.entries(details.requestHeaders)) {
+            const lower = name.toLowerCase();
+            if (lower !== CALLER_TOKEN_HEADER && lower !== HUMAN_CLICK_HEADER) {
+              requestHeaders[name] = value;
+            }
           }
-        }
-        if (token !== null) requestHeaders[CALLER_TOKEN_HEADER] = token;
-        const click = ownPage
-          ? args.signHumanClick?.(
-              details.method ?? "GET",
-              serverPath(details.url),
-            )
-          : null;
-        if (click) requestHeaders[HUMAN_CLICK_HEADER] = click;
-        callback({ requestHeaders });
-      });
+          if (token !== null) requestHeaders[CALLER_TOKEN_HEADER] = token;
+          const click = ownPage
+            ? args.signHumanClick?.(
+                details.method ?? "GET",
+                serverPath(details.url),
+              )
+            : null;
+          if (click) requestHeaders[HUMAN_CLICK_HEADER] = click;
+          done({ requestHeaders });
+        })
+        .catch(() => {
+          // A rejected token promise must never leave the request pending:
+          // Electron waits for this callback before sending anything, so
+          // without it the request (e.g. a plugin bundle import) hangs
+          // forever. Send the request unsigned instead.
+          done({ requestHeaders: details.requestHeaders });
+        });
     },
     completed(details: CompletedDetails): void {
       const status = headerValue(
@@ -267,7 +287,10 @@ export function createLocalCallerAuth(args: {
           lastReloadAt = Date.now();
           args.reloadAppWindows();
         }
-      })();
+        // A rejecting tokenFor/renewCallerToken in this fire-and-forget
+        // renewal must not surface as an unhandled rejection — there is
+        // nothing to recover with here; the next 401 retries the renewal.
+      })().catch(() => {});
     },
   };
 }

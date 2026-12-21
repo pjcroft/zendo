@@ -93,6 +93,9 @@ pub(super) struct Process {
     pid: u32,
     group: Option<Arc<linux::Workload>>,
     stderr_tail: Arc<Mutex<ExitDetails>>,
+    /// Granted boundary folders that weren't there at launch, so the pill can name them for
+    /// as long as this process runs — a NAS that comes back mid-thread isn't in its ruleset.
+    boundary_skipped: Vec<std::path::PathBuf>,
 }
 
 async fn write(input: &mut tokio::process::ChildStdin, value: &Value) -> io::Result<()> {
@@ -108,13 +111,57 @@ impl Process {
         config: &Config,
         mut command: Command,
         mut adapter: Box<dyn Adapter>,
+        harness_home: Option<&std::path::Path>,
     ) -> io::Result<(Self, mpsc::Receiver<Event>)> {
+        // The thread's edit boundary, when it has one. A sandbox deployment gives its agents
+        // sudo and treats the sandbox as the boundary, and Landlock needs no_new_privs, so the
+        // two don't combine; the boundary endpoint says so rather than claiming enforcement.
+        // A kernel without Landlock launches unbounded for the same reason — the endpoint and
+        // the pill report it — but a ruleset that fails to build or apply fails the launch.
+        if let Some(plan) = &config.boundary {
+            command.env(
+                "ZENDO_GUARD_CONTEXT",
+                plan.guard_context(&config.repository, &config.account_home).to_string(),
+            );
+        }
+        let mut boundary_skipped = Vec::new();
         let group = config
             .storage
             .as_ref()
             .map(|policy| {
+                let prepared = match &config.boundary {
+                    Some(plan)
+                        if plan.boundary.bounded()
+                            && !policy.agent_sudo
+                            && crate::boundary::landlock_abi().is_ok() =>
+                    {
+                        let prepared = crate::boundary::prepare(
+                            plan,
+                            &config.repository,
+                            &config.account_home,
+                            &policy.cache_dir,
+                            harness_home,
+                            policy.agent_uid,
+                        )?;
+                        if !prepared.skipped.is_empty() {
+                            eprintln!(
+                                "zendo boundary: folders not present to grant: {:?}",
+                                prepared.skipped
+                            );
+                        }
+                        boundary_skipped = prepared
+                            .skipped
+                            .iter()
+                            .filter(|folder| plan.boundary.folders.contains(folder))
+                            .cloned()
+                            .collect();
+                        command.env("TMPDIR", &plan.scratch);
+                        Some(prepared)
+                    }
+                    _ => None,
+                };
                 let group = Arc::new(linux::Workload::create(policy)?);
-                group.attach(&mut command, policy)?;
+                group.attach_bounded(&mut command, policy, prepared)?;
                 command.env("npm_config_cache", policy.cache_dir.join("npm"));
                 Ok::<_, io::Error>(group)
             })
@@ -301,6 +348,7 @@ impl Process {
                 pid,
                 group,
                 stderr_tail,
+                boundary_skipped,
             },
             incoming,
         ))
@@ -308,6 +356,9 @@ impl Process {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    pub fn boundary_skipped(&self) -> Vec<std::path::PathBuf> {
+        self.boundary_skipped.clone()
     }
     pub(super) fn stderr_tail(&self) -> String {
         String::from_utf8_lossy(&self.stderr_tail.lock().unwrap().stderr).into_owned()

@@ -76,6 +76,38 @@ function applyActiveList(entries: readonly ActiveThreadEntry[]): void {
   }
 }
 
+// Build 56: every plugins-changed broadcast used to fire a getActive RPC
+// at once, uncoalesced — one of the ways a broadcast loop turned into
+// connection pressure. Refreshes now coalesce into one trailing call, at
+// most one in flight, and a trigger landing mid-call earns exactly one
+// follow-up.
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshInFlight = false;
+let refreshAgain = false;
+let refreshClearOnFailure = false;
+
+function scheduleRefreshActive(clearOnFailure: boolean): void {
+  refreshClearOnFailure ||= clearOnFailure;
+  if (refreshInFlight) {
+    refreshAgain = true;
+    return;
+  }
+  if (refreshTimer !== null) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refreshInFlight = true;
+    const clear = refreshClearOnFailure;
+    refreshClearOnFailure = false;
+    void refreshActive(clear).finally(() => {
+      refreshInFlight = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        scheduleRefreshActive(false);
+      }
+    });
+  }, 500);
+}
+
 async function refreshActive(clearOnFailure: boolean): Promise<void> {
   if (typeof fetch !== "function") return;
   const requestVersion = ++version;
@@ -103,14 +135,14 @@ function ensureTransport(): void {
     applyActiveList(entries);
   });
   const offConnected = wsManager.onConnected(() => {
-    void refreshActive(true);
+    scheduleRefreshActive(true);
   });
   const offChanged = wsManager.onChanged((message) => {
     if (
       message.entity === "system" &&
       message.changes.includes("plugins-changed")
     ) {
-      void refreshActive(true);
+      scheduleRefreshActive(true);
     }
   });
   detachTransport = () => {

@@ -3,7 +3,10 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "@cloudroom/shared-ui/tooltip";
 import { afterEach, describe, expect, it } from "vitest";
-import { VoiceInputSettingsSectionContent } from "./VoiceInputSettingsSection";
+import {
+  TranscriptionServiceSection,
+  VoiceInputSettingsSectionContent,
+} from "./VoiceInputSettingsSection";
 
 const devices = [
   { deviceId: "macbook-mic", label: "MacBook Pro Microphone" },
@@ -36,6 +39,19 @@ describe("VoiceInputSettingsSectionContent", () => {
     const sectionHeader = refreshAction.parentElement?.parentElement;
     expect(sectionHeader?.classList.contains("flex-row")).toBe(true);
     expect(sectionHeader?.classList.contains("flex-col")).toBe(false);
+  });
+
+  it("offers the transcription engine picker, defaulting to This Mac with the endpoint fields hidden", () => {
+    render(<TranscriptionServiceSection />);
+
+    const enginePicker = screen.getByLabelText("Transcription engine");
+    expect(enginePicker.textContent).toContain("This Mac (built-in)");
+    expect(
+      screen.getByText(/transcribed on this Mac by the bundled Whisper engine/),
+    ).toBeDefined();
+    // Endpoint + model fields render only for the Custom endpoint engine.
+    expect(screen.queryByLabelText("Transcription endpoint")).toBeNull();
+    expect(screen.queryByLabelText("Transcription model")).toBeNull();
   });
 
   it("keeps a stale selected microphone visible as unavailable", () => {

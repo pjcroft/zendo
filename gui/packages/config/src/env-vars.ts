@@ -269,7 +269,7 @@ function parseDoNotTrackEnvValue(args: EnvVarParseArgs): boolean {
 
 export const ROOM_TELEMETRY_ENV = defineEnvVar<boolean>({
   description:
-    "Usage telemetry and setup diagnostics (app starts, thread and message counts, Local token totals, active minutes, plugin installs, and scrubbed errors). Set to false to opt out (or use CLOUDROOM_TELEMETRY=false or DO_NOT_TRACK=1).",
+    "Dead since Zendo build 65, which deleted the telemetry sender at the source. Parsed only so an old environment still starts; no value turns anything on.",
   name: "ROOM_TELEMETRY",
   legacyName: "BB_TELEMETRY",
   parse: parseBooleanEnvValue,
@@ -277,7 +277,7 @@ export const ROOM_TELEMETRY_ENV = defineEnvVar<boolean>({
 
 export const CLOUDROOM_TELEMETRY_ENV = defineEnvVar<boolean>({
   description:
-    "Alias for ROOM_TELEMETRY. Set to false to opt out of usage telemetry and setup diagnostics.",
+    "Dead alias for ROOM_TELEMETRY (build 65). Telemetry does not exist in Zendo.",
   name: "CLOUDROOM_TELEMETRY",
   parse: parseBooleanEnvValue,
 });
@@ -382,7 +382,7 @@ export const DEFAULT_ROOM_APP_URL = "";
 export const DEFAULT_ROOM_SERVER_BIND_HOST: ServerBindHost = ROOM_LOOPBACK_HOST;
 export const DEFAULT_ROOM_EXTERNAL_URL = "";
 export const DEFAULT_OPENAI_API_KEY = "";
-export const DEFAULT_ROOM_TELEMETRY = true;
+export const DEFAULT_ROOM_TELEMETRY = false; // Build 65: and true would not matter, since nothing reads it into a sender.
 export const DEFAULT_ROOM_DEV_APP_HOST = "";
 export const DEFAULT_ROOM_MARKETPLACE_URL =
   "https://www.cloudroom.dev/marketplace/v2/marketplace.json";

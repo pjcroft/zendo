@@ -52,7 +52,7 @@ async fn projects(
     let Some(api) = &m.history.api else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Projects are listed through Cloudroom's website, which this Cloudroom doesn't use.",
+            "Projects are listed through Zendo's website, which this Zendo doesn't use.",
         ));
     };
     let ask = [(
@@ -63,7 +63,7 @@ async fn projects(
         Err(super::history::ApiError::Status(404, _)) => {
             return Err(fail(
                 StatusCode::BAD_GATEWAY,
-                "Cloudroom's website can't list projects yet. Try again after it updates.",
+                "Zendo's website can't list projects yet. Try again after it updates.",
             ));
         }
         answer => answer.map_err(|error| website_failure(error, "list the user's projects"))?,
@@ -237,7 +237,7 @@ pub const LOCAL_ONLY: [&str; 16] = [
 /// Where a command the Cloud CLI lacks does run.
 pub fn on_computer(command: &str) -> String {
     format!(
-        "Cloud threads have no `room-cli {command}`. It runs in the Cloudroom app on the user's computer: room-cli mac run '~/.local/bin/room-cli {command} ...' (or plain `room-cli` on Windows; see the room-cli and user-computer skills)."
+        "Cloud threads have no `room-cli {command}`. It runs in the Zendo app on the user's computer: room-cli mac run '~/.local/bin/room-cli {command} ...' (or plain `room-cli` on Windows; see the room-cli and user-computer skills)."
     )
 }
 

@@ -760,3 +760,33 @@ test("replay stops past its limits, and a record with too many values is read pa
   }
   assert.deepEqual(records, [[1, "oversized"], [2, "native"]]);
 });
+
+test("listSessions passes generation, tombstones and storage through, and older cores stay clean", async (t) => {
+  let body: unknown;
+  const service = await fixture((_req, res) => sendJson(res, body));
+  t.after(() => service.close());
+  // The exact contract shape the Core sends, including a session deleted but not yet compacted: it's in
+  // `tombstones` and absent from `sessions`, and the client must not lose either fact.
+  body = {
+    total: 1,
+    sessions: [{ session_id: "cr_keep", harness: "claude-code", state: "sleeping" }],
+    thread_sync: true,
+    generation: "g_79a3775e771cc462b78c4ecf",
+    tombstones: [{ session_id: "cr_dead", deleted_at_ms: 1797543080240 }, { session_id: "cr_child", deleted_at_ms: 1797543080240 }],
+    storage: { live: 1, archived: 0, tombstones: 2, journal_bytes: 75497472, test: 3, pending_purge: 2, records: 21921 },
+  };
+  assert.deepEqual(await service.client.listSessions(), body);
+  // A Core from before real delete: none of the three, and nothing invented in their place.
+  body = { total: 1, sessions: [{ session_id: "cr_keep" }], thread_sync: true };
+  const older = await service.client.listSessions();
+  assert.deepEqual(older, body);
+  assert.equal("generation" in older || "tombstones" in older || "storage" in older, false);
+  // Malformed real-delete fields are a broken Core, not something sync should guess at.
+  for (body of [
+    { total: 0, sessions: [], generation: 7 },
+    { total: 0, sessions: [], tombstones: [{ session_id: "x" }] },
+    { total: 0, sessions: [], storage: { live: 1 } },
+  ]) {
+    await assert.rejects(service.client.listSessions(), CloudroomError);
+  }
+});

@@ -9,7 +9,6 @@ import type { Thread, ThreadStatus } from "@cloudroom/domain";
 import type { AppDeps } from "../../types.js";
 import { throwParentThreadInvalid } from "../lib/lifecycle-api-errors.js";
 
-import { teleportBlocked } from "../cloudroom/store.js";
 import { ApiError } from "../../errors.js";
 
 export const MAX_THREAD_HIERARCHY_DEPTH = 6;
@@ -161,7 +160,6 @@ export function canThreadSpawnChild(
   deps: Pick<AppDeps, "db">,
   args: CanThreadSpawnChildArgs,
 ): boolean {
-  if (teleportBlocked(deps.db, args.thread.id)) return false;
   const depth = resolveParentDepth(deps, {
     parentThread: args.thread,
   });
@@ -173,7 +171,7 @@ export function assertValidParentThread(
   args: AssertValidParentThreadArgs,
 ): Thread {
   const parentThread = getThread(deps.db, args.parentThreadId);
-  if (teleportBlocked(deps.db, args.parentThreadId) || (parentThread?.executionTarget === "cloud" && !args.cloudChild)) throw new ApiError(409, "teleport_in_progress", "Local children cannot start during or after Teleport.");
+  if (parentThread?.executionTarget === "cloud" && !args.cloudChild) throw new ApiError(409, "cloud_thread", "Local children cannot start under a server thread.");
   if (parentThread === null) {
     throwParentThreadInvalid("not_found");
   }

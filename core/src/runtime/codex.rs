@@ -103,6 +103,7 @@ pub(super) async fn start(handle: &Handle, fork: Option<&super::Fork>) -> io::Re
         params["config"] = json!({"model_reasoning_effort":reasoning});
     }
     plain_chat(handle, &mut params);
+    super::browser_tool::offer_codex(&mut params);
     if let Some(turn) = fork.and_then(|f| f.last_turn_id.as_ref()) {
         params["lastTurnId"] = json!(turn);
     }

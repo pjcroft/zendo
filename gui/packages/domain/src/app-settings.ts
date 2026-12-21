@@ -27,7 +27,9 @@ export const appSettingsSchema = z
     telemetryEnabled: z.boolean(),
     commandGuardEnabled: z.boolean().default(true),
     systemPromptEnabled: z.boolean().default(true),
-    bugReportsEnabled: z.boolean().default(true),
+    // War Room tweak #3: agent feedback reports go to the upstream maker;
+    // default off (the Settings toggle is hidden too — see SettingsView).
+    bugReportsEnabled: z.boolean().default(false),
     macCommandReviewEnabled: z.boolean().default(true),
     agentQuestionsEnabled: z.boolean().default(true),
     stripAiCoAuthorsEnabled: z.boolean().default(true),
@@ -64,7 +66,7 @@ export const defaultAppSettings: AppSettings = {
   telemetryEnabled: true,
   commandGuardEnabled: true,
   systemPromptEnabled: true,
-  bugReportsEnabled: true,
+  bugReportsEnabled: false,
   macCommandReviewEnabled: true,
   agentQuestionsEnabled: true,
   stripAiCoAuthorsEnabled: true,

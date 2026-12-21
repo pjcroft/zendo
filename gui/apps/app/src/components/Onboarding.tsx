@@ -24,6 +24,8 @@ import { useOpenAtLoginSetting } from "@/hooks/useDesktopUpdateInfo";
 import { usePreferredTheme, type Theme } from "@/hooks/useTheme";
 import { GitForWindowsBanner } from "@/components/layout/DesktopUpdateBanner";
 import { usePathPickerHost } from "@/hooks/useLocalPathPicker";
+import { checkMountedDrive, createGrantServerProject, grantProjectName, grantProjectNote } from "@/components/dialogs/MountedDriveGuard";
+import { invalidateProjectListQueries } from "@/hooks/cache-owners/mutation-cache-effects";
 import { useQuickCreateProjectController } from "@/hooks/useQuickCreateProject";
 import { usePromptBoxProviderPreference } from "@/hooks/thread-creation-options/persisted-selection-fields";
 import { booleanLocalStorage } from "@/lib/browser-storage";
@@ -234,7 +236,7 @@ function Setup({ signedOut, fresh, close: closeSetup }: { signedOut: boolean; fr
   if (progress.checking) return null;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Set up Cloudroom" style={PALETTE[theme]} className="fixed inset-0 z-50 flex flex-col bg-(--ob-bg) text-(--ob-ink) duration-300 animate-in fade-in-0">
+    <div role="dialog" aria-modal="true" aria-label="Set up Zendo" style={PALETTE[theme]} className="fixed inset-0 z-50 flex flex-col bg-(--ob-bg) text-(--ob-ink) duration-300 animate-in fade-in-0">
       <div className={cn("h-10 shrink-0 border-b border-(--ob-line) bg-(--ob-rail)", MACOS_WINDOW_DRAG_CLASS)} />
       <GitForWindowsBanner pinned={false} />
       <div className="flex min-h-0 flex-1">
@@ -319,7 +321,7 @@ function Setup({ signedOut, fresh, close: closeSetup }: { signedOut: boolean; fr
 function SharingNote({ className }: { className: string }) {
   const config = useSystemConfig().data;
   if (config?.telemetryAllowed === false || config?.generalSettings.telemetryEnabled !== true) return null;
-  return <p className={cn("text-[12px] leading-relaxed text-(--ob-muted)", className)}>Cloudroom shares usage stats, never your prompts, code, or files. Turn it off in Settings.</p>;
+  return <p className={cn("text-[12px] leading-relaxed text-(--ob-muted)", className)}>Zendo shares usage stats, never your prompts, code, or files. Turn it off in Settings.</p>;
 }
 
 function useSetDefaultAgent() {
@@ -469,7 +471,7 @@ function AccountStep({ email, signingIn, error, next, fresh, skip }: { email: st
   }, [offered, busy, group, left, setGroup, setLeft]);
   return (
     <>
-      <Heading lead="Sign in to" mark="Cloudroom" />
+      <Heading lead="Sign in to" mark="Zendo" />
       {email ? (
         <div className="mt-8 flex items-center gap-5">
           <Cta onClick={next}>Continue <Icon name="ArrowRight" aria-hidden /></Cta>
@@ -983,6 +985,7 @@ function ProjectStep({ close, added, setAdded, imported, setImported }: {
   setImported: (value: boolean) => void;
 }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const createProject = useCreateProject();
   const setProjectId = useSetRootComposeProjectId();
   const quickCreate = useQuickCreateProjectController();
@@ -1002,6 +1005,24 @@ function ProjectStep({ close, added, setAdded, imported, setImported }: {
     mutationFn: async (path?: string) => {
       const folder = path ?? (hostId && clientHostId ? (await sdk.hosts.pickFolder({ hostId, clientHostId })).path : null);
       if (!folder || !hostId) return null;
+      // A share under /Volumes isn't a first project; the guard offers
+      // the server's grant instead, the same as every other picker.
+      const decision = await checkMountedDrive(folder, {
+        serverFolder: "accept",
+        grantLabel: "Make a server project instead",
+        grantNote: "Zendo can make a small project on the server for this instead of linking the share, and it will remember the grant folder — every thread in it starts with that folder in its boundary.",
+      });
+      if (decision.action === "cancel") return null;
+      if (decision.action === "server-project") {
+        invalidateProjectListQueries({ queryClient });
+        return { project: decision.project, folder: decision.folder };
+      }
+      if (decision.action === "grant") {
+        const project = await createGrantServerProject(grantProjectName(decision.drive), decision.match);
+        invalidateProjectListQueries({ queryClient });
+        appToast.message(grantProjectNote(project, decision.match), { duration: 12_000 });
+        return { project, folder: decision.match.folder };
+      }
       const project = await createProject.mutateAsync({ name: deriveProjectNameFromPath(folder), source: { type: "local_path", hostId, path: folder } });
       return { project, folder };
     },
@@ -1096,7 +1117,7 @@ function ProjectStep({ close, added, setAdded, imported, setImported }: {
               className="mt-[3px] size-3.5 shrink-0 accent-(--ob-muted)"
             />
             <span>
-              <span className="block leading-snug">Open Cloudroom on login</span>
+              <span className="block leading-snug">Open Zendo on login</span>
               <span className="mt-0.5 block text-[12.5px] font-normal text-(--ob-muted)">
                 Keeps phone access and local loops ready after a restart.
               </span>

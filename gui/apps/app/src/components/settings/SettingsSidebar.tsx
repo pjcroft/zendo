@@ -15,7 +15,6 @@ import {
   SectionSidebarIcon,
   SectionSidebarRow,
 } from "@/components/sidebar/SectionSidebar";
-import { EarnSidebarCard } from "./ReferralsSettingsSection";
 import { useCloudroomAccount } from "@/hooks/queries/cloudroom-queries";
 import { useCloseMobileSidebar } from "@/components/ui/sidebar.js";
 import { SettingsAccountMenu } from "./SettingsAccountMenu";
@@ -254,7 +253,6 @@ export function SettingsSidebar({
   return (
     <SettingsSidebarContent
       account={<SettingsAccountMenu />}
-      earn={<EarnSidebarCard />}
       appRoutePath={appRoutePath}
       isResizing={isResizing}
       mobileHosted={mobileHosted}

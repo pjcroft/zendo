@@ -19,7 +19,9 @@ import { codexOutage } from "./openai-status.js";
 import { connectionFailure, connectionOrReplayFailed, continuedFrom, sessionNotFound, young } from "./protocol.js";
 import type { CloudRuntime } from "./runtime.js";
 import { sandboxThread } from "./sandboxes.js";
-import { binding, bindings, commands, saveBinding, saveStatus, statusOf, unstartedTurn, type Binding } from "./store.js";
+import { binding, bindings, commands, coreCatchUp, saveBinding, saveStatus, statusOf, unstartedTurn, type Binding } from "./store.js";
+import { cursorExceedsHistory, resyncCursorPastEnd } from "./cursor-resync.js";
+import { noteStreamFailure, QuietReplay } from "./stream-retry.js";
 import { saveCloudImages } from "./teleport-local.js";
 import type { CloudTransfers } from "./transfers.js";
 
@@ -36,6 +38,14 @@ export class CloudStream {
     private readonly hooks: StreamHooks,
   ) {}
 
+  /** Build 56: a quiet-replay gate wired to this thread's notifications. */
+  private replayGate(threadId: string, onCaughtUp?: () => void): QuietReplay {
+    return new QuietReplay(({ eventTypes, historyRewritten, stateChanged }) => {
+      if (historyRewritten) this.rt.host.notifyThread(threadId, ["history-rewritten"]);
+      this.rt.notify(threadId, eventTypes, stateChanged);
+    }, onCaughtUp);
+  }
+
   /** An opened thread whose sandbox sleeps reads its history from the website, never waking it (#237). It's shown only:
    *  the thread's state notes where its jobs stood, and the stream that follows starts there and acts on it. `again`
    *  reads even past a read that reached this cursor (an archive's catch-up). */
@@ -47,6 +57,10 @@ export class CloudStream {
     entry.historyState = "reading";
     const read = (async () => {
       let reached = at;
+      // Pages of saved history are a catch-up too: one notification when
+      // the read finishes, not one per page.
+      const gate = this.replayGate(threadId);
+      gate.setHead(Number.POSITIVE_INFINITY, 0);
       try {
         if (!await this.rt.sandboxes.followsThreads().catch(() => false)) return;
         let fetchAfter = saved.cursor;
@@ -57,7 +71,7 @@ export class CloudStream {
             const currentAfterEarlier = binding(this.rt.host.db, threadId);
             if (!currentAfterEarlier || currentAfterEarlier.sessionId !== session || this.rt.peek(threadId)?.stream) return;
             const cachedTypes = projectShown(this.rt.host.db, threadId, cached.records).types;
-            if (cachedTypes.length) this.rt.notify(threadId, [...new Set(cachedTypes)], false);
+            if (cachedTypes.length) gate.note(0, cachedTypes, false);
             fetchAfter = binding(this.rt.host.db, threadId)?.cursor ?? fetchAfter;
             reached = `${session}:${fetchAfter}`;
           }
@@ -80,8 +94,8 @@ export class CloudStream {
           const history = state.history?.session === session ? state.history : until >= 0 ? { session, from: current.cursor } : undefined;
           if (history && until >= (history.until ?? -1)) this.rt.threadStates.set(threadId, { ...state, history: { ...history, until } });
           const eventTypes = page.records.length ? projectShown(this.rt.host.db, threadId, page.records).types : [];
-          if (page.records.some((record) => record.kind === "rewind" || record.kind === "context_cleared")) this.rt.host.notifyThread(threadId, ["history-rewritten"]);
-          if (eventTypes.length) this.rt.notify(threadId, [...new Set(eventTypes)], false);
+          const rewritten = page.records.some((record) => record.kind === "rewind" || record.kind === "context_cleared");
+          if (eventTypes.length || rewritten) gate.note(0, eventTypes, false, rewritten);
           // An archive's catch-up is the child's last read, and no stream follows to act on it: its tells to its parent
           // go now. The read starts past the saved cursor, so none was sent before.
           if (again) for (const record of page.records) if (record.kind === "parent_tell" && record.sequence > (state.actFrom ?? Infinity)) this.children.tellParent(threadId, record.data);
@@ -96,6 +110,7 @@ export class CloudStream {
         this.rt.host.warn("A Cloud thread's history could not be read", error, { threadId });
         reached = `retry:${Date.now() + 10_000}`;
       } finally {
+        gate.flush();
         const current = this.rt.peek(threadId);
         if (current) { current.historyState = reached; current.historyRead = undefined; }
       }
@@ -106,35 +121,45 @@ export class CloudStream {
 
   /** A thread nothing is shown of here yet, whose session continues earlier ones (a switch or move made elsewhere),
    *  shows their history first: up to 5 sessions, oldest first, from the website's saved records (#237, App 4). */
-  private earlierSessions(threadId: string, from: string | undefined): Promise<void> {
+  private earlierSessions(threadId: string, from: string | undefined, client?: CloudroomClient): Promise<void> {
     if (!from) return Promise.resolve();
     const entry = this.rt.state(threadId);
     if (!entry.earlierLoad) {
-      entry.earlierLoad = this.loadEarlier(threadId, from).finally(() => { const s = this.rt.peek(threadId); if (s) s.earlierLoad = undefined; });
+      entry.earlierLoad = this.loadEarlier(threadId, from, client).finally(() => { const s = this.rt.peek(threadId); if (s) s.earlierLoad = undefined; });
     }
     return entry.earlierLoad;
   }
 
-  private async loadEarlier(threadId: string, from: string): Promise<void> {
+  private async loadEarlier(threadId: string, from: string, client?: CloudroomClient): Promise<void> {
     if (this.rt.host.hasShownEvents(threadId)) return;
+    // A self-hosted Core holds its own earlier sessions, so they're read from it directly; only a sandbox
+    // needs the website's saved copy. The Core read keeps a whole session at once, so a very long earlier
+    // history can hit the client's replay limit and stay unshown here rather than arriving in pages.
+    const fetchPage = async (session: string, after: number) => client
+      ? { records: after ? [] : await client.events(session, 0), more: false }
+      : this.rt.sandboxes.records(threadId, session, after);
     const chain: { session: string; first: { records: SessionRecord[]; more: boolean } }[] = [];
     for (let session: string | undefined = from; session && chain.length < 5 && !chain.some((item) => item.session === session);) {
-      const first = await this.rt.sandboxes.records(threadId, session, 0);
+      const first = await fetchPage(session, 0);
       chain.unshift({ session, first });
       session = continuedFrom(first.records);
     }
     if (this.rt.host.hasShownEvents(threadId)) return;
+    const gate = this.replayGate(threadId);
+    gate.setHead(Number.POSITIVE_INFINITY, 0);
+    try {
     for (const { session, first } of chain) {
       // Each session with its own agent, and where its last page left off.
       let earlier: EarlierSession = { session, after: 0, nativeId: null, turnId: null, harness: sessionHarness(first.records) };
       for (let page = first; page.records.length;) {
         const shown = projectShown(this.rt.host.db, threadId, page.records.filter((record) => record.session_id === session && record.sequence > earlier.after), earlier);
-        if (shown.types.length) this.rt.notify(threadId, [...new Set(shown.types)], false);
+        if (shown.types.length) gate.note(0, shown.types, false);
         earlier = { ...shown.earlier ?? earlier, after: Math.max(shown.earlier?.after ?? 0, page.records.at(-1)!.sequence) };
         if (!page.more) break;
-        page = await this.rt.sandboxes.records(threadId, session, earlier.after);
+        page = await fetchPage(session, earlier.after);
       }
     }
+    } finally { gate.flush(); }
   }
 
   asleep(threadId: string): void {
@@ -234,14 +259,34 @@ export class CloudStream {
       // older app's label replaces a session (web `labelSandbox`, when Core lists it running), clearing that mark.
       const teleported = !known && Boolean(saved.startRequestId?.startsWith("teleport_"));
       if (!known || (known.actFrom === 0 && !known.adopted)) this.children.syncLabel(saved.threadId, teleported ? "switch" : known ? "backfill" : "start");
-      const shared = sandboxThread(saved.coreUrl) !== saved.threadId;
+      // A thread bound straight to a self-hosted Core isn't shared: that misreading disabled its child
+      // catch-up and its earlier-session history, because a real URL is never its own sandbox name.
+      const sandbox = sandboxThread(saved.coreUrl);
+      const shared = sandbox !== null && sandbox !== saved.threadId;
       const listing = !shared && await this.rt.sandboxes.followsThreads().catch(() => false) === true;
       // History read from the website while the sandbox slept is shown up to `saved.cursor`; jobs start where they were.
       const marker = state().history?.session === saved.sessionId ? state().history!.from : null;
       const shownTo = marker !== null ? state().history!.until ?? saved.cursor : saved.cursor;
       let handled = marker ?? saved.cursor;
+      const startedAt = Date.now();
+      // Build 56: catch-up stays quiet until the replay reaches the head
+      // the Core reports at connect time (set in onConnected, before the
+      // stream releases any record). Reaching it also clears the reconnect
+      // backoff — connecting alone doesn't, because the stuck shape is a
+      // stream that connects and then throws partway through replay.
+      const gate = this.replayGate(saved.threadId, () => {
+        const current = this.rt.peek(saved.threadId);
+        if (current) current.streamRetry = undefined;
+      });
       // One commit per record wrote ~55 KB each. Records that can wait are saved together, in the order they came,
       // and the cursor only moves with them, so a broken stream replays them. recordSaving says which can wait.
+      // Blind review: if the record at the head never reaches gate.note
+      // (deduped by the client, a kind the stream skips), a closed gate
+      // would hold a live reply until the stream breaks. Flushing held
+      // news every two seconds bounds that to a pause, and a long replay
+      // still sends a handful of notifications instead of thousands.
+      const gateFlush = setInterval(() => gate.flush(), 2_000);
+      gateFlush.unref?.();
       const waiting: SessionRecord[] = [];
       let saveTimer: ReturnType<typeof setTimeout> | undefined;
       const saveWaiting = (last?: SessionRecord) => {
@@ -260,19 +305,19 @@ export class CloudStream {
             try { eventTypes.push(...projectRecord(this.rt.host.db, saved.threadId, record, false, this.rt.host.liveStreamBuffer)); }
             catch (inner) { failure = inner; break; }
           }
-          if (eventTypes.length) this.rt.notify(saved.threadId, [...new Set(eventTypes)], false);
+          if (eventTypes.length) gate.note(records[0]!.sequence, eventTypes, false);
           throw failure ?? error;
         }
         this.rt.state(saved.threadId).catchUpTries = 0;
         this.rt.setConnectionIssue(saved.threadId, "replay");
-        this.rt.notify(saved.threadId, [...new Set(eventTypes)], false);
+        gate.note(records.at(-1)!.sequence, eventTypes, false);
       };
       try {
         for await (const record of client.stream(saved.sessionId!, {
           after: handled, signal: controller.signal,
           onConnected: async () => {
             connected = true;
-            await this.onStreamConnected(saved, client, controller.signal, shared, state);
+            gate.setHead(await this.onStreamConnected(saved, client, controller.signal, shared, state), handled);
           },
         })) {
           if (controller.signal.aborted) return;
@@ -281,7 +326,7 @@ export class CloudStream {
             waiting.push(record);
             saveTimer ??= setTimeout(() => {
               try { saveWaiting(); }
-              catch (error) { this.streamBroke(saved.threadId, error); this.rt.setConnectionIssue(saved.threadId, "replay", error); controller.abort(); }
+              catch (error) { this.streamBroke(saved.threadId, error, startedAt); this.rt.setConnectionIssue(saved.threadId, "replay", error); controller.abort(); }
             }, STREAM_BATCH_MS);
             // A replay after time offline sends thousands of records at once. One save for all would block too long.
             if (waiting.length >= STREAM_BATCH_MAX_RECORDS) { projecting = true; saveWaiting(); projecting = false; }
@@ -289,28 +334,58 @@ export class CloudStream {
           }
           projecting = true; saveWaiting(saving === "now" ? record : undefined); projecting = false;
           if (saving === "now") continue;
-          const nextHandled = await this.handleStreamRecord(saved, client, record, controller.signal, shared, listing, marker, shownTo, handled, state, (p) => { projecting = p; });
+          const nextHandled = await this.handleStreamRecord(saved, client, record, controller.signal, shared, listing, marker, shownTo, handled, state, (p) => { projecting = p; }, gate);
           if (nextHandled === null) return;
           handled = nextHandled;
         }
         projecting = true; saveWaiting();
         if (!controller.signal.aborted) {
           const ended = new CloudroomConnectionError("Cloudroom event stream ended");
-          this.streamBroke(saved.threadId, ended);
+          this.streamBroke(saved.threadId, ended, startedAt);
           this.rt.setConnectionIssue(saved.threadId, "stream", ended);
         }
       } catch (error) {
-        if (!controller.signal.aborted) {
+        // The saved cursor sits past the Core's history (a compaction
+        // renumbered under a live stream). That isn't an error Paul
+        // should ever read, and the queue above his composer is frozen
+        // by the same desync, so the thread repairs itself quietly:
+        // receipts settle the outbox, history rebuilds, and the catch-up
+        // stream replays the finished turns. Nothing is resent.
+        if (!controller.signal.aborted && cursorExceedsHistory(error)) {
+          try {
+            const outcome = await resyncCursorPastEnd(this.rt.host.db, this.rt.host.deps.hub, saved.threadId, client);
+            if (outcome) {
+              if (outcome.rebuilt) {
+                const at = this.rt.threadStates.get(saved.threadId);
+                if (at) this.rt.threadStates.set(saved.threadId, { ...at, actFrom: null, history: undefined });
+                coreCatchUp.add(saved.threadId);
+              }
+              const entry = this.rt.peek(saved.threadId);
+              if (entry) { entry.streamRetry = undefined; entry.streamError = undefined; }
+              this.rt.setConnectionIssue(saved.threadId, "stream");
+              this.rt.setConnectionIssue(saved.threadId, "replay");
+              this.rt.host.logger?.info({ threadId: saved.threadId, ...outcome }, "Zendo: a thread's cursor sat past the Core's history, so its queue was settled from receipts and its history resynced");
+              this.rt.notify(saved.threadId);
+            }
+          } catch (inner) {
+            // The Core went away mid-repair. Back off like any broken
+            // stream; the next 409 tries again, and no internals show.
+            this.streamBroke(saved.threadId, inner, startedAt);
+          }
+        } else if (!controller.signal.aborted) {
           const sandbox = sandboxThread(saved.coreUrl);
           // Only a stream that could not connect may mean the sandbox slept. A drop after connecting keeps its address,
           // so a sandbox's many agents keep using it instead of checking it again. Core's own "session not found" means
           // the sandbox is awake and its old session was pruned; delivery recovers it on the next send.
           if (sandbox && !connected && !sessionNotFound(error)) this.rt.sandboxes.forget(sandbox);
-          this.streamBroke(saved.threadId, error);
+          this.streamBroke(saved.threadId, error, startedAt);
           const phase = !projecting && (connectionFailure(error) || (error instanceof CloudroomError && error.status !== null)) ? "stream" : "replay";
           this.rt.setConnectionIssue(saved.threadId, phase, error);
         }
       } finally {
+        clearInterval(gateFlush);
+        // Records a broken replay did save should still reach the renderer.
+        gate.flush();
         clearTimeout(saveTimer);
         const current = this.rt.peek(saved.threadId);
         if (current?.stream === controller) { current.stream = undefined; current.streamClient = undefined; }
@@ -318,10 +393,14 @@ export class CloudStream {
     })();
   }
 
-  private async onStreamConnected(saved: Binding, client: CloudroomClient, signal: AbortSignal, shared: boolean, state: () => CloudThreadState): Promise<void> {
-    if (signal.aborted) return;
+  /** Returns the Core's last sequence at connect time, so the caller can
+   *  keep catch-up quiet until the replay reaches it. Null when the Core
+   *  couldn't be asked in time; the stream then stays live as before. */
+  private async onStreamConnected(saved: Binding, client: CloudroomClient, signal: AbortSignal, shared: boolean, state: () => CloudThreadState): Promise<number | null> {
+    if (signal.aborted) return null;
     // Earlier sessions come from a website that lists threads (its saved records); a Core without `continued` has none.
-    const empty = !shared && saved.cursor === 0 && !this.rt.host.hasShownEvents(saved.threadId) && await this.rt.sandboxes.followsThreads().catch(() => false);
+    const direct = !sandboxThread(saved.coreUrl);
+    const empty = !shared && saved.cursor === 0 && !this.rt.host.hasShownEvents(saved.threadId) && (direct || await this.rt.sandboxes.followsThreads().catch(() => false));
     let snapshot: Session | null = null;
     if (state().actFrom === null || empty) {
       snapshot = await client.session(saved.sessionId!, signal);
@@ -330,11 +409,10 @@ export class CloudStream {
         if (!shared) void this.children.listChildren(saved, client, snapshot.continued?.from).catch((error: unknown) => this.rt.host.warn("Cloud child threads could not be listed", error, { threadId: saved.threadId }));
       }
       // Before this session's records, which the stream holds until this returns.
-      if (empty) await this.earlierSessions(saved.threadId, snapshot.continued?.from ?? undefined).catch((error: unknown) => this.rt.host.warn("A Cloud thread's earlier history could not be read", error, { threadId: saved.threadId }));
+      if (empty) await this.earlierSessions(saved.threadId, snapshot.continued?.from ?? undefined, direct ? client : undefined).catch((error: unknown) => this.rt.host.warn("A Cloud thread's earlier history could not be read", error, { threadId: saved.threadId }));
     }
     this.transfers.resumeCopy(saved.threadId, client);
     this.rt.setConnectionIssue(saved.threadId, "stream");
-    this.rt.notifyGitStatusChanged(saved.threadId);
     const entry = this.rt.peek(saved.threadId);
     const needsErrorCheck = Boolean(saved.error?.startsWith(connectionOrReplayFailed) && !commands(this.rt.host.db, saved.threadId).some((item) => item.state === "sending"));
     // Only check Core's live session when local status was forced `idle` past records (asleep/readHistory), not on normal idle wakes.
@@ -346,7 +424,13 @@ export class CloudStream {
         return null;
       });
     }
-    if (signal.aborted || !snapshot) return;
+    // No extra session read just for the head: the stream holds its records
+    // until this returns, so a slow read would delay every reconnect by
+    // seconds (the cloud integration tests caught exactly that). The cases
+    // that replay the most — a fresh or adopted thread, an error or status
+    // check — already took a snapshot above, and the hub's coalescing
+    // bounds the rest.
+    if (signal.aborted || !snapshot) return snapshot?.last_sequence ?? null;
     if (needsStatusCheck) {
       if (entry) entry.needsStatusSync = false;
       this.reconcileStatus(saved.threadId, snapshot);
@@ -355,6 +439,7 @@ export class CloudStream {
       saveBinding(this.rt.host.db, saved.threadId, { error: null });
       this.rt.notify(saved.threadId);
     }
+    return snapshot.last_sequence;
   }
 
   private reconcileStatus(threadId: string, snapshot: Session): void {
@@ -383,7 +468,11 @@ export class CloudStream {
     handled: number,
     state: () => CloudThreadState,
     setProjecting: (v: boolean) => void,
+    gate?: QuietReplay,
   ): Promise<number | null> {
+    // Direct callers (tests, one-off records) get an immediate gate: no
+    // unknown head means QuietReplay notifies as records arrive.
+    if (!gate) { gate = this.replayGate(saved.threadId); gate.setHead(null, 0); }
     const acts = (r: SessionRecord) => r.sequence > (state().actFrom ?? Infinity);
     // Core reports a record of its own thread that names its wake (Core 1): that Core and website take it from here.
     const owed = (r: SessionRecord) => listing && typeof (r.data as { wake?: unknown } | null)?.wake === "string" && (r.data as { user?: unknown }).user !== true;
@@ -427,8 +516,6 @@ export class CloudStream {
     }
     // Home runs an agent's move it missed while asleep, as on main: the agent was told it would happen.
     const move = fresh && acts(record) && record.kind === "move" && this.rt.isHome(saved.threadId) && z.object({ project: z.string().min(1) }).safeParse(record.data);
-    const teleportLocal = fresh && acts(record) && record.kind === "teleport_local" && this.rt.isHome(saved.threadId);
-    const teleportLocalExpired = teleportLocal && !young(record);
     const ended = fresh ? endedTurn(record) : null;
     const turn = ended ? z.object({ request_id: z.string() }).catch({ request_id: String(record.sequence) }).parse(record.data).request_id : "";
     // The computer that owns a turn reports it to a Cloud parent; one that only shows it doesn't.
@@ -436,8 +523,6 @@ export class CloudStream {
     // Core's words for why the turn failed, as its own child notices say (#2513).
     const cause = owned === "failed" ? z.object({ error: z.string() }).safeParse(record.data).data?.error : undefined;
     if (owned) await this.children.noticeCloudParent(saved.threadId, owned, turn);
-    const held = owned && this.children.teleportingParent(saved.threadId) ? owned : null;
-    if (held) await this.children.holdChildReport(saved.threadId, held, turn, cause);
     const receipt = fresh && record.kind === "receipt" ? record.data as { command?: string; state?: string; input?: { keep_paused?: boolean } } : null;
     if (receipt?.state === "accepted" && receipt.command === "stop") this.rt.state(saved.threadId).stopReceipt = { session: record.session_id, at: Date.now() };
     if (receipt?.state === "accepted" && receipt.command === "resume" && !receipt.input?.keep_paused) this.rt.state(saved.threadId).stopReceipt = undefined;
@@ -466,10 +551,8 @@ export class CloudStream {
     // streamed pieces go. Cloud never did this, and its threads kept every piece.
     if (ended) {
       try { this.rt.host.pruneEvents("idle", saved.threadId); } catch (error) { this.rt.host.warn("A finished Cloud turn's streamed pieces could not be cleared", error, { threadId: saved.threadId }); }
-      this.rt.refreshGitStatus(saved.threadId);
     }
-    if (held) void this.children.deliverChildReports();
-    else if (owned) this.children.tellLocalParent(saved.threadId, owned, turn, cause);
+    if (owned) this.children.tellLocalParent(saved.threadId, owned, turn, cause);
     if (record.kind === "parent_tell" && fresh && acts(record)) this.children.tellParent(saved.threadId, record.data);
     const reply = ended ? this.rt.host.getLastOutput(saved.threadId) : null;
     if (reply) void saveCloudImages(this.rt.host.deps, saved.threadId, reply).catch((error: unknown) => this.rt.host.warn("Chat images could not be saved", error, { threadId: saved.threadId }));
@@ -487,12 +570,11 @@ export class CloudStream {
       else this.rt.host.hooks.archiveRequest?.(saved.threadId, live);
     }
     if (move && move.success) this.rt.host.hooks.moveRequest?.(saved.threadId, move.data.project);
-    if (teleportLocal) this.rt.host.hooks.teleportLocalRequest?.(saved.threadId, { expired: teleportLocalExpired });
     if (record.kind === "secret_request") this.rt.secrets.follow(client, saved.threadId, record);
     if (record.kind === "computer_pick") this.rt.computerPicks.follow(client, saved.threadId, record);
     if (record.kind === "gpu_request" && fresh && acts(record)) this.rt.gpuApprovals.follow(saved.threadId, record);
     this.rt.setConnectionIssue(saved.threadId, "replay");
-    if (record.kind === "rewind" || record.kind === "context_cleared") this.rt.host.notifyThread(saved.threadId, ["history-rewritten"]);
+    const rewritten = record.kind === "rewind" || record.kind === "context_cleared";
     if (record.kind === "storage_recovered") this.rt.state(saved.threadId).disk = undefined;
     // The agent died for lack of memory (Core sets this); its next turn clears it.
     if (record.kind === "state") {
@@ -502,14 +584,17 @@ export class CloudStream {
       this.rt.state(saved.threadId).agentWaking = data.state === "resuming";
     }
     if (record.kind === "storage_warning" || record.kind === "storage_pause") this.noteDisk(saved.threadId, client, record.data);
-    this.rt.notify(saved.threadId, eventTypes, ["state", "receipt", "native_identity", "background_task", "context_cleared", "storage_warning", "storage_pause", "storage_recovered"].includes(record.kind));
+    gate.note(record.sequence, eventTypes, ["state", "receipt", "native_identity", "background_task", "context_cleared", "storage_warning", "storage_pause", "storage_recovered"].includes(record.kind), rewritten);
     return nextHandled;
   }
 
-  /** Logs why a Cloud thread's stream broke, once per distinct reason, since it reopens every delivery tick. */
-  private streamBroke(threadId: string, error: unknown): void {
+  /** Logs why a Cloud thread's stream broke, once per distinct reason, and
+   *  backs its reconnect off. It used to reopen on the next 1.5 s delivery
+   *  tick however often it had just failed, replaying the same records. */
+  private streamBroke(threadId: string, error: unknown, startedAt: number): void {
     const reason = error instanceof Error ? error.message : String(error);
     const entry = this.rt.state(threadId);
+    entry.streamRetry = noteStreamFailure(entry.streamRetry, Date.now(), Date.now() - startedAt);
     if (entry.streamError === reason) return;
     entry.streamError = reason;
     this.rt.host.warn("Cloud thread stream broke", error, { threadId });

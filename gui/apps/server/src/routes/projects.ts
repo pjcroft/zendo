@@ -98,8 +98,12 @@ import {
   requestProjectDeletionAdvance,
 } from "../services/projects/project-deletion.js";
 import { projectRemote } from "../services/cloudroom/project-copy.js";
-import { deleteProjectFromCloud, syncProjectToCloud } from "../services/cloudroom/project-sync.js";
+import {
+  deleteProjectFromCloud,
+  syncProjectToCloud,
+} from "../services/cloudroom/project-sync.js";
 import { stopSharingDeleted } from "../services/cloudroom/shares.js";
+import { forgetLinkedFolder, linkedFolderStatus, linkedFolderSyncing, projectServerOnly } from "../services/linked-folder/service.js";
 import { cloudroom, isCloudThread } from "../services/cloudroom/commands.js";
 import { resolveDefaultWorktreeBaseBranch } from "../services/projects/worktree-base-branch.js";
 import {
@@ -177,6 +181,8 @@ function toProjectResponseProjectFields(
     // Rows saved before #2190 can hold a remote's username or token.
     gitRemoteUrl:
       project.gitRemoteUrl && stripGitUrlCredentials(project.gitRemoteUrl),
+    shortModeDefault: project.shortModeDefault ?? null,
+    leanModeDefault: project.leanModeDefault ?? null,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
   };
@@ -205,6 +211,12 @@ function buildProjectResponsesFromRows(
   return projects.map((project) => ({
     ...toProjectResponseProjectFields(project),
     sources: sourcesByProjectId.get(project.id) ?? [],
+    grantFolder: (project as { grantFolder?: string | null }).grantFolder ?? null,
+    // The settings page used to disable "Remove checkout" for a last
+    // source outright, which stranded Northwind's dead /Volumes/Work row
+    // even after the delete route learned to allow it. The server is
+    // the one that knows, so it says so here.
+    serverOnly: projectServerOnly(deps, project.id),
   }));
 }
 
@@ -505,8 +517,17 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
     if (payload.hidden !== undefined) {
       setProjectHidden(deps.db, deps.hub, projectId, payload.hidden);
     }
-    if (payload.name !== undefined) {
-      updateProject(deps.db, deps.hub, projectId, { name: payload.name });
+    const projectUpdate = {
+      ...(payload.name !== undefined ? { name: payload.name } : {}),
+      ...(payload.shortModeDefault !== undefined
+        ? { shortModeDefault: payload.shortModeDefault }
+        : {}),
+      ...(payload.leanModeDefault !== undefined
+        ? { leanModeDefault: payload.leanModeDefault }
+        : {}),
+    };
+    if (Object.keys(projectUpdate).length) {
+      updateProject(deps.db, deps.hub, projectId, projectUpdate);
     }
     if (payload.hidden === true) deleteProjectFromCloud(deps, projectId);
     else syncProjectToCloud(deps, projectId);
@@ -530,6 +551,21 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
+  // What the delete confirmation names: the server's real folder for this project
+  // (a same-named project may live at test-bb_proj_…), or why the server half can't
+  // run right now. Read-only; the delete itself re-checks everything.
+  app.get("/projects/:id/delete-preview", async (context) => {
+    const id = context.req.param("id");
+    requireProject(deps.db, id);
+    const plan = await cloudroom(deps).projectDelete().plan(id);
+    return context.json({
+      server: plan.server,
+      blocked: plan.blocked ?? null,
+      serverThreads: plan.serverThreadIds.length,
+      sandboxThreads: plan.sandboxThreadIds.length,
+    });
+  });
+
   del(routes.delete, async (context) => {
     const id = context.req.param("id");
     const project = requireProject(deps.db, id);
@@ -540,7 +576,20 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
         "The personal project cannot be deleted",
       );
     }
-    beginProjectDeletion(deps, { projectId: id });
+    // The server goes first (build 66): its folder, then its threads through real
+    // delete. A refusal throws with the project still in the sidebar, because the
+    // failure Paul actually hit was a folder stranded behind a deleted row. A
+    // local-only project returns null and deletes the way it always did; no folder
+    // on this Mac is touched either way.
+    if (linkedFolderSyncing(id)) {
+      throw new ApiError(409, "project_delete_syncing", "This project's folder is syncing right now. Nothing was deleted. Give it a moment to finish, then delete the project again.");
+    }
+    const server = await cloudroom(deps).projectDelete().run(id);
+    forgetLinkedFolder(deps, id);
+    beginProjectDeletion(deps, {
+      projectId: id,
+      ...(server ? { serverPurgedThreadIds: server.plan.serverThreadIds } : {}),
+    });
     deleteProjectFromCloud(deps, id);
     void stopSharingDeleted(deps);
     requestProjectDeletionAdvance(deps, { projectId: id });
@@ -650,7 +699,8 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
       await fillProjectGitRemote(deps, project, source);
       // This computer's folder decides the project's repo, so a changed origin is saved now, not at the next Cloud start (#2548).
       const saved = getProject(deps.db, projectId);
-      if (saved?.gitRemoteUrl) await projectRemote(deps, saved, source.path).catch(() => null);
+      if (saved?.gitRemoteUrl)
+        await projectRemote(deps, saved, source.path).catch(() => null);
     }
     syncProjectToCloud(deps, projectId);
     return context.json(source);
@@ -667,7 +717,14 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
       sourceId: context.req.param("sourceId"),
     });
     const sourceCount = countProjectSources(deps.db, { projectId });
-    if (sourceCount <= 1 && project.deletedAt === null) {
+    // A project that lives on the server only doesn't need a source on
+    // any Mac — build 70's server folders never had one. Refusing the
+    // last source here stranded exactly the dead rows Paul needs gone:
+    // Northwind's /Volumes/Work checkout, after he keeps the project on
+    // the server only. A grant project is the same shape.
+    const serverOnly = Boolean(project.grantFolder)
+      || linkedFolderStatus(deps, projectId).kind === "server-only";
+    if (sourceCount <= 1 && project.deletedAt === null && !serverOnly) {
       throw new ApiError(
         409,
         "invalid_request",

@@ -403,19 +403,43 @@ export function isStopHeldReport(
 }
 
 export const teleportProgressSchema = z.object({
-  id: z.string(), owner: z.string(), phase: z.enum(["checking", "stopping", "uploading", "running", "complete", "cancelled", "error", "cancelling"]),
-  completed: z.number(), total: z.number(), error: z.string().optional(), cloudStarted: z.boolean().optional(),
-  sent: z.number().optional(), bytes: z.number().optional(), rate: z.number().optional(),
+  id: z.string(),
+  owner: z.string(),
+  phase: z.enum([
+    "checking",
+    "stopping",
+    "uploading",
+    "running",
+    "complete",
+    "cancelled",
+    "error",
+    "cancelling",
+  ]),
+  completed: z.number(),
+  total: z.number(),
+  error: z.string().optional(),
+  cloudStarted: z.boolean().optional(),
+  sent: z.number().optional(),
+  bytes: z.number().optional(),
+  rate: z.number().optional(),
 });
 export type TeleportProgress = z.infer<typeof teleportProgressSchema>;
-export const teleportLocalSteps = ["stopping", "downloading", "copying", "switching"] as const;
+export const teleportLocalSteps = [
+  "stopping",
+  "downloading",
+  "copying",
+  "switching",
+] as const;
 export type TeleportLocalStep = (typeof teleportLocalSteps)[number];
 
 export const projectCopyProgressSchema = z.object({
   // `waiting`: the sandbox slept or dropped mid-copy; the copy restarts when it is back.
   phase: z.enum(["cloning", "uploading", "waiting", "complete", "error"]),
   gitHost: z.enum(["github", "gitlab"]).optional(),
-  completed: z.number(), total: z.number(), secondsLeft: z.number().optional(), error: z.string().optional(),
+  completed: z.number(),
+  total: z.number(),
+  secondsLeft: z.number().optional(),
+  error: z.string().optional(),
   // A finished copy's note for the user, like Git-ignored hook scripts that didn't come along (#3273).
   warning: z.string().optional(),
 });
@@ -444,6 +468,9 @@ export const threadSchema = z.object({
   titleFallback: z.string().nullable(),
   purpose: threadPurposeSchema.nullable().optional(),
   sectionId: z.string().nullable(),
+  /** Short / Lean. Null (or absent from an older server) is a thread from before the toggles, and it's off. */
+  shortMode: z.boolean().nullable().optional(),
+  leanMode: z.boolean().nullable().optional(),
   status: threadStatusSchema,
   parentThreadId: z.string().nullable(),
   sourceThreadId: z.string().nullable(),

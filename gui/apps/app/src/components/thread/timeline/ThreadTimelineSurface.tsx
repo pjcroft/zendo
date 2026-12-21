@@ -25,6 +25,8 @@ import type {
   ThreadTimelineEditMessageHandler,
   ThreadTimelineInlineMessageEditor,
   ThreadTimelineAddToChatHandler,
+  ThreadTimelineReactMessageHandler,
+  ThreadTimelineHumanizeMessageHandler,
   ThreadTimelineSendToMainMessageHandler,
   ThreadTimelineConsumerMessageAction,
   ThreadTimelineLinkHandler,
@@ -48,6 +50,7 @@ export interface ThreadTimelineSurfaceProps {
   isLoadingOlderTimelineRows?: boolean;
   isThreadTimelinePending: boolean;
   timelineError: boolean;
+  onRetryTimeline?: () => void;
   loadingContent?: ReactNode;
   leadingContent?: ReactNode;
   /** Shown right after the last message, like a card the agent posted. */
@@ -58,6 +61,8 @@ export interface ThreadTimelineSurfaceProps {
   inlineMessageEditor?: ThreadTimelineInlineMessageEditor;
   onMessageAddToChat?: ThreadTimelineAddToChatHandler;
   onSendToMainMessage?: ThreadTimelineSendToMainMessageHandler;
+  onReactMessage?: ThreadTimelineReactMessageHandler;
+  onHumanizeMessage?: ThreadTimelineHumanizeMessageHandler;
   onSelectionAddToChat?: ThreadTimelineAddToChatHandler;
   consumerMessageActions?: readonly ThreadTimelineConsumerMessageAction[];
   includePluginMessageActions?: boolean;
@@ -154,6 +159,7 @@ export function ThreadTimelineSurface({
   isLoadingOlderTimelineRows = false,
   isThreadTimelinePending,
   timelineError,
+  onRetryTimeline,
   loadingContent,
   leadingContent,
   trailingContent,
@@ -163,6 +169,8 @@ export function ThreadTimelineSurface({
   inlineMessageEditor,
   onMessageAddToChat,
   onSendToMainMessage,
+  onReactMessage,
+  onHumanizeMessage,
   onSelectionAddToChat,
   consumerMessageActions,
   includePluginMessageActions,
@@ -228,10 +236,23 @@ export function ThreadTimelineSurface({
         {isThreadTimelinePending ? (
           (loadingContent ?? <DelayedThreadLoadingIndicator />)
         ) : timelineError ? (
-          <TimelineStatusIndicator
-            label="Failed to load timeline"
-            className={timelineErrorClassName}
-          />
+          <div>
+            <TimelineStatusIndicator
+              label="Failed to load timeline"
+              className={timelineErrorClassName}
+            />
+            {onRetryTimeline ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={onRetryTimeline}
+              >
+                Retry
+              </Button>
+            ) : null}
+          </div>
         ) : timelineRowsWithPendingStop.length > 0 ? (
           <MessageEditBlockedContext.Provider
             value={editMessageBlockedReason ?? null}
@@ -244,6 +265,8 @@ export function ThreadTimelineSurface({
               inlineMessageEditor={inlineMessageEditor}
               onMessageAddToChat={onMessageAddToChat}
               onSendToMainMessage={onSendToMainMessage}
+              onReactMessage={onReactMessage}
+              onHumanizeMessage={onHumanizeMessage}
               onSelectionAddToChat={onSelectionAddToChat}
               consumerMessageActions={consumerMessageActions}
               includePluginMessageActions={includePluginMessageActions}

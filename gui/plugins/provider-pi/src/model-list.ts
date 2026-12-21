@@ -55,8 +55,7 @@ function buildPiAvailableModel(model: PiCatalogModel): AvailableModel {
     )?.reasoningEffort ??
     supportedReasoningEfforts[0]?.reasoningEffort ??
     "none";
-  const hideRouteProvider =
-    model.provider === "uncensored" || model.provider === "cloudroom";
+  const hideRouteProvider = model.provider === "cloudroom";
   return {
     id: canonicalId,
     model: canonicalId,
@@ -83,6 +82,12 @@ function canonicalLocalProvider(provider: string): string | null {
 export function buildPiAvailableModels(
   args: BuildPiAvailableModelsArgs,
 ): BuildPiAvailableModelsResult {
+  // Build 65 deleted upstream's paid provider, but an older build may
+  // have left its models in a Pi config this bridge can see. They don't
+  // get offered, scoped or not -- picking one would send Pi to upstream.
+  const offeredModels = args.models.filter(
+    (model) => model.provider !== "uncensored",
+  );
   const scopedModelIds = args.scopedModelIds;
   const scopedIds =
     scopedModelIds && scopedModelIds.length > 0
@@ -90,12 +95,12 @@ export function buildPiAvailableModels(
       : undefined;
   const sourceModels = scopedIds
     ? [...scopedIds].flatMap((id) => {
-        const match = args.models.find(
+        const match = offeredModels.find(
           (model) => toCanonicalPiModelId(model.provider, model.id) === id,
         );
         return match ? [match] : [];
       })
-    : args.models;
+    : offeredModels;
 
   // Pi's native "llama.cpp" / "lm-studio" providers can list the same local models as
   // Cloudroom's injected "llamacpp" / "lmstudio" providers (which carry clean starter names).
@@ -165,14 +170,8 @@ function getPiReasoningEfforts(model: PiCatalogModel): ModelReasoningEffort[] {
 }
 
 function describePiModel(model: PiCatalogModel): string {
-  // Cloudroom Agent and Uncensored run on this bridge but aren't "via Pi" to the user.
+  // Cloudroom Agent runs on this bridge but isn't "via Pi" to the user.
   if (model.provider === "cloudroom") return "A mix of frontier models";
-  if (model.provider === "uncensored") {
-    if (model.id.startsWith("e2ee-")) return "Private TEE enclave (private ZDR)";
-    return model.input.includes("image")
-      ? "Uncensored coding & reasoning (vision)"
-      : "Uncensored coding & reasoning";
-  }
   if (isLocalProviderId(model.provider)) {
     const label =
       model.provider === "llamacpp"

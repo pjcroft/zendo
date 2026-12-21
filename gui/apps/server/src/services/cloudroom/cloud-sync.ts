@@ -580,6 +580,7 @@ export class CloudSync {
         ...(isDirector ? { visibility: "hidden" as const, originPluginId: DIRECTOR_PLUGIN_ID, pluginMetadata: { pluginId: DIRECTOR_PLUGIN_ID, metadata: { role: "director" } } } : {}),
         // A Cloud Loop run carries the Loops tag like a Local one, so the Director scan and the checklist know it.
         ...(row.loop && !isDirector ? { originPluginId: LOOPS_PLUGIN_ID } : {}),
+        shortMode: null, leanMode: null,
         title: row.title, titleFallback: row.loop ? "Loop run" : null, status: "idle", createdAt: Date.parse(row.created_at), latestAttentionAt: Date.parse(row.updated_at),
       });
       tx.insert(cloudroomThreads).values({ threadId: row.thread, coreUrl: SANDBOX_PREFIX + row.thread, sessionId: row.session, startRequestId: row.session.replace(/^cr_/, ""), model: row.model!, reasoning: row.reasoning ?? "medium" }).run();

@@ -211,6 +211,105 @@ describe("thread runtime mutations", () => {
     expect(sdk.threads.spawn).toHaveBeenCalledTimes(3);
   });
 
+  it("retries a plain create through a dropped request, re-sending one minted request ID (Item 0)", async () => {
+    // War Room (Item 0): a create with no caller request ID — the
+    // "Continue in another harness" shape — used to fail on the first
+    // transport failure. It now mints a request ID for the mutation, so
+    // the retry is idempotent server-side and rides the transport budget.
+    vi.mocked(sdk.threads.spawn)
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(makeThreadResponse());
+    const { wrapper } = createQueryClientTestHarness();
+    const { result } = renderHook(() => useCreateThread(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        projectId: "project-1",
+        environment: { type: "project-default" },
+        input: [{ type: "text", text: "Continue here", mentions: [] }],
+      });
+    });
+
+    expect(sdk.threads.spawn).toHaveBeenCalledTimes(2);
+    const firstRequest = vi.mocked(sdk.threads.spawn).mock.calls[0]?.[0];
+    const retryRequest = vi.mocked(sdk.threads.spawn).mock.calls[1]?.[0];
+    expect(firstRequest?.requestId).toEqual(expect.any(String));
+    expect(retryRequest?.requestId).toBe(firstRequest?.requestId);
+  });
+
+  it("treats an empty-string request ID as no ID and mints one (F5)", async () => {
+    // War Room (F5): the old `??` minting let an empty-string request ID
+    // fall through to the no-retry path (a falsy ID meant no dedupe and
+    // no transport budget). With `||`, an empty string mints like a
+    // missing ID, so the create retries idempotently.
+    vi.mocked(sdk.threads.spawn)
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(makeThreadResponse());
+    const { wrapper } = createQueryClientTestHarness();
+    const { result } = renderHook(() => useCreateThread(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        projectId: "project-1",
+        environment: { type: "project-default" },
+        input: [{ type: "text", text: "Continue here", mentions: [] }],
+        requestId: "",
+      });
+    });
+
+    expect(sdk.threads.spawn).toHaveBeenCalledTimes(2);
+    const firstRequest = vi.mocked(sdk.threads.spawn).mock.calls[0]?.[0];
+    expect(firstRequest?.requestId).toEqual(expect.any(String));
+    expect(firstRequest?.requestId).not.toBe("");
+  });
+
+  it("does not retry a create the server refused with a validation error (Item 0)", async () => {
+    const body = {
+      code: "invalid_request",
+      message: "Unknown provider.",
+      retryable: false,
+    };
+    const refusal = new RoomHttpError({ ...body, body, status: 400 });
+    vi.mocked(sdk.threads.spawn).mockRejectedValue(refusal);
+    const { wrapper } = createQueryClientTestHarness();
+    const { result } = renderHook(() => useCreateThread(), { wrapper });
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          projectId: "project-1",
+          environment: { type: "project-default" },
+          input: [{ type: "text", text: "Work", mentions: [] }],
+        }),
+      ).rejects.toBe(refusal);
+    });
+    expect(sdk.threads.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a fork without a request ID, even on a transport failure (Item 0)", async () => {
+    vi.mocked(sdk.threads.spawn).mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+    const { wrapper } = createQueryClientTestHarness();
+    const { result } = renderHook(() => useCreateThread(), { wrapper });
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          projectId: "project-1",
+          environment: { type: "project-default" },
+          input: [{ type: "text", text: "Fork", mentions: [] }],
+          originKind: "fork",
+          sourceThreadId: "thread-source",
+        }),
+      ).rejects.toBeInstanceOf(TypeError);
+    });
+    expect(sdk.threads.spawn).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sdk.threads.spawn).mock.calls[0]?.[0].requestId).toBe(
+      undefined,
+    );
+  });
+
   it("keeps the existing timeline while an edit is pending and lets connected realtime own success", async () => {
     const { queryClient, wrapper } = createQueryClientTestHarness();
     const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
@@ -398,6 +497,63 @@ describe("thread runtime mutations", () => {
         waitingOn: { kind: "interaction" },
       }),
     });
+  });
+
+  it("rides out transport failures on a request-ID send, reusing the same request ID (tweak #29)", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.mocked(sdk.threads.send);
+      send
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValue({ ok: true, delivery: "sent" });
+      const { wrapper } = createQueryClientTestHarness();
+      const { result } = renderHook(() => useSendThreadMessage(), { wrapper });
+
+      await act(async () => {
+        const promise = result.current.mutateAsync({
+          id: "thread-1",
+          mode: "queue-if-active",
+          requestId: "request-29",
+          input: [{ type: "text", text: "Hello", mentions: [] }],
+        });
+        void promise.catch(() => {});
+        await vi.runAllTimersAsync();
+        await expect(promise).resolves.toEqual({
+          ok: true,
+          delivery: "sent",
+        });
+      });
+
+      expect(send).toHaveBeenCalledTimes(3);
+      for (const call of send.mock.calls) {
+        expect(call[0]).toMatchObject({
+          requestId: "request-29",
+          threadId: "thread-1",
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a send that carries no request ID (tweak #29)", async () => {
+    const send = vi.mocked(sdk.threads.send);
+    send.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { wrapper } = createQueryClientTestHarness();
+    const { result } = renderHook(() => useSendThreadMessage(), { wrapper });
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          id: "thread-1",
+          mode: "queue-if-active",
+          input: [{ type: "text", text: "Hello", mentions: [] }],
+        }),
+      ).rejects.toBeInstanceOf(TypeError);
+    });
+
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("restores a queued-row steer when provisioning keeps it queued", async () => {

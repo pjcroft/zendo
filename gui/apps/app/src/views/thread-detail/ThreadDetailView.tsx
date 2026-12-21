@@ -9,11 +9,9 @@ import {
 } from "react";
 import { randomId } from "@/lib/random-id";
 import { useCommittedRef } from "@/hooks/useLatestRef";
-import { fetchWithAppSurface } from "@/lib/app-surface";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateEnvironmentWorkspaceStateQueries } from "@/hooks/cache-owners/environment-cache-effects";
 import { moveThreadDetailBootstrap } from "@/hooks/cache-owners/thread-detail-cache-owner";
-import { useMediaQuery } from "@cloudroom/shared-ui/hooks/use-media-query";
 import { useSystemProviderInfo } from "@/hooks/queries/system-queries";
 import { useCloudroomConnection, cloudFeatureSupported, useOpenCloudFile, useCloudroomThread, useCloudroomThreadWorkspace } from "@/hooks/queries/cloudroom-queries";
 import { useNavigate } from "react-router";
@@ -29,6 +27,7 @@ import {
   type ThreadTimelineInlineMessageEditor,
   type ThreadTimelineAddToChatHandler,
   type ThreadTimelineForkMessageHandler,
+  type ThreadTimelineReactMessageHandler,
   type ThreadTimelineLinkHandler,
   type ThreadTimelineLocalFileLink,
   type ThreadTimelineOpenPluginPanelHandler,
@@ -71,11 +70,9 @@ import { useForkThreadFromMessage } from "@/hooks/useForkThreadFromMessage";
 import { isThreadForkable } from "@cloudroom/client-core";
 import { useRequestEnvironmentAction } from "../../hooks/mutations/environment-mutations";
 import {
-  useArchiveThreadAndChildren,
   useMarkThreadRead,
   useUpdateThread,
 } from "../../hooks/mutations/thread-state-mutations";
-import { useSetRootComposeProjectId } from "@/lib/root-compose-selection";
 import {
   useCreateThreadQueuedMessage,
   useEditThreadMessage,
@@ -109,6 +106,7 @@ import { getPromptDraftAccessor } from "@/hooks/usePromptDraftStorage";
 import { subscribeComposerFocusRequests } from "@/lib/composer-focus-requests";
 import { ThreadGitActionDialog } from "@/components/dialogs/ThreadGitActionDialog";
 import { PageShell } from "@/components/ui/page-shell.js";
+import { Button } from "@cloudroom/shared-ui/button";
 import { RouteLoadingSkeleton } from "@/components/ui/route-loading-skeleton";
 import { HEADER_ICON_BUTTON_CLASS } from "@/components/layout/AppPageHeader";
 import {
@@ -116,6 +114,12 @@ import {
   type ThreadActionsMenuResponsiveAction,
 } from "@/components/thread/ThreadActionsMenu";
 import { ThreadShareButton } from "@/components/thread/ThreadShareButton";
+import { ThreadOracleButton } from "@/components/thread/ThreadOracleButton";
+import { ThreadReceiptButton } from "@/components/thread/ThreadReceiptButton";
+import {
+  LinkedFolderPill,
+  LinkedFolderProvider,
+} from "@/components/thread/LinkedFolderNotice";
 import { PluginThreadHeaderActions } from "@/components/plugin/PluginThreadHeaderActions";
 import {
   formatEnvironmentDisplay,
@@ -160,14 +164,12 @@ import {
   showMutationErrorToast,
 } from "@/lib/mutation-errors";
 import {
-  isPromptDraftEmpty,
   promptInputToDraft,
   type PromptDraftState,
 } from "@cloudroom/client-core";
 import { createLocalStorageEnumStorage } from "@/lib/browser-storage";
 import {
   getProjectComposeRoutePath,
-  getRootComposeRoutePath,
   getThreadRoutePath,
   isRoutePath,
   type ThreadRoutePathArgs,
@@ -245,7 +247,6 @@ import { CloudUsageLimitNotice } from "@/components/CloudUsageLimitNotice";
 import { PendingClaudeSignInRow } from "@/components/thread/timeline/AuthFailureRow";
 import { BackgroundCommandBubbles } from "@/components/thread/timeline/BackgroundCommandBubble";
 import { CloudGithubLoginRow, findLatestCloudLoginRowId } from "@/components/thread/timeline/CloudLoginRow";
-import { Button } from "@cloudroom/shared-ui/button";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import {
   getRoomDesktopInfo,
@@ -285,6 +286,7 @@ import type { PromptMentionLinkResolver } from "@/components/promptbox/editor/pr
 import type { SecondaryPanelFixedTab } from "@/components/right-panel/shell/panel-shell";
 import { useThreadGitActions } from "./useThreadGitActions";
 import { useSendSideChatMessageToMain } from "./useSendSideChatMessageToMain";
+import { useHumanizeMessage } from "./useHumanizeMessage";
 import { useThreadReadTracking } from "@/hooks/useThreadReadTracking";
 import { useThreadUnreadDividerState } from "./useThreadUnreadDividerState";
 import { useAutoOpenGeneratedImages } from "./useAutoOpenGeneratedImages";
@@ -317,7 +319,6 @@ import {
   useUpdateFixedPanelTabsState,
 } from "@/components/right-panel/store/panel-atoms";
 import {
-  createGitDiffFixedPanelTab,
   createNewTabFixedPanelTab,
   createThreadInfoFixedPanelTab,
   type SecondaryFileFixedPanelTab,
@@ -347,9 +348,6 @@ const EMPTY_PROJECT_THREAD_SUBSET_FILTERS =
 const EMPTY_TERMINAL_SESSIONS: readonly TerminalSession[] = [];
 const DEFAULT_PULL_REQUEST_MERGE_METHOD: PullRequestMergeMethod = "merge";
 const PULL_REQUEST_MERGE_METHOD_STORAGE_KEY = "room.pullRequest.mergeMethod";
-const REPORT_BUG_PROMPT =
-  "Using the 'feedback' tool you have, report the following thing to David, the founder of Cloudroom... ";
-
 function isPullRequestMergeMethod(
   value: string,
 ): value is PullRequestMergeMethod {
@@ -605,6 +603,7 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
     isLoadingError,
     isPlaceholderData,
     error,
+    refetch: refetchThread,
   } = useThread(threadId, {
     enabled: isPaneVisible && hasThreadDetailBootstrapSettled,
     refetchOnMount: didThreadDetailBootstrapRefreshAfterMount(
@@ -622,27 +621,20 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
   const gitEnvironmentId = isCloudGit
     ? cloudGitEnvironmentId(thread.id)
     : (thread?.environmentId ?? null);
-  const gitDiffTabStatus = resolveGitDiffTabStatus({
-    environmentId: gitEnvironmentId,
-    environmentIsGitRepo: isCloudGit ? true : environment?.isGitRepo,
-    environmentLoadFailed: environmentQuery.isError,
-    environmentOwnsPath: environment?.managed,
-    hasResolvedThread: thread !== undefined,
-    threadArchived: thread?.archivedAt != null,
-  });
+  // Build 72 removed Zendo's git feature: no diff tab, no changed-files
+  // banner, no commit actions, and no git queries behind them. File
+  // diffs inside the conversation still render from the turn itself.
+  const gitDiffTabStatus: ReturnType<typeof resolveGitDiffTabStatus> = "ineligible";
   const threadFixedViewTabs = useMemo(
     () => [
       createThreadInfoFixedPanelTab(),
-      ...(gitDiffTabStatus === "ineligible"
-        ? []
-        : [createGitDiffFixedPanelTab()]),
+
     ],
     [gitDiffTabStatus],
   );
   const fixedPanelTabsState = useReconciledFixedPanelTabsState({
     fixedTabs: threadFixedViewTabs,
-    isAuthoritative:
-      gitDiffTabStatus === "eligible" || gitDiffTabStatus === "ineligible",
+    isAuthoritative: true,
     panelStateId: threadId,
     syncThreadId: threadId,
   });
@@ -970,6 +962,7 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
     modelFallback,
     pendingTodos,
     timelineError,
+    retryTimeline,
     timelineLoading,
     timelineRows,
   } = useThreadTimelineController({
@@ -1124,21 +1117,6 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
   );
   const addQuoteToComposer = selectionPromptDraft.addQuote;
   const [composerFocusRequestNonce, setComposerFocusRequestNonce] = useState(0);
-  // Feedback #116: users could not find how to report bugs. Fill this composer when empty, else a new thread.
-  const reportBug = useCallback(() => {
-    void fetchWithAppSurface("/api/v1/cloudroom/bug-report-clicked", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
-    if (isPromptDraftEmpty(selectionPromptDraft.getCurrent())) {
-      selectionPromptDraft.setDraft({ text: REPORT_BUG_PROMPT, mentions: [], attachments: [] });
-      setComposerFocusRequestNonce((nonce) => nonce + 1);
-      return;
-    }
-    void navigate(getRootComposeRoutePath(), {
-      state: { focusPrompt: true, initialPrompt: REPORT_BUG_PROMPT, replaceInitialPrompt: true },
-    });
-  }, [navigate, selectionPromptDraft]);
-  // Mobile PWA header is tight; show only the bug icon so the title keeps its room.
-  const isStandaloneApp = useMediaQuery("(display-mode: standalone)");
-  const showReportBugIconOnly = renderSecondaryPanelAsDrawer && isStandaloneApp;
   const [sentMessageEditSession, setSentMessageEditSession] =
     useState<SentMessageEditSession | null>(null);
   const [sentMessageEditHostElement, setSentMessageEditHostElement] =
@@ -1418,7 +1396,43 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
     isSideChatThread && threadSourceThreadId !== null
       ? sendSideChatMessageToMain
       : undefined;
-  const canUseGitUi = gitDiffTabStatus === "eligible";
+  // War Room tweak #50: an emoji reaction on an agent message is queued into the
+  // thread as a short user message, so the agent sees it at its next turn.
+  const queueMessage = createQueuedMessage.mutate;
+  const reactThreadId = thread?.id;
+  const handleReactMessage = useCallback<ThreadTimelineReactMessageHandler>(
+    ({ emoji, messageText }) => {
+      if (reactThreadId === undefined) return;
+      const quote = messageText.trim().replace(/\s+/g, " ");
+      // Truncate by code points: a UTF-16 slice can split an emoji in half,
+      // and the lone surrogate it leaves behind is rejected by the server.
+      const chars = Array.from(quote);
+      const short =
+        chars.length > 140 ? `${chars.slice(0, 140).join("")}…` : quote;
+      queueMessage(
+        {
+          id: reactThreadId,
+          input: [
+            {
+              type: "text",
+              text: `Paul reacted ${emoji} to your message: "${short}"`,
+              mentions: [],
+            },
+          ],
+        },
+        {
+          onSuccess: () => appToast.success(`Reaction sent ${emoji}`),
+          onError: () => appToast.error("Reaction was not sent"),
+        },
+      );
+    },
+    [queueMessage, reactThreadId],
+  );
+  const handleHumanizeMessage = useHumanizeMessage({
+    createQueuedMessage,
+    threadId: reactThreadId,
+  });
+  const canUseGitUi = false;
   const isCloudThread = thread?.executionTarget === "cloud";
   const canCreateTerminal =
     isCloudThread ||
@@ -1433,22 +1447,9 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
     threadId,
     isCloudThread && isPaneVisible,
   );
-  const { mutate: archiveThread } = useArchiveThreadAndChildren();
-  const setRootComposeProjectId = useSetRootComposeProjectId();
   // Free's Cloud used up before this thread ever started (David, 2026-11-26): its first message moves to a new Local
   // thread, and this empty Cloud thread is archived so the message can't also run here at the reset. Stop can't cancel
   // a first message whose start Cloud refuses, so archiving is the guard; Unarchive brings it back.
-  const waitsToStart = isCloudThread && !cloudThreadState.data?.sessionId && (cloudThreadState.data?.pendingDelivery ?? 0) > 0;
-  const runFirstMessageLocally = useCallback(() => {
-    if (!thread) return;
-    const text = displayedTimelineRows.find((row) => row.kind === "conversation" && row.role === "user")?.text ?? "";
-    archiveThread({ id: thread.id });
-    setRootComposeProjectId(thread.projectId);
-    void navigate(getRootComposeRoutePath(), {
-      state: { focusPrompt: true, executionTarget: "local", ...(text ? { initialPrompt: text, replaceInitialPrompt: true } : {}) },
-    });
-    appToast.success("Moved to a new Local thread. Press Send to run it. The Cloud thread is archived.");
-  }, [archiveThread, displayedTimelineRows, navigate, setRootComposeProjectId, thread]);
   const cloudWorkspace = useCloudroomThreadWorkspace(
     threadId,
     isCloudThread && isPaneVisible && Boolean(cloudThreadState.data?.sessionId),
@@ -2806,15 +2807,40 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
         : null;
     const needsComputer =
       body?.error?.code === "needs_mac" ? body.message : null;
+    const notFound = error instanceof RoomHttpError && error.status === 404;
+    // Build 56: the loading ceiling lands here too, sometimes with no
+    // error yet because the fetch is still out. Either way the answer is
+    // the same — say it didn't load and offer a real retry, instead of a
+    // skeleton that never ends or a dead-end message.
+    const loadFailed =
+      typeof needsComputer !== "string" &&
+      !notFound &&
+      (Boolean(error) || threadQueryState.status === "unavailable");
     return (
       <PageShell contentClassName="min-h-full items-center justify-center">
-        <p className="py-12 text-center text-sm text-destructive">
-          {typeof needsComputer === "string"
-            ? needsComputer
-            : error
-              ? "Failed to load thread."
-              : "Not found"}
-        </p>
+        <div className="py-12 text-center">
+          <p className="text-center text-sm text-destructive">
+            {typeof needsComputer === "string"
+              ? needsComputer
+              : loadFailed
+                ? "Failed to load thread."
+                : "Not found"}
+          </p>
+          {loadFailed ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3"
+              onClick={() => {
+                void threadDetailBootstrapQuery.refetch();
+                void refetchThread();
+              }}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </div>
       </PageShell>
     );
   }
@@ -2954,18 +2980,21 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
         />
       }
       shareButton={
+        // War Room tweak #2: the upstream "Report a bug" button (reports to
+        // the Cloudroom maker) is removed; only sharing remains here.
         <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground opacity-35 transition-[color,background-color,opacity] hover:text-foreground hover:opacity-100 focus-visible:opacity-100"
-            onClick={reportBug}
-            aria-label={showReportBugIconOnly ? "Report a bug" : undefined}
-          >
-            <Icon name="Bug" className="size-3.5" />
-            {showReportBugIconOnly ? null : "Report a bug"}
-          </Button>
+          {/* Build 66: folder sync lives up here now, in the empty
+              space Paul marked left of Oracle. The card above the
+              composer is gone; a conflict still gets a banner under
+              the header (the provider renders it), so quiet doesn't
+              mean easy to miss. */}
+          <LinkedFolderPill />
+          <ThreadOracleButton
+            threadId={thread.id}
+            projectId={thread.projectId}
+            isCloud={thread.executionTarget === "cloud"}
+          />
+          <ThreadReceiptButton threadId={thread.id} />
           <ThreadShareButton threadId={thread.id} />
         </>
       }
@@ -3242,7 +3271,17 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
             footer={composerFooter}
             header={
               <>
-                {timelineHeader}
+                {/* The provider wraps the header so the sync pill can
+                    sit in its actions while the needs-attention banner
+                    renders directly underneath, from one record and
+                    one set of sync triggers. */}
+                <LinkedFolderProvider
+                  threadId={thread.id}
+                  threadStatus={thread.status}
+                  enabled={thread.executionTarget === "cloud"}
+                >
+                  {timelineHeader}
+                </LinkedFolderProvider>
                 {showSubagentBar ? (
                   <SubagentBar
                     childThreads={childThreadSubsetQuery.data ?? []}
@@ -3350,8 +3389,9 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
               leadingContent: threadOrigin ? (
                 <ThreadOriginMarker origin={threadOrigin} />
               ) : undefined,
-              trailingContent:
-                waitingCommands.length > 0 ||
+              trailingContent: (
+                <>
+                  {waitingCommands.length > 0 ||
                 chatCardInteraction ||
                 cloudThreadState.data?.usageLimit ||
                 (isCloudThread &&
@@ -3373,7 +3413,7 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
                     {cloudThreadState.data?.usageLimit && (
                       <CloudUsageLimitNotice
                         launchCap={cloudThreadState.data.launchCap}
-                        onRunLocal={waitsToStart ? runFirstMessageLocally : undefined}
+                        onRunLocal={undefined}
                         className="mt-1 px-2"
                       />
                     )}
@@ -3413,10 +3453,13 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
                       </div>
                     )}
                   </>
-                ) : undefined,
+                ) : null}
+                </>
+              ),
               isLoadingOlderTimelineRows,
               isThreadTimelinePending,
               timelineError: Boolean(timelineError),
+              onRetryTimeline: retryTimeline,
               onForkMessage: isForkAvailable ? handleForkMessage : undefined,
               onEditMessage: canOfferSentMessageEdit
                 ? handleEditSentMessage
@@ -3428,6 +3471,8 @@ function ThreadDetailViewInternal(props: ThreadRoutePathArgs) {
               inlineMessageEditor,
               onMessageAddToChat: handleSelectionAddToChat,
               onSendToMainMessage: handleSendToMainMessage,
+              onReactMessage: handleReactMessage,
+              onHumanizeMessage: handleHumanizeMessage,
               onSelectionAddToChat: handleSelectionAddToChat,
               onLoadOlderRows: loadOlderTimelineRows,
               onOpenLink: handleOpenTimelineLink,

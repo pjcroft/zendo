@@ -49,8 +49,6 @@ function renderSection(overrides?: {
         onTelemetryEnabledChange={
           overrides?.onTelemetryEnabledChange ?? vi.fn()
         }
-        bugReportsEnabled
-        onBugReportsEnabledChange={vi.fn()}
       />
     </>,
   );
@@ -116,27 +114,12 @@ describe("new branch prefix setting", () => {
   });
 });
 
-it("shows the saved telemetry preference and allows opting out", () => {
-  const onChange = vi.fn();
-  renderSection({ onTelemetryEnabledChange: onChange });
-  const toggle = screen.getByRole("switch", {
-    name: "Share usage data and setup errors",
-  });
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(toggle);
-  expect(onChange).toHaveBeenCalledWith(false);
-  cleanup();
-  renderSection({ telemetryEnabled: false });
-  expect(
-    screen
-      .getByRole("switch", { name: "Share usage data and setup errors" })
-      .getAttribute("aria-checked"),
-  ).toBe("false");
-  cleanup();
-  renderSection({ telemetryAllowed: false, telemetryEnabled: true });
-  const envDisabled = screen.getByRole("switch", {
-    name: "Share usage data and setup errors",
-  });
-  expect(envDisabled.getAttribute("aria-checked")).toBe("false");
-  expect(envDisabled.hasAttribute("disabled")).toBe(true);
+it("offers no telemetry switch, whatever the stored preference says (build 65)", () => {
+  for (const overrides of [{}, { telemetryEnabled: false }, { telemetryAllowed: false, telemetryEnabled: true }]) {
+    renderSection(overrides);
+    expect(screen.getByText("Usage data stays here")).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: /usage data/i })).toBeNull();
+    cleanup();
+  }
 });
+

@@ -40,6 +40,7 @@ import { installForeignDomMutationGuard } from "./lib/foreign-dom-mutation-guard
 import { installAppQueryClientBrowserEvents } from "./lib/query-client";
 import { appQueryClient } from "./lib/app-query-client";
 import { getRoomDesktopInfo } from "./lib/room-desktop";
+import { applyCachedAppFont } from "./lib/app-font";
 import { applyCachedAppThemeCss } from "./lib/themes";
 import { installPerfMonitor } from "./lib/perf";
 import { flushPendingPromptDraftPersists } from "./hooks/usePromptDraftStorage";
@@ -109,6 +110,7 @@ initializePreferredTheme();
 initializeCorners();
 initializeCloudIconStyle();
 applyCachedAppThemeCss();
+applyCachedAppFont();
 initializeFavicon();
 
 // The phone's boot checklist lives in index.html, so it shows before this file loads.
@@ -194,6 +196,19 @@ function SkillsOwnerNotice() {
   return null;
 }
 
+/** The desktop shell adds ?zendo-recovered=1 when it reloads a crashed
+ *  window (build 56). Say so once, and take the flag back out of the URL. */
+function RecoveredNotice() {
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("zendo-recovered") !== "1") return;
+    url.searchParams.delete("zendo-recovered");
+    window.history.replaceState(window.history.state, "", url);
+    appToast.warning("The window crashed and I reloaded it. Your agents kept running.");
+  }, []);
+  return null;
+}
+
 function render() {
   root.render(
     <StrictMode>
@@ -204,6 +219,7 @@ function render() {
           <AppBrowserRouter>
             <App />
             <AppToaster />
+            <RecoveredNotice />
             {macIsOff() ? (
               <CloudModeNotice />
             ) : (

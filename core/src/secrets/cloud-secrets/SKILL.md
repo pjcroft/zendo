@@ -1,6 +1,6 @@
 ---
 name: cloud-secrets
-description: 'Ask the user for API keys, tokens, or other credentials from a Cloudroom cloud thread and write them to a dotenv file without exposing them in chat.'
+description: 'Ask the user for API keys, tokens, or other credentials from a Zendo cloud thread and write them to a dotenv file without exposing them in chat.'
 ---
 
 # Request secrets securely

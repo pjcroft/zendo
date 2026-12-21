@@ -635,7 +635,7 @@ impl Observability {
                     Ok(Ok(()))
                 ) {
                     local_write_failures += 1;
-                    eprintln!("Cloudroom diagnostic file write failed");
+                    eprintln!("Zendo diagnostic file write failed");
                 }
                 for record in batch {
                     // The Mac helper reports, and a copy's heartbeat beats (#2168), once a minute: a good one stays in the
@@ -710,7 +710,7 @@ impl Observability {
                     Ok(Ok(()))
                 ) {
                     local_write_failures += 1;
-                    eprintln!("Cloudroom private harness diagnostic write failed");
+                    eprintln!("Zendo private harness diagnostic write failed");
                 }
             }
             // Finish bounded local batches before spending the shutdown budget on the upload.

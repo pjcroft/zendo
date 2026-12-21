@@ -40,3 +40,18 @@ export const BUNDLED_CURATED_MARKETPLACE: MarketplaceManifest = {
     },
   ],
 };
+
+// War Room tweak #12: bb-community ships as an EMPTY snapshot in War Room.
+// Upstream refreshes this marketplace from cloudroom.dev every two hours and
+// keeps whatever manifest was last fetched in the local DB (Paul's app had
+// already pulled the ~498-entry remote manifest). War Room never fetches it:
+// when the app server runs with `curatedMarketplaceSnapshotOnly` (see
+// plugin-catalog-service.ts and its call site in server.ts), the catalog
+// service seeds this empty manifest over whatever is stored — so the
+// third-party section has no entries and never appears — and refuses to
+// refresh the curated row. The upstream bundled snapshot above is kept for
+// restore: seed BUNDLED_CURATED_MARKETPLACE again and drop the flag.
+export const SEEDED_CURATED_MARKETPLACE: MarketplaceManifest = {
+  ...BUNDLED_CURATED_MARKETPLACE,
+  plugins: [],
+};

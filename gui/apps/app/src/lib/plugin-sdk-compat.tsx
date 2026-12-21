@@ -56,7 +56,7 @@ function useComposers() {
 }
 
 function unsupported(name: string): never {
-  throw new Error(`${name} is not supported in Cloudroom yet.`);
+  throw new Error(`${name} is not supported in Zendo yet.`);
 }
 
 export const pluginSdkCompat: Compat = {

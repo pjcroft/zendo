@@ -453,7 +453,7 @@ function ProjectDetailSettingsContent({
                       isHostPathMissing(pathExistence, source.path)
                     }
                     canEditPath={isPickerHost}
-                    isOnlySource={sources.length <= 1}
+                    isOnlySource={sources.length <= 1 && !project.serverOnly}
                     pending={localSourcePending || deleteSource.isPending}
                     onSetUp={() => openMachineSetUp(host)}
                     onChangePath={() => {
@@ -502,7 +502,7 @@ function ProjectDetailSettingsContent({
 
         <SettingsSection
           title="Thread defaults"
-          description="What new threads in this project start with. Cloudroom remembers the last options you used here."
+          description="What new threads in this project start with. Zendo remembers the last options you used here."
         >
           {defaultsQuery.isError ? (
             <p className="text-sm text-destructive" role="alert">

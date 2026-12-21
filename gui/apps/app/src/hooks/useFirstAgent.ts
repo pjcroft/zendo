@@ -37,9 +37,9 @@ import { sdk } from "@/lib/sdk";
 // The first agent (ADR 20261203-150007, docs/scopes/onboarding.md#the-first-agent): when first-run setup ends, 80% of
 // new installs get a short count-off (a ring around the send button) and auto-sent first prompt on the newest top model for their connected harness.
 export const FIRST_AGENT_PROMPT =
-  "This is my first day in Cloudroom! First off, very briefly explain how Cloudroom works, and what it can do (loops, subagents, isolated cloud threads, skills, director...)\n\n" +
+  "This is my first day in Zendo! First off, very briefly explain how Zendo works, and what it can do (loops, subagents, isolated cloud threads, skills, director...)\n\n" +
   "Then, do a quick read-only analysis of my projects and work on this device, to see what I'm working on now, so that you can help me get my first real win ASAP.\n\n" +
-  "Give me 4 unique options for what we can work on today, while helping me learn Cloudroom.\n\n" +
+  "Give me 4 unique options for what we can work on today, while helping me learn Zendo.\n\n" +
   "Keep it warm, very short, and in plain English.";
 
 export const FIRST_AGENT_COUNTDOWN_SECONDS = 3;

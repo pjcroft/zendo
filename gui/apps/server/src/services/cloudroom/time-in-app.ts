@@ -1,11 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getAppSettings } from "@cloudroom/db";
 import type { AppDeps } from "../../types.js";
 
-// Minutes the user actively spends in Cloudroom: an app window reports each focused minute with recent input.
-// Local days feed the Time in Cloudroom plugin's heatmap. Finished UTC days ride along with the next day's
-// active-day ping to the website (0056) when usage telemetry is on, so counting adds no website calls.
+// Minutes Paul actively spends in Zendo: an app window reports each focused minute with recent input.
+// Local days feed the Time in Cloudroom plugin's heatmap and Wrapped, and that is all they do --
+// build 65 removed the upstream active-day ping, so no minute is ever queued for sending.
 type Deps = Pick<AppDeps, "config"> & Partial<Pick<AppDeps, "db">>;
 const file = (deps: Deps) => join(deps.config.dataDir, "cloudroom-time-in-app.json");
 const localDay = (at: Date) => at.toLocaleDateString("en-CA");
@@ -45,11 +44,6 @@ export async function noteActiveMinute(deps: Deps): Promise<void> {
     for (const key of Object.keys(state.days)) if (key < oldest) delete state.days[key];
   }
   state.days[day] = Math.min(1440, (state.days[day] ?? 0) + 1);
-  const shareMinutes = deps.config.telemetryAllowed !== false && (deps.db ? getAppSettings(deps.db).telemetryEnabled : true);
-  if (shareMinutes) {
-    const utc = utcDay(now);
-    state.unsent[utc] = Math.min(1440, (state.unsent[utc] ?? 0) + 1);
-  }
   await save(deps, state);
 }
 

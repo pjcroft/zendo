@@ -391,7 +391,7 @@ export function ProjectsSettingsSection() {
     <>
       <SettingsSection
         title="Projects"
-        description="Repositories Cloudroom can work in. Drag to change the order projects appear in the sidebar."
+        description="Repositories Zendo can work in. Drag to change the order projects appear in the sidebar."
         action={
           <Button
             variant="outline"

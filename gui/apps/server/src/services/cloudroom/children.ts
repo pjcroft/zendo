@@ -39,7 +39,7 @@ import {
 import type { CloudRuntime } from "./runtime.js";
 import { SANDBOX_PREFIX, SandboxAsleep, sandboxThread, type AutomationRun } from "./sandboxes.js";
 import { accessRefusal, chatAnswer, OTHER_ENVIRONMENT, searchAnswer, SEARCH_LIMIT, THREAD_MESSAGES, THREAD_REQUEST_MS, threadAccessSettingSchema, threadRequestSchema, UNCONFIRMED_ENVIRONMENT, type ThreadRequest } from "./thread-access.js";
-import { binding, command, commands, localTeleports, teleportBlocked, type Binding, type Command } from "./store.js";
+import { binding, command, commands, type Binding, type Command } from "./store.js";
 
 export interface ChildrenHooks {
   deliver: (threadId: string) => Promise<void>;
@@ -233,6 +233,7 @@ export class CloudChildren {
         // A Loop run carries the Loops tag like a Local one, so the Director scan skips it. Only a Loop run's session
         // starts `cr_auto_` (web/lib/automations.ts requestFor); a launch or phone thread's may not keep its prefix.
         ...(LOOP_RUN_SESSION.test(run.session) ? { originPluginId: LOOPS_PLUGIN_ID } : {}),
+        shortMode: null, leanMode: null,
         title: run.title, titleFallback: parent ? `${HARNESS_NAMES[providerId as CloudProvider] ?? "Cloud"} child` : "Loop run", status: "pending",
       });
       tx.insert(cloudroomThreads).values({
@@ -273,6 +274,7 @@ export class CloudChildren {
       if (this.rt.host.getThread(child.id, tx) || tx.select().from(cloudroomThreads).where(eq(cloudroomThreads.sessionId, child.session)).get()) return null;
       const thread = this.rt.host.createThread(tx, {
         id: child.id, executionTarget: "cloud", projectId: parentThread.projectId, providerId, parentThreadId: parentThread.id,
+        shortMode: null, leanMode: null,
         title: child.title ?? null, titleFallback: `${HARNESS_NAMES[providerId]} child`, status: "pending",
       });
       tx.insert(cloudroomThreads).values({
@@ -311,6 +313,7 @@ export class CloudChildren {
       const prompt: PromptInput[] = [{ type: "text", text: input.prompt ?? "", mentions: [] }];
       const thread = this.rt.host.createThread(tx, {
         id, executionTarget: "cloud", projectId: parentThread.projectId, providerId, parentThreadId: parent.threadId,
+        shortMode: null, leanMode: null,
         title, titleFallback: this.rt.host.deriveTitleFallback(prompt) ?? `${HARNESS_NAMES[providerId]} child`, status: "pending",
       });
       if (!title && this.rt.isHome(parent.threadId)) this.rt.host.queueTitle(tx, thread.id, prompt);
@@ -354,10 +357,6 @@ export class CloudChildren {
     const thread = this.rt.host.getThread(threadId);
     const parent = this.reportedParent(thread);
     if (!thread?.parentThreadId || !parent || isCloudThread(parent)) return;
-    if (teleportBlocked(this.rt.host.db, parent.id)) {
-      void this.holdChildReport(threadId, status, turn, error).then(() => this.deliverChildReports(), (error: unknown) => this.rt.host.warn("A child report could not be saved", error, { threadId }));
-      return;
-    }
     this.rt.host.hooks.childTurnEnded?.({ ...thread, parentThreadId: thread.parentThreadId }, status, error, turn);
   }
 
@@ -372,9 +371,6 @@ export class CloudChildren {
     if (!parentId || !input.success) return;
     const { text, queue = false } = input.data;
     const send = async () => {
-      // A Teleport either way refuses sends until it lands: wait for it, for up to 10 minutes.
-      for (let waits = 0; this.moving(parentId) && waits < 300 && !this.rt.stopped; waits++) await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (this.moving(parentId)) throw new Error("its parent was still moving after 10 minutes");
       const parent = this.rt.host.getThread(parentId);
       if (!parent || parent.archivedAt || parent.deletedAt) return;
       // A Cloud parent (a stale move mark, one sharing a sandbox, or a Teleport that landed there) shows on every computer
@@ -389,17 +385,6 @@ export class CloudChildren {
     this.telling.set(parentId, next);
   }
 
-  /** A parent moving either way holds its children's reports until it lands. Teleport to Local closes the Cloud session
-   *  that Core's reports go to, so without the hold a turn ending meanwhile reaches neither copy. */
-  teleportingParent(threadId: string): boolean {
-    const parent = this.reportedParent(this.rt.host.getThread(threadId));
-    return Boolean(parent && this.moving(parent.id));
-  }
-
-  private moving(threadId: string): boolean {
-    return teleportBlocked(this.rt.host.db, threadId) || localTeleports.has(threadId);
-  }
-
   holdChildReport(child: string, status: ThreadEventTurnStatus, turn: string, error?: string): Promise<void> {
     return this.rt.updateRecords(CHILD_REPORTS, childReportSchema, (reports) => ({ ...reports, [`${child}:${turn}`]: { child, status, turn, ...(error ? { error } : {}) } }));
   }
@@ -410,11 +395,10 @@ export class CloudChildren {
         for (;;) {
           const reports = Object.entries(await this.rt.records(CHILD_REPORTS, childReportSchema));
           if (!reports.length || this.rt.stopped) return;
-          let waiting = false, failed = false;
+          let failed = false;
           for (const [key, report] of reports) {
             const thread = this.rt.host.getThread(report.child);
             const parent = this.reportedParent(thread);
-            if (parent && this.moving(parent.id)) { waiting = true; continue; }
             const status = report.status as ThreadEventTurnStatus;
             if (parent && isCloudThread(parent)) {
               const sent = await this.noticeCloudParent(report.child, status, report.turn).then(() => true, (error: unknown) => { this.rt.host.warn("A child report could not be sent", error, { threadId: report.child }); return false; });
@@ -424,8 +408,7 @@ export class CloudChildren {
             }
             await this.rt.updateRecords(CHILD_REPORTS, childReportSchema, ({ [key]: _done, ...rest }) => rest);
           }
-          if (failed && !waiting) return;
-          if (waiting) await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (failed) return;
         }
       } finally { this.delivering = undefined; }
     })();
@@ -455,8 +438,7 @@ export class CloudChildren {
     const reply = this.rt.host.getLastOutput(child.id)?.trim();
     // Judged on this turn's own reply; a parent mid-move gets the held report afterwards, judged then (#1395).
     const report = { childThreadId: child.id, parentThreadId: parent.id, reply: this.rt.host.getLastOutput(child.id, turn), turnId: turn, turnStatus: status };
-    const moving = this.moving(parent.id);
-    if (!moving && this.rt.host.isRepeatedChildReport(report)) return;
+    if (this.rt.host.isRepeatedChildReport(report)) return;
     const text = status === "refused" || status === "blocked"
       ? `[Cloudroom] Child thread ${name} has not started: ${cause} ${status === "refused" ? "It starts by itself once that clears, so don't spawn a replacement. If it can't wait, ask" : "That may not change soon, so ask"} the user to archive it, then spawn it again with --shared-sandbox.`
       : status === "completed"
@@ -465,7 +447,7 @@ export class CloudChildren {
           ? `[Cloudroom] Child thread ${name} was interrupted. If the user stopped it, do not restart or replace its work unless they ask.`
           : `[Cloudroom] Child thread ${name} failed or its outcome is uncertain.${cause ? ` Cause: ${cause.trim().replace(/\.$/, "")}.` : ""} ${status === "not_started" ? "It did not start." : "Its turn did not finish; resend the task if it still matters."}`;
     // The child's title, reply and cause never carry the envelope Cloudroom's own instructions come in.
-    if (this.queuePrompt(parent.id, `notice_${createHash("sha256").update(`${child.id}:${turn}`).digest("hex").slice(0, 40)}`, defuseInstructions(text)) && !moving) this.rt.host.rememberChildReport(report);
+    if (this.queuePrompt(parent.id, `notice_${createHash("sha256").update(`${child.id}:${turn}`).digest("hex").slice(0, 40)}`, defuseInstructions(text))) this.rt.host.rememberChildReport(report);
   }
 
   /** Whether a child's Core reports its turns itself: its session's start named a parent thread, which an agent switch

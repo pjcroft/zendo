@@ -16,8 +16,12 @@ const CATALOG_FAILURE_TTL: Duration = Duration::from_secs(3 * 60);
 const CATALOG_REFRESH_TTL: Duration = Duration::from_secs(60);
 /// Successful catalog probes slower than this are recorded as diagnostics so hanging CLIs stand out.
 const SLOW_CATALOG_PROBE_MS: u64 = 5_000;
-/// Cap `/v1/capabilities` probing below the app's 30 s HTTP timeout so slow CLIs never fail the whole request.
-const CAPABILITIES_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Cap `/v1/capabilities` probing below the GUI status client's 5 s timeout
+/// (2026-12-17): at 20 s a sleeping gpu-box behind the OpenCode probe made
+/// every status poll abort client-side for ~a minute, holding up harnesses
+/// that were never slow. Probes past this detach and keep warming the cache,
+/// so the next poll picks their results up.
+const CAPABILITIES_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// What starting Claude with an exact model its catalog omits found for that model (#1059).
 #[derive(Clone)]
@@ -187,7 +191,17 @@ impl Manager {
         let (sampled_at, resources) = self.observability.resources();
         let storage = self.storage.snapshot();
         let local = self.local.lock().unwrap();
-        let mut sessions: Vec<_> = local.sessions.values().collect();
+        // Our own probes aren't Paul's threads, and a deleted thread is gone the moment it's tombstoned
+        // even while its bytes wait out the debounce, here or anywhere a GUI reads (purge.rs).
+        let mut sessions: Vec<_> = local
+            .sessions
+            .values()
+            .filter(|s| {
+                !local.is_test(&s.session_id)
+                    && !s.gone()
+                    && !local.tombstones.contains_key(&s.session_id)
+            })
+            .collect();
         sessions.sort_unstable_by_key(|s| std::cmp::Reverse(s.last_sequence));
         // Only a safe summary leaves this endpoint, never receipts, prompts or native records.
         let summaries: Vec<_> = sessions
@@ -218,24 +232,75 @@ impl Manager {
             "mac":{"waiting":self.mac.waiting()}})
     }
 
-    /// The latest 1,000 sessions, newest activity first. Prompts, receipts and records stay
-    /// behind the per-session endpoints.
+    /// Every session Paul has, newest activity first. Prompts, receipts and records stay behind the
+    /// per-session endpoints. No cap: this list is how a GUI reconciles the threads it shows, and a
+    /// session past a cap would silently leave sync's view — summaries are small, and absence must never
+    /// look like deletion.
+    ///
+    /// Real delete rides along (purge.rs). `generation` changes on every journal rewrite, so a GUI that
+    /// sees a new one drops its cursors and reconciles whole instead of trusting sequences that were
+    /// renumbered under it. `tombstones` names every deleted ID with nothing else, which is how a Mac
+    /// that was offline through a purge learns to drop its copy rather than offer it back. A tombstoned
+    /// session never appears in `sessions`, not even during the debounce before its compaction: the GUI
+    /// doesn't treat a listed session as dead, so listing one would keep it on Paul's Mac. Absence here
+    /// plus a tombstone is the delete signal, never absence alone. `storage` is what Settings shows, because growth should be something
+    /// Paul can see rather than something an audit discovers. Test sessions never appear at all.
     pub fn list_sessions(&self) -> Value {
-        let local = self.local.lock().unwrap();
-        let mut sessions: Vec<_> = local.sessions.values().collect();
+        let mut local = self.local.lock().unwrap();
+        let journal_bytes = local.journal_bytes();
+        let (mut live, mut archived, mut test, mut pending) = (0, 0, 0, 0);
+        for s in local.sessions.values() {
+            if local.is_test(&s.session_id) {
+                test += 1;
+            } else if s.gone() {
+                pending += 1;
+            } else if s.archived {
+                archived += 1;
+            } else {
+                live += 1;
+            }
+        }
+        let tombstones: Vec<_> = local
+            .tombstones
+            .values()
+            .map(|t| json!({"session_id":t.session_id,"deleted_at_ms":t.deleted_at_ms}))
+            .collect();
+        let storage = json!({"live":live,"archived":archived,"tombstones":tombstones.len(),
+            "journal_bytes":journal_bytes,"test":test,"pending_purge":pending,
+            "records":local.journal.last()});
+        let generation = local.generation.clone();
+        let mut sessions: Vec<_> = local
+            .sessions
+            .values()
+            .filter(|s| {
+                !local.is_test(&s.session_id)
+                    && !s.gone()
+                    && !local.tombstones.contains_key(&s.session_id)
+            })
+            .collect();
         sessions.sort_unstable_by_key(|s| std::cmp::Reverse(s.last_sequence));
         let summaries: Vec<_> = sessions
             .iter()
-            .take(1000)
             .map(|s| {
                 json!({"session_id":s.session_id,"harness":s.harness,"model":s.model,"provider":s.provider,
                 "state":s.state,"workspace":s.workspace,"parent_session":s.parent_session,
                 "title":s.title,"archived":s.archived,"parent_thread":s.parent_thread(),"last_app_prompt":s.last_app_prompt,
                 "current_request":s.current_request,"queued":s.queue.len(),
-                "last_sequence":s.last_sequence,"last_activity_ms":s.last_activity})
+                "last_sequence":s.last_sequence,"last_activity_ms":s.last_activity,
+                // Zendo cross-Mac sync: identity, the session this one continues, Core-timed dates,
+                // status detail a sidebar needs without streaming, and the per-field thread metadata.
+                "thread_id":s.canonical_thread_id(),"project_id":s.project_id(),"reasoning":s.reasoning,
+                "pinned":s.pinned,"queue_paused":s.queue_paused,"last_prompt_state":s.last_prompt_state,
+                "continued_from":s.continued.as_ref().and_then(|c| c["from"].as_str()),
+                "continuing":s.continuing,
+                // What created it. Sessions the removed App feature started were plain starts with
+                // no parent, so this is how a GUI still tells one from a thread Paul started.
+                "origin":s.origin(),"origin_label":s.origin_label(),
+                "created_at_ms":s.created_at,"attention_at_ms":s.attention_at,"meta":s.thread_meta})
             })
             .collect();
-        json!({"total":sessions.len(),"sessions":summaries})
+        json!({"total":sessions.len(),"sessions":summaries,"thread_sync":true,"thread_modes":true,
+            "generation":generation,"tombstones":tombstones,"storage":storage})
     }
 
     fn catalog_slot(&self, kind: runtime::Kind) -> Option<&CatalogSlot> {
@@ -978,6 +1043,7 @@ mod tests {
             rpc_timeout: Duration::from_secs(5),
             diagnostic_upload: Duration::from_secs(60),
             previous_exit_wait: Duration::from_secs(3),
+            boundary: None,
         };
 
         let fp0 = catalog_fingerprint(&config, runtime::Kind::Codex);

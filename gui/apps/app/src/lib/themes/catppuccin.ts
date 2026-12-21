@@ -46,49 +46,51 @@ export const catppuccinThemeCss = `
   --ansi-15: #bcc0cc;  --ansi-bg-fg-15: #11111b;
 }
 .dark {
+  /* War Room: upstream ships Mocha here; War Room's locked dark flavour is
+     Frappé (Base / Text anchors below). Same variable set, Frappé values. */
   /* Anchors: Base / Text */
-  --canvas: #1e1e2e;
-  --ink: #cdd6f4;
+  --canvas: #303446;
+  --ink: #c6d0f5;
 
   /* Accent: Mauve */
-  --primary: #cba6f7;
-  --primary-foreground: #1e1e2e;
-  --timeline-accent: #89b4fa; /* Blue */
+  --primary: #ca9ee6;
+  --primary-foreground: #303446;
+  --timeline-accent: #8caaee; /* Blue */
   --file-accent: var(--timeline-accent);
 
   /* Text tiers: Subtext1 / Subtext0 / Overlay1 */
-  --muted-foreground: #bac2de;
-  --readback-foreground: #a6adc8;
-  --subtle-foreground: #7f849c;
+  --muted-foreground: #b5bfe2;
+  --readback-foreground: #a5adce;
+  --subtle-foreground: #838ba7;
 
-  /* Semantic — lighter pastels so they read on the dark base */
-  --destructive: #f38ba8;
-  --destructive-foreground: #1e1e2e;
-  --destructive-text: #f38ba8;
-  --warning: #f9e2af;
-  --warning-text: #f9e2af;
-  --attention: #fab387;
-  --success: #a6e3a1;
-  --diff-added: #a6e3a1;
-  --diff-removed: #f38ba8;
-  --pr-merged: #cba6f7;
+  /* Semantic — Frappé pastels so they read on the dark base */
+  --destructive: #e78284;
+  --destructive-foreground: #303446;
+  --destructive-text: #e78284;
+  --warning: #e5c890;
+  --warning-text: #e5c890;
+  --attention: #ef9f76;
+  --success: #a6d189;
+  --diff-added: #a6d189;
+  --diff-removed: #e78284;
+  --pr-merged: #ca9ee6;
 
-  /* Terminal — official Catppuccin Mocha ANSI */
-  --ansi-0:  #45475a;  --ansi-bg-fg-0:  #cdd6f4;
-  --ansi-1:  #f38ba8;  --ansi-bg-fg-1:  #11111b;
-  --ansi-2:  #a6e3a1;  --ansi-bg-fg-2:  #11111b;
-  --ansi-3:  #f9e2af;  --ansi-bg-fg-3:  #11111b;
-  --ansi-4:  #89b4fa;  --ansi-bg-fg-4:  #11111b;
-  --ansi-5:  #f5c2e7;  --ansi-bg-fg-5:  #11111b;
-  --ansi-6:  #94e2d5;  --ansi-bg-fg-6:  #11111b;
-  --ansi-7:  #bac2de;  --ansi-bg-fg-7:  #11111b;
-  --ansi-8:  #585b70;  --ansi-bg-fg-8:  #cdd6f4;
-  --ansi-9:  #f38ba8;  --ansi-bg-fg-9:  #11111b;
-  --ansi-10: #a6e3a1;  --ansi-bg-fg-10: #11111b;
-  --ansi-11: #f9e2af;  --ansi-bg-fg-11: #11111b;
-  --ansi-12: #89b4fa;  --ansi-bg-fg-12: #11111b;
-  --ansi-13: #f5c2e7;  --ansi-bg-fg-13: #11111b;
-  --ansi-14: #94e2d5;  --ansi-bg-fg-14: #11111b;
-  --ansi-15: #a6adc8;  --ansi-bg-fg-15: #11111b;
+  /* Terminal — official Catppuccin Frappé ANSI */
+  --ansi-0:  #51576d;  --ansi-bg-fg-0:  #c6d0f5;
+  --ansi-1:  #e78284;  --ansi-bg-fg-1:  #232634;
+  --ansi-2:  #a6d189;  --ansi-bg-fg-2:  #232634;
+  --ansi-3:  #e5c890;  --ansi-bg-fg-3:  #232634;
+  --ansi-4:  #8caaee;  --ansi-bg-fg-4:  #232634;
+  --ansi-5:  #f4b8e4;  --ansi-bg-fg-5:  #232634;
+  --ansi-6:  #81c8be;  --ansi-bg-fg-6:  #232634;
+  --ansi-7:  #b5bfe2;  --ansi-bg-fg-7:  #232634;
+  --ansi-8:  #626880;  --ansi-bg-fg-8:  #c6d0f5;
+  --ansi-9:  #e78284;  --ansi-bg-fg-9:  #232634;
+  --ansi-10: #a6d189;  --ansi-bg-fg-10: #232634;
+  --ansi-11: #e5c890;  --ansi-bg-fg-11: #232634;
+  --ansi-12: #8caaee;  --ansi-bg-fg-12: #232634;
+  --ansi-13: #f4b8e4;  --ansi-bg-fg-13: #232634;
+  --ansi-14: #81c8be;  --ansi-bg-fg-14: #232634;
+  --ansi-15: #a5adce;  --ansi-bg-fg-15: #232634;
 }
 `;

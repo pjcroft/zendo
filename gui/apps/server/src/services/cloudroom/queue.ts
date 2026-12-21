@@ -11,7 +11,7 @@ import { appRequestId } from "./cloud-threads.js";
 import { cloudPromptLimit, commandReasoning, feature, harnessProfile, promptPayload } from "./protocol.js";
 import type { CloudRuntime } from "./runtime.js";
 import { sandboxThread } from "./sandboxes.js";
-import { binding, command, commands, effectivePrompt, queuedPrompts, saveCommandState, teleportBlocked, unstartedTurn, type Binding, type Command } from "./store.js";
+import { binding, command, commands, effectivePrompt, queuedPrompts, saveCommandState, unstartedTurn, type Binding, type Command } from "./store.js";
 
 export interface QueueHooks {
   deliver: (threadId: string) => Promise<void>;
@@ -34,7 +34,7 @@ export class CloudQueue {
   enqueue(threadId: string, id: string, action: Command["command"], input: object, at?: number): void {
     const previous = command(this.rt.host.db, id);
     if (previous) {
-      const { customInstructions: _instructions, workspaceContext: _workspace, ...original } = JSON.parse(previous.input);
+      const { customInstructions: _instructions, modeInstructions: _modes, workspaceContext: _workspace, ...original } = JSON.parse(previous.input);
       if (previous.threadId !== threadId || previous.command !== action || JSON.stringify(original) !== JSON.stringify(input)) {
         throw new ApiError(409, "request_conflict", "Request ID was already used with different content");
       }
@@ -80,7 +80,6 @@ export class CloudQueue {
   }
 
   async queueMessage(thread: Thread, payload: SendMessageRequest) {
-    if (teleportBlocked(this.rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Messages are disabled until Teleport finishes.");
     const id = await this.rt.requestId(thread.id, payload.requestId);
     await this.hooks.send(thread, { ...payload, requestId: id });
     return this.queuedMessage(binding(this.rt.host.db, thread.id)!, command(this.rt.host.db, id)!);
@@ -181,7 +180,7 @@ export class CloudQueue {
       if (target.state === "sending") {
         saveCommandState(tx, threadId, target.id, "cancelled");
         // It may have carried the custom instructions; the next message must.
-        if (JSON.parse(target.input).customInstructions) this.rt.host.markInstructionsLost(tx, threadId);
+        if (JSON.parse(target.input).customInstructions || JSON.parse(target.input).modeInstructions) this.rt.host.markInstructionsLost(tx, threadId);
       }
       saveCommandState(tx, threadId, cancel.id, "completed");
       return true;

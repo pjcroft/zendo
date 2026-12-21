@@ -36,13 +36,13 @@ For flags, Cloud loops, and scripts:
 
 1. **Read the area first.** Find the real files, docs, and skills the job touches. The loop's agent starts cold, so put concrete paths in its prompt.
 2. **Write a short prompt** from the template below. Simple and short beats thorough: a few lines, at most about 15, in calm, plain words. No long checklists, nothing adversarial. One job per loop. If the loop may push, delete, or flag a serious security issue, have it ask a subagent on another model to check first, in a few lines, like: "Branch X removes Y. Check it won't break anything. Only flag serious issues, not nitpicks. End with SHIP or HOLD: reason."
-3. **Create it.** Write the prompt to `/tmp/<name>-prompt.txt`, then:
+3. **Create it.** Write the prompt to `"${TMPDIR:-/tmp}/<name>-prompt.txt"` — a bounded thread's scratch is `$TMPDIR`, and `/tmp` itself may not be writable — then:
 
    ```bash
    room-cli loop create --project "$ROOM_PROJECT_ID" --name "<Name> (every 4 hours)" \
      --cron "0 */4 * * *" --timezone <zone> \
      --provider <id> --model '<model>' --reasoning <level> \
-     --environment "<main checkout>" --prompt "$(cat /tmp/<name>-prompt.txt)" --json
+     --environment "<main checkout>" --prompt "$(cat "${TMPDIR:-/tmp}/<name>-prompt.txt")" --json
    ```
 
 4. **Test it once.** In a Cloud thread, see "In a Cloud thread" below.

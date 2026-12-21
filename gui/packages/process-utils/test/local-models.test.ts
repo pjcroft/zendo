@@ -144,13 +144,11 @@ describe("local-models", () => {
     expect(web.every(isValidStarterLocalModel)).toBe(true);
   });
 
-  it("drops website catalog entries without pins and uses the built-in list", async () => {
-    const unpinned = FALLBACK_STARTER_LOCAL_MODELS.map(
-      ({ revision: _revision, sha256: _sha256, ollamaSha256: _ollama, ...rest }) => rest,
-    );
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(unpinned));
+  it("serves the built-in list without asking the website (build 65)", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json([]));
     const models = await fetchStarterLocalModels(64);
     expect(models.map((m) => m.sha256)).toEqual(FALLBACK_STARTER_LOCAL_MODELS.map((m) => m.sha256));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   describe("pinned GGUF for the built-in engine", () => {

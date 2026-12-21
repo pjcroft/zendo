@@ -118,6 +118,7 @@ async function startDesktopSmokeServer(
           appearance: {
             customCss: null,
             faviconColor: "default",
+            font: "default",
             themeId: "default",
             resolvedCodeTheme: {
               dark: "pierre-dark",

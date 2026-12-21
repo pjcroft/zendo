@@ -1,5 +1,4 @@
-import { getDefaultStore, useAtom } from "jotai";
-import { cloudCanRunHarness } from "@/hooks/queries/cloudroom-queries";
+import { useAtom } from "jotai";
 import { createSyncedPreferenceAtom } from "@/lib/ui-preferences/synced-preference-atom";
 import { withLocalStorage } from "@/lib/browser-storage";
 
@@ -52,23 +51,19 @@ export function saveNewThreadMachine(
 }
 
 export function startingExecutionTarget(
-  newThread: boolean,
-  projectId?: string | null,
+  _newThread: boolean,
+  _projectId?: string | null,
 ): "local" | "cloud" {
-  if (!newThread) {
-    const project = projectId ? readSaved(projectKey(projectId)) : null;
-    return (project ?? readSaved(LAST_STARTED_KEY)) === "cloud" ? "cloud" : "local";
-  }
-  return getDefaultStore().get(startingMachineAtom) === "last" && localSticks(projectId) ? "local" : "cloud";
+  // Build 72: local threads are out of the pickers. Threads run on the
+  // server, where both Macs can see them; a remembered Local pick from
+  // an older build must not resurrect one.
+  return "cloud";
 }
 
 export function agentExecutionTarget(
   target: "local" | "cloud",
-  cloudPicked: boolean,
-  providerId: string,
+  _cloudPicked: boolean,
+  _providerId: string,
 ): "local" | "cloud" {
-  return target === "cloud" && !cloudPicked && providerId !== "" &&
-    !cloudCanRunHarness(providerId)
-    ? "local"
-    : target;
+  return target;
 }

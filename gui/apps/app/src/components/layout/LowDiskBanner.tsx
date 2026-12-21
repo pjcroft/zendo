@@ -35,7 +35,7 @@ export function LowDiskBanner() {
       <Icon name="AlertTriangle" className="size-4 shrink-0 text-destructive" />
       <span className="min-w-0 flex-1 truncate">
         <strong>
-          The disk on {storage.computerName || "the computer running Cloudroom"}{" "}
+          The disk on {storage.computerName || "the computer running Zendo"}{" "}
           is almost full: {gb(storage.freeBytes)} free.
         </strong>{" "}
         {storage.usedBytes === null

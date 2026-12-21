@@ -2,6 +2,9 @@
 #[cfg(unix)]
 pub mod api;
 #[cfg(unix)]
+#[cfg(unix)]
+pub mod boundary;
+#[cfg(unix)]
 pub mod computer_use;
 #[cfg(unix)]
 pub mod config;
@@ -25,6 +28,8 @@ pub mod secrets;
 pub mod session;
 #[cfg(unix)]
 pub mod sync;
+#[cfg(unix)]
+pub mod warroom;
 #[cfg(unix)]
 pub mod workspace;
 
@@ -104,6 +109,31 @@ pub const FEATURES: &[&str] = &[
     "fs",
     "local_terminal",
     "director_scan",
+    // Zendo cross-Mac sync: journaled per-field thread metadata, the
+    // `thread-meta` endpoint, and a session list that carries identity,
+    // dates, status detail and that metadata for every session.
+    "thread_sync",
+    // Real delete: a deleted thread's bytes leave the journal and the copies outside it within minutes,
+    // the session list carries the journal generation, the tombstones and storage counts, test sessions
+    // stay invisible and purge themselves, and Settings can compact now (session/purge.rs).
+    "real_delete",
+    // A per-thread edit boundary enforced with Landlock, the `boundary` thread-metadata field,
+    // and the report and folder browser the composer pill reads (boundary.rs).
+    "edit_boundary",
+    // Short / Lean thread modes sync as their own metadata field. A GUI checks for this before it sends
+    // one, because an older Core refuses an unknown field and a refused patch must never jam an outbox.
+    "thread_modes",
+    // Project delete: deleting a project purges its server threads through real delete and
+    // removes its folder under the workspace root, guarded and folder-first
+    // (session/project_delete.rs). A GUI checks this before it offers the delete, because an
+    // older Core would leave the folder behind after the sidebar row went.
+    "project_delete",
+    // Folderless chats get their own directory under `.chats/`, the workspace root
+    // can't be registered through any path, and Add a folder can plan a name, list
+    // what a thread may take with it, and copy it without overwriting
+    // (workspace/folder.rs). A GUI checks this before it offers the dialog, because
+    // an older Core would still be handing out `/code` itself.
+    "chat_folders",
 ];
 
 /// The harness binary Core starts, resolved once here. A wake can switch OpenCode 1 to 2, another package behind the
@@ -190,9 +220,10 @@ pub async fn serve(mut config: config::Config) -> Result<(), Box<dyn std::error:
     manager.start_memory_guard();
     manager.start_limit_resumer();
     manager.start_uploader();
+    manager.start_purge_loop();
     manager.start_auth_monitor();
     manager.start_repo_sync();
-    eprintln!("Cloudroom listening on {}", listener.local_addr()?);
+    eprintln!("Zendo listening on {}", listener.local_addr()?);
     let shutdown = manager.clone();
     let mut changed = manager.subscribe();
     let server = axum::serve(listener, api::router(manager.clone(), config.token))
@@ -208,7 +239,7 @@ pub async fn serve(mut config: config::Config) -> Result<(), Box<dyn std::error:
             let _ = changed.wait_for(|_| manager.is_stopping()).await;
             // A peer may stop reading bytes already buffered by HTTP, outside the SSE queue.
             tokio::time::sleep(runtime::SHUTDOWN_GRACE + Duration::from_secs(2)).await;
-        } => eprintln!("Cloudroom stopped waiting for unresponsive HTTP clients"),
+        } => eprintln!("Zendo stopped waiting for unresponsive HTTP clients"),
     }
     Ok(())
 }

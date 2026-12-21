@@ -9,7 +9,7 @@ import { countThreads, getAppSettings, getLatestStoredThreadEventOfTypes, getThr
 import type { ServerLogger } from "../../types.js";
 import { localLogins, reportCloudFailure, scrub } from "../cloudroom/setup-telemetry.js";
 import { buildTurnFailedEvent, loadFailedTurn, turnFailureFacts } from "../threads/turn-failed.js";
-import { CORE_PLAN_LIMIT, notePlanLimit, notePlanLimitEnded } from "./plan-limit-telemetry.js";
+import { includesCorePlanLimit, notePlanLimit, notePlanLimitEnded } from "./plan-limit-telemetry.js";
 import type { TelemetryService } from "./telemetry.js";
 import { WORKTREE_CHECKOUT_MISSING } from "../environments/environment-engine.js";
 
@@ -118,7 +118,7 @@ export function noteTurnFailed(threadId: string, cloud?: CloudFailure): void {
     const sharing = current.telemetryAllowed !== false && settings.telemetryEnabled;
     const refusal = refused ? { cloud_code: cloud?.code ?? null, cloud_step: cloud?.step ?? null, ...(sharing ? { local_logins: await localLogins() } : {}), default_agent: settings.defaultProviderId ?? "none" } : {};
     // Core reports a Cloud plan limit only in its failure reason, so it counts as one with Local's category.
-    const cloudCategory = cloud?.message?.includes(CORE_PLAN_LIMIT) ? "rate-limit" : cloud?.category;
+    const cloudCategory = includesCorePlanLimit(cloud?.message) ? "rate-limit" : cloud?.category;
     const category = failed?.errorInfo?.category ?? cloudCategory ?? "unknown";
     // Local waits; Cloud notes its own in saveStatus. A thread already running again (a queued message) never waited.
     if (execution === "local") {

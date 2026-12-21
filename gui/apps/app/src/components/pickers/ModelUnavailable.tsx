@@ -35,6 +35,7 @@ import {
   type AntigravityCloudDialogMode,
 } from "@/components/AntigravityCloudLogin";
 import { formatModelLoadErrorText } from "./model-load-error-message";
+import { plainErrorDetail } from "@/lib/plain-error";
 import { isLocalCapableProvider, LocalModelInstaller } from "./LocalModelInstaller";
 
 function shortReason(error: SystemExecutionOptionsModelLoadError | null) {
@@ -201,8 +202,16 @@ export function ModelUnavailable({
     meta: { showErrorToast: !needsSignIn },
     mutationFn: async (restart: boolean) => {
       const queryKey = systemExecutionOptionsQueryKey(identity);
+      // Build 56: a retry also re-asks whether the core is reachable. The
+      // picker used to reload models against a connection answer up to
+      // ten seconds old, so a core that had just come back still read as
+      // gone.
+      const refreshConnection = queryClient.refetchQueries({
+        queryKey: ["cloudroom-connection"],
+      });
       if (!restart) {
         await Promise.all([
+          refreshConnection,
           queryClient.refetchQueries({ queryKey, exact: true }),
           ...(providerId === "acp-antigravity"
             ? [
@@ -214,6 +223,7 @@ export function ModelUnavailable({
         ]);
         return;
       }
+      await refreshConnection;
       const result = await restartProviderModels(queryClient, providerId, routing);
       if (result.modelLoadError?.code === "auth_required") {
         throw new Error(`Still signed out of ${providerLabel}.`);
@@ -341,7 +351,7 @@ export function ModelUnavailable({
   // A timeout's detail is the agent's own text, e.g. Hermes's `hermes gateway install` (#3605); a failure's is a raw
   // error and stays in the tooltip.
   const hint =
-    error?.updateHint ?? (error?.code === "timeout" ? error.detail : undefined);
+    error?.updateHint ?? (error?.code === "timeout" ? plainErrorDetail(error.detail) : undefined);
 
   return (
     <div

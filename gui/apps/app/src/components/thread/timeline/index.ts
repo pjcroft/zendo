@@ -17,6 +17,8 @@ export type {
   ThreadTimelineInlineMessageEditor,
   ThreadTimelineForkMessageHandler,
   ThreadTimelineAddToChatHandler,
+  ThreadTimelineReactMessageHandler,
+  ThreadTimelineHumanizeMessageHandler,
   ThreadTimelineSendToMainMessageHandler,
   ThreadTimelineConsumerMessageAction,
   ThreadTimelineLinkHandler,

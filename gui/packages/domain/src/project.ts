@@ -11,6 +11,9 @@ export const projectSchema = z.object({
   kind: projectKindSchema,
   name: z.string(),
   gitRemoteUrl: z.string().nullable(),
+  /** What a new thread here starts with. Null takes the app default, which is on. */
+  shortModeDefault: z.boolean().nullable().optional(),
+  leanModeDefault: z.boolean().nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });

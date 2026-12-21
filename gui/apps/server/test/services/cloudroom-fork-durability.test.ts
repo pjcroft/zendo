@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createThread, getThread } from "@cloudroom/db";
 import { cloudroom } from "../../src/services/cloudroom/commands.js";
-import { saveTeleportProgress } from "../../src/services/cloudroom/store.js";
 import { withTestHarness } from "../helpers/test-app.js";
 import { seedHostSession, seedProjectWithSource, seedThread } from "../helpers/seed.js";
 
@@ -17,14 +16,12 @@ type Internals = {
   childTurnEnded?: (child: { id: string }, status: string) => void;
 };
 
-it("delivers a child report held during Teleport once, after the app restarts", async () => {
+it("delivers a child report held once, after the app restarts", async () => {
   await withTestHarness(async (harness) => {
     const { host } = seedHostSession(harness.deps);
     const { project } = seedProjectWithSource(harness.deps, { hostId: host.id });
     const parent = seedThread(harness.deps, { projectId: project.id });
     const child = createThread(harness.db, harness.hub, { projectId: project.id, parentThreadId: parent.id, executionTarget: "cloud", providerId: "codex", status: "idle" });
-    const progress = { id: "teleport-1", owner: "test", completed: 0, total: 1 };
-    saveTeleportProgress(harness.db, parent.id, { ...progress, phase: "uploading" });
 
     const before = cloudroom(harness.deps) as unknown as Internals;
     const lost = vi.fn();
@@ -35,7 +32,6 @@ it("delivers a child report held during Teleport once, after the app restarts", 
     const after = new (before.constructor as new (deps: unknown) => Internals)(harness.deps);
     const reports = vi.fn();
     after.childTurnEnded = reports;
-    saveTeleportProgress(harness.db, parent.id, { ...progress, phase: "complete" });
     await after.children.deliverChildReports();
     await after.children.deliverChildReports();
 

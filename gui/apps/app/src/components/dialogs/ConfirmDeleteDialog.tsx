@@ -15,6 +15,8 @@ interface ConfirmDeleteDialogContentProps {
   confirmLabel: string;
   confirmVariant?: "destructive" | "default";
   pending: boolean;
+  /** The confirm isn't available yet (a preview is loading, or it came back blocked). Cancel still works, unlike pending. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel?: () => void;
   secondaryAction?: { label: string; onClick: () => void };
@@ -37,6 +39,7 @@ export function ConfirmDeleteDialogContent({
   confirmLabel,
   confirmVariant = "destructive",
   pending,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   secondaryAction,
@@ -100,7 +103,7 @@ export function ConfirmDeleteDialogContent({
           variant={confirmVariant}
           size={compact ? "sm" : undefined}
           className={buttonClass}
-          disabled={pending}
+          disabled={pending || confirmDisabled}
           onClick={onConfirm}
         >
           {confirmLabel}

@@ -137,10 +137,7 @@ export function ScansView() {
   const free = plan === "free";
   const upgrade = (kind: ScanKind) => free && state !== null && state[kind].used;
   const start = (kind: ScanKind, confirmed = false) => {
-    if (upgrade(kind)) {
-      rpc.call("scans_upgrade_clicked", null).catch(() => {});
-      return navigate.openUrl("https://www.cloudroom.dev/billing?from=scans");
-    }
+    if (upgrade(kind)) return; // Build 65: an upstream free-plan limit, with nothing to sell.
     if (!confirmed && cheapPlan) {
       setConfirming(kind);
       return;
@@ -151,8 +148,7 @@ export function ScansView() {
       (error: unknown) => {
         setStarting(null);
         showLoopError(
-          error instanceof Error ? error.message : "The scan could not start.",
-          () => navigate.openUrl("https://www.cloudroom.dev/billing?from=scans"),
+          error instanceof Error ? error.message : "The scan could not start."
         );
       },
     );
@@ -166,7 +162,7 @@ export function ScansView() {
       kind,
       running: running !== null,
       disabled: running === null && (starting !== null || plan === undefined || state === null || (kind === "workflow" && !agents?.length)),
-      cta: running ? "Open your scan" : upgrade(kind) ? "Upgrade to scan" : starting === kind ? "Starting…" : kind === "workflow" ? "Scan my workflow" : "Cyber scan",
+      cta: running ? "Open your scan" : upgrade(kind) ? "Scan used" : starting === kind ? "Starting…" : kind === "workflow" ? "Scan my workflow" : "Cyber scan",
       onClick: () => (running ? navigate.toThread(running) : start(kind)),
     };
   };

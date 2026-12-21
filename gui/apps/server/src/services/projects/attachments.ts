@@ -400,6 +400,40 @@ function collectCloudCommandAttachmentPaths(
   }
 }
 
+function collectEventAttachmentPaths(
+  rows: readonly { data: string; itemKind?: string | null; type: string }[],
+  paths: Set<string>,
+): void {
+  for (const row of rows) {
+    if (
+      row.type !== "client/turn/requested" &&
+      row.type !== "system/operation" &&
+      !(
+        (row.type === "item/started" || row.type === "item/completed") &&
+        (row.itemKind === undefined || row.itemKind === "userMessage")
+      )
+    ) {
+      continue;
+    }
+    const data = safeParseJson(row.data) as Record<string, unknown> | null;
+    if (!data || typeof data !== "object") continue;
+    if (row.type === "client/turn/requested") {
+      collectPromptInputAttachmentPaths(data.input, paths);
+      if (Array.isArray(data.inputGroups)) {
+        for (const group of data.inputGroups) {
+          collectPromptInputAttachmentPaths(group, paths);
+        }
+      }
+    } else if (row.type === "system/operation") {
+      const metadata = data.metadata as Record<string, unknown> | undefined;
+      collectPromptInputAttachmentPaths(metadata?.seed, paths);
+    } else {
+      const item = data.item as Record<string, unknown> | undefined;
+      collectPromptInputAttachmentPaths(item?.content, paths);
+    }
+  }
+}
+
 function collectThreadProjectAttachmentPaths(
   db: DbQueryConnection,
   threadId: string,
@@ -424,24 +458,7 @@ function collectThreadProjectAttachmentPaths(
     )
     .all();
 
-  for (const row of eventRows) {
-    const data = safeParseJson(row.data) as Record<string, unknown> | null;
-    if (!data || typeof data !== "object") continue;
-    if (row.type === "client/turn/requested") {
-      collectPromptInputAttachmentPaths(data.input, paths);
-      if (Array.isArray(data.inputGroups)) {
-        for (const group of data.inputGroups) {
-          collectPromptInputAttachmentPaths(group, paths);
-        }
-      }
-    } else if (row.type === "system/operation") {
-      const metadata = data.metadata as Record<string, unknown> | undefined;
-      collectPromptInputAttachmentPaths(metadata?.seed, paths);
-    } else {
-      const item = data.item as Record<string, unknown> | undefined;
-      collectPromptInputAttachmentPaths(item?.content, paths);
-    }
-  }
+  collectEventAttachmentPaths(eventRows, paths);
 
   for (const row of db
     .select({ content: queuedThreadMessages.content })
@@ -534,4 +551,73 @@ export async function deleteProjectAttachments(
     force: true,
     recursive: true,
   });
+}
+
+/** Where a thread's history may be besides SQLite: a migrated Local thread's events live in its
+ *  journal folder, so reference counting that reads only the database would miss its attachments —
+ *  and, worse, miss a surviving thread's claim on a shared one. */
+export interface ThreadHistoryReader {
+  readAll(threadId: string): readonly { data: string; itemKind?: string | null; type: string }[];
+}
+
+function historyRows(
+  reader: ThreadHistoryReader | undefined,
+  threadId: string,
+): readonly { data: string; itemKind?: string | null; type: string }[] {
+  try {
+    return reader?.readAll(threadId) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Real delete for attachments. Uploads are project-scoped files with no owner column, so the only
+ * honest rule is reference counting at delete time: a file this thread alone references goes, and
+ * one another thread in the project still references stays. References come from the structured
+ * places prompts keep them (events, queued messages, Cloud commands) plus each thread's journal
+ * folder. A draft in an open composer isn't a reference anything here can see, so re-uploading the
+ * same file after deleting the thread that held it is the recovery there.
+ *
+ * Call this before the thread's rows are purged. It never throws: a file that won't go is logged
+ * with its thread ID only, never its name.
+ */
+export async function deleteThreadAttachments(
+  deps: {
+    config: { dataDir: string };
+    db: DbQueryConnection;
+    historyStore?: ThreadHistoryReader;
+    logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
+  },
+  args: { projectId: string; threadId: string },
+): Promise<number> {
+  const mine = new Set(collectThreadProjectAttachmentPaths(deps.db, args.threadId));
+  collectEventAttachmentPaths(historyRows(deps.historyStore, args.threadId), mine);
+  if (mine.size === 0) return 0;
+  const claimed = new Set<string>();
+  for (const other of deps.db
+    .select({ id: threads.id })
+    .from(threads)
+    .where(eq(threads.projectId, args.projectId))
+    .all()) {
+    if (other.id === args.threadId || claimed.size === mine.size) continue;
+    const theirs = new Set(collectThreadProjectAttachmentPaths(deps.db, other.id));
+    collectEventAttachmentPaths(historyRows(deps.historyStore, other.id), theirs);
+    for (const path of theirs) if (mine.has(path)) claimed.add(path);
+  }
+  let removed = 0;
+  for (const path of mine) {
+    if (claimed.has(path)) continue;
+    try {
+      const resolved = await resolveAttachmentPath(deps.config.dataDir, args.projectId, path);
+      await rm(resolved, { force: true });
+      removed += 1;
+    } catch (error) {
+      deps.logger?.warn(
+        { error, threadId: args.threadId },
+        "A deleted thread's attachment could not be removed",
+      );
+    }
+  }
+  return removed;
 }

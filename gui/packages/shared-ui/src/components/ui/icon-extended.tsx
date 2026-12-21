@@ -54,6 +54,7 @@ import {
   FileQuestionMarkIcon,
   FileSpreadsheetIcon,
   FileVideoIcon,
+  FeatherIcon,
   FileZipIcon,
   Folder02Icon,
   FolderEditIcon,
@@ -336,6 +337,9 @@ export const EXTENDED_ICON_MAP: ExtendedIconMap = {
   Plug02: SoftPluginsIcon,
   Plus: PlusSignIcon,
   Puzzle: PuzzleIcon,
+  // The Humanize quill. The plain feather reads better than the busier
+  // quill-over-lines glyph at the action row's 12px.
+  Quill: FeatherIcon,
   Repeat: SoftAutomationsIcon,
   SecurityCheck: SecurityCheckIcon,
   RotateCcw: Refresh01Icon,

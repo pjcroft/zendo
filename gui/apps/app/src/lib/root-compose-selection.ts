@@ -90,7 +90,7 @@ export function pluginComposeRouteState(
     if (warnedPluginComposeOptions.has(key)) continue;
     warnedPluginComposeOptions.add(key);
     console.warn(
-      `plugin ${pluginId}: ${method} option "${option}" ignored — not supported in Cloudroom yet`,
+      `plugin ${pluginId}: ${method} option "${option}" ignored — not supported in Zendo yet`,
     );
   }
   return {

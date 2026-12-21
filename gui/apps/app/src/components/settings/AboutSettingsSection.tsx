@@ -5,7 +5,6 @@ import { Button } from "@cloudroom/shared-ui/button";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import { appToast } from "@/components/ui/app-toast";
 import { RoomLogo } from "@/components/ui/cloudroom-logo";
-import { FixPrompt } from "@/components/ui/fix-prompt";
 import {
   SettingsRow,
   SettingsRowList,
@@ -14,11 +13,10 @@ import {
 import { useHostDesktopUpdate } from "@/hooks/queries/cloudroom-queries";
 import { useSystemVersion } from "@/hooks/queries/system-queries";
 import {
-  DESKTOP_DOWNLOAD_URL,
   useDesktopUpdateInfo,
 } from "@/hooks/useDesktopUpdateInfo";
+import { formatBuildVersion } from "@/lib/build-version";
 import { copyToClipboardWithToast } from "@/lib/clipboard";
-import { appUpdateFixPrompt } from "@/lib/fix-prompts";
 import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import {
   checkErrorDescription,
@@ -33,9 +31,7 @@ type AboutLink =
   | { label: string; to: string };
 
 const ABOUT_LINKS: readonly AboutLink[] = [
-  { label: "cloudroom.dev", href: "https://www.cloudroom.dev" },
   { label: "Changelog", to: getSettingsSectionRoutePath("changelog") },
-  { label: "GitHub", href: "https://github.com/davidondrej/cloudroom" },
   { label: "Built on BB", href: "https://github.com/get-bb/bb" },
 ];
 
@@ -67,18 +63,18 @@ export function AboutSettingsSection() {
         : !isDesktop && systemVersion?.updateAvailable
           ? systemVersion.latestVersion
           : null;
-  const shownCurrent = currentVersion ? shortVersion(currentVersion) : null;
-  const shownNext = pendingVersion ? shortVersion(pendingVersion) : null;
+  const shownCurrent = currentVersion
+    ? formatBuildVersion(shortVersion(currentVersion))
+    : null;
+  const shownNext = pendingVersion
+    ? formatBuildVersion(shortVersion(pendingVersion))
+    : null;
   const showUpgrade = shownNext !== null && shownNext !== shownCurrent;
 
   const canRelaunchDesktop =
     desktopInfo?.updateDownloaded === true && desktopApi !== null;
   const isDownloading = desktopInfo?.downloadState === "downloading";
   const downloadFailed = desktopInfo?.downloadState === "failed";
-  const showFixPrompt =
-    desktopInfo !== null &&
-    (downloadFailed ||
-      (desktopInfo.updateAvailable && !desktopInfo.updateDownloaded && !isDownloading));
 
   function handleRelaunch(): void {
     if (hostUpdate !== null) {
@@ -107,7 +103,7 @@ export function AboutSettingsSection() {
         <SettingsRow className="flex-wrap justify-between gap-2">
           <span className="flex min-w-0 items-center gap-2.5">
             <RoomLogo className="size-4 shrink-0" aria-hidden />
-            <span className="font-medium text-foreground">Cloudroom</span>
+            <span className="font-medium text-foreground">Zendo</span>
             {shownCurrent !== null ? (
               <span
                 title={
@@ -172,17 +168,6 @@ export function AboutSettingsSection() {
                 <Icon aria-hidden name="RotateCcw" className="size-3" />
                 Retry
               </Button>
-            ) : desktopInfo?.updateAvailable ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1.5 px-2.5 text-xs"
-                onClick={() => openUrlInExternalBrowser(DESKTOP_DOWNLOAD_URL)}
-              >
-                <Icon aria-hidden name="Download" className="size-3" />
-                Download
-              </Button>
             ) : !isDesktop && systemVersion?.updateAvailable ? (
               <Button
                 type="button"
@@ -217,16 +202,6 @@ export function AboutSettingsSection() {
           </span>
         </SettingsRow>
 
-        {showFixPrompt ? (
-          <div className="py-2">
-            <FixPrompt
-              prompt={appUpdateFixPrompt(
-                desktopInfo.version,
-                desktopInfo.pendingVersion ?? desktopInfo.latestVersion,
-              )}
-            />
-          </div>
-        ) : null}
 
         <SettingsRow className="flex-wrap gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {ABOUT_LINKS.map((link, index) => (

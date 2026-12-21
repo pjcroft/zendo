@@ -71,7 +71,17 @@ pub(super) fn token_rejected(message: &str) -> Option<String> {
 }
 
 /// How Core's error for Antigravity's quota notice starts. The parent's notice keys on it, never on quoted text.
-pub(crate) const QUOTA_USED_UP: &str = "Antigravity's quota is used up (not Cloudroom's).";
+pub(crate) const QUOTA_USED_UP: &str = "Antigravity's quota is used up (not Zendo's).";
+/// A stored quota error may predate either rename.
+pub(crate) fn starts_with_quota_used_up(error: &str) -> bool {
+    [
+        QUOTA_USED_UP,
+        "Antigravity's quota is used up (not War Room's).",
+        "Antigravity's quota is used up (not Cloudroom's).",
+    ]
+    .iter()
+    .any(|form| error.starts_with(form))
+}
 
 /// Antigravity's quota notices (agy 1.5.14+), each a heading and the sentences it may add before "Resets in …".
 const QUOTA_NOTICES: &[(&str, &str)] = &[
@@ -464,6 +474,58 @@ pub(crate) async fn lists(config: &Config, storage: &Guard, model: &str) -> Opti
     (!ids.is_empty()).then(|| ids.iter().any(|id| family(id) == family(model)))
 }
 
+/// The offered ID a requested model string names, when a parent passed the picker's display name
+/// ("Gemini 4 Hydrogen") instead of the ID (`gemini-4-hydrogen`): only the ID runs. `None` when the
+/// list can't be read or nothing offered matches, so the caller keeps the request as given.
+pub(crate) async fn resolve_model(
+    config: &Config,
+    storage: &Guard,
+    requested: &str,
+) -> Option<String> {
+    let profile = config.harnesses.get(&Kind::Antigravity)?;
+    if missing_hosted_login(config, profile) || awaits_install(profile) {
+        return None;
+    }
+    let text = cli_models(config, profile, storage, Duration::from_secs(30))
+        .await
+        .ok()?;
+    let ids = rows(&text);
+    if ids.is_empty() {
+        return None;
+    }
+    match_offered(&ids, requested)
+}
+
+/// An offered ID for `requested`: itself when listed, else its slug when the slug is an offered ID or
+/// an offered family — a display name slugified ("Gemini 4 Hydrogen" → `gemini-4-hydrogen`), or the
+/// family form of a listed variant (`gemini-4-neon` for `gemini-4-neon-high`).
+fn match_offered(ids: &[&str], requested: &str) -> Option<String> {
+    if ids.contains(&requested) {
+        return Some(requested.to_owned());
+    }
+    let slug = slugify(requested);
+    if slug.is_empty() {
+        return None;
+    }
+    if ids.contains(&slug.as_str()) || ids.iter().any(|id| family(id) == slug.as_str()) {
+        return Some(slug);
+    }
+    None
+}
+
+/// A display name as an ID-shaped slug: lowercase, runs of non-alphanumerics become one `-`.
+pub(crate) fn slugify(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            slug.extend(ch.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_end_matches('-').to_owned()
+}
+
 /// A model ID without its effort: `gemini-4-neon-high` is `gemini-4-neon`.
 fn family(id: &str) -> &str {
     id.rsplit_once('-')
@@ -530,6 +592,36 @@ mod tests {
     use std::io::{Error, ErrorKind};
     use std::path::PathBuf;
     use std::time::Duration;
+
+    #[test]
+    fn offered_match_accepts_ids_and_display_names() {
+        let ids = ["gemini-4-neon", "gemini-4-hydrogen-medium", "claude-opus-5-5"];
+        // An offered ID passes through untouched.
+        assert_eq!(
+            super::match_offered(&ids, "gemini-4-neon").as_deref(),
+            Some("gemini-4-neon")
+        );
+        // The picker's display name resolves to the family ID working sessions store.
+        assert_eq!(
+            super::match_offered(&ids, "Gemini 4 Hydrogen").as_deref(),
+            Some("gemini-4-hydrogen")
+        );
+        // The family form of a listed variant resolves to itself.
+        assert_eq!(
+            super::match_offered(&ids, "gemini-4-hydrogen").as_deref(),
+            Some("gemini-4-hydrogen")
+        );
+        // A retired name matches nothing, so the caller keeps it and the start fails as before.
+        assert_eq!(super::match_offered(&ids, "Gemini Hydrogen"), None);
+        assert_eq!(super::match_offered(&ids, ""), None);
+    }
+
+    #[test]
+    fn display_name_slug_is_id_shaped() {
+        assert_eq!(super::slugify("Gemini 4 Hydrogen"), "gemini-4-hydrogen");
+        assert_eq!(super::slugify("  Gemini   4  Hydrogen "), "gemini-4-hydrogen");
+        assert_eq!(super::slugify("gemini-4-hydrogen"), "gemini-4-hydrogen");
+    }
 
     /// One recorded-shape Antigravity ACP turn of message chunks, or "tool:" calls: its status, error, and
     /// Core's usage-limit record.
@@ -635,7 +727,7 @@ mod tests {
             );
         }
 
-        let plain = "Antigravity's quota is used up (not Cloudroom's). Resend the task after it resets. Antigravity said: Individual quota reached.";
+        let plain = "Antigravity's quota is used up (not Zendo's). Resend the task after it resets. Antigravity said: Individual quota reached.";
         assert_eq!(
             turn(&["Individual quota reached."]),
             ("failed".into(), plain.into(), expected_limit)
@@ -711,6 +803,7 @@ mod tests {
             rpc_timeout: Duration::from_secs(30),
             diagnostic_upload: Duration::from_secs(1),
             previous_exit_wait: Duration::ZERO,
+            boundary: None,
         };
         let token = agy_home.join("antigravity-oauth-token");
         std::fs::write(

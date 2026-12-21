@@ -313,7 +313,7 @@ describe("builtin plugin reconciliation", () => {
       ["ask-user-question", "MessageQuestion"],
       ["auto-compact", "CircleArrowShrink"],
       ["automations", "Repeat"],
-      ["connect", "Smartphone"],
+      ["warroom-usage", "Limitation"],
       ["computer-use", "Cursor"],
       ["custom-instructions", "EditFile"],
       ["director", "Target"],
@@ -331,7 +331,6 @@ describe("builtin plugin reconciliation", () => {
       ["provider-codex", "./icons/codex.svg"],
       ["provider-pi", "./icons/pi.svg"],
       ["provider-cloudroom-agent", "Cloud"],
-      ["provider-uncensored", "./icons/uncensored.svg"],
       ["provider-retry", "ArrowReloadHorizontal"],
       ["internet-watch", "WifiOff"],
       ["provider-usage", "ChartColumn"],
@@ -406,6 +405,8 @@ describe("builtin plugin reconciliation", () => {
       { id: "simple-notes", name: "docs", version: "0.2.2" },
       { id: "plugin-api-docs", name: "plugin-api-docs", version: "0.1.0" },
       { id: "plugin-api-tester", name: "plugin-api-tester", version: "0.1.0" },
+      // Build 65: an install from an older build still has this row.
+      { id: "provider-uncensored", name: "provider-uncensored", version: "0.1.0" },
     ]) {
       upsertInstalledPlugin(db, {
         id: retired.id,
@@ -440,7 +441,7 @@ describe("builtin plugin reconciliation", () => {
     expect(service.list()).toMatchObject([
       { id: "builtin-fixture", isOrphanedBuiltin: true },
     ]);
-    for (const id of ["simple-notes", "plugin-api-docs", "plugin-api-tester"]) {
+    for (const id of ["simple-notes", "plugin-api-docs", "plugin-api-tester", "provider-uncensored"]) {
       expect(getInstalledPlugin(db, id)).toBeUndefined();
       expect(getInstalledPluginRegistration(db, id)?.removedAt).toEqual(
         expect.any(Number),

@@ -45,13 +45,10 @@ export function useSidebarFooterPreferences() {
       icon: slot.icon,
       slot,
     })),
-    {
-      kind: "builtin",
-      id: "report-bug",
-      key: "builtin:report-bug",
-      label: "Report a bug",
-      icon: "Bug",
-    },
+    // War Room tweak #2: the builtin "Report a bug" footer item (reports
+    // upstream to the Cloudroom maker) is no longer offered. The
+    // "report-bug" member of BuiltinFooterId stays so the plugin footer
+    // API and its stored preferences remain valid.
   ];
   const { ordered, normalizedOrder } = arrangeByStoredOrder({
     items,

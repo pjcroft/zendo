@@ -300,9 +300,9 @@ microphone picker stores the selected browser MediaDevices device id in
 localStorage as `room.voiceInput.audioInputDeviceId`; it does not have a `room-cli`
 command and does not change the server-side transcription model.
 
-Usage telemetry can be disabled in Settings → General → Privacy & diagnostics → Share usage data and setup errors,
-or with `room-cli settings general telemetryEnabled false`. The saved server-wide preference
-takes effect immediately and persists across restarts. SDK callers can use
-`system.updateGeneralSettings` with `telemetryEnabled`. `CLOUDROOM_TELEMETRY=false`,
-`ROOM_TELEMETRY=false`, or `DO_NOT_TRACK=1` always disables telemetry, even when the saved
-preference is enabled. Details: https://cloudroom.dev/privacy.
+Zendo sends no telemetry at all. Build 65 deleted the sender and its install
+ID at the source, so there is no Settings toggle and no environment variable
+that turns it on. The old `telemetryEnabled` setting and `ROOM_TELEMETRY`
+variables are still parsed, but nothing reads them into a sender. Statistics,
+Wrapped and Receipts keep working from local thread history and Paul's own
+server.

@@ -5,7 +5,11 @@ import {
 } from "@cloudroom/plugin-sdk/testing";
 import plugin from "./server.js";
 import type { UsageSnapshot } from "./usage-schema.js";
-import { usageListMethod, usageFetchMethod } from "./usage-source-contract.js";
+import {
+  usageListMethod,
+  usageFetchMethod,
+  ACCOUNTS_LIST_METHOD,
+} from "./usage-source-contract.js";
 
 it("lists cheaply, fetches only the selected source/provider, preserves failed measurements, and evicts removed resources", async () => {
   let enabled = true;
@@ -1104,3 +1108,352 @@ it("keeps remote machines on their own Claude/Antigravity logins while preservin
     await harness.lifecycle.dispose();
   }
 });
+
+// Tweak #32: on a machine whose local provider probes hang (dead CLI,
+// signed-out account) and whose accounts source hangs, the unbounded first
+// machine-scoped read took 55s (10s accounts + 45s fetch timeout) against
+// the renderer's 60s abort, and a lost race left the card empty for the
+// 5-minute background interval. The first snapshot is now bounded per
+// phase; hanging fetches finish in the background.
+it("bounds the first snapshot when local sources hang, keeping the fast source's data", async () => {
+  const hang = (signal: AbortSignal | undefined) =>
+    new Promise((_resolve, reject) => {
+      if (signal === undefined) return;
+      if (signal.aborted) return reject(new Error("aborted"));
+      signal.addEventListener("abort", () => reject(new Error("aborted")), {
+        once: true,
+      });
+    });
+  const callRpc = vi.fn(async (args: any) => {
+    const { pluginId, method, input, signal } = args;
+    if (method === ACCOUNTS_LIST_METHOD) return hang(signal);
+    if (method === usageListMethod) {
+      if (pluginId === "warroom-usage")
+        return {
+          label: "Zendo core",
+          resources: [
+            { id: "core-claude", providerId: "claude-code", label: "Claude", scope: { kind: "shared" } },
+            { id: "core-openrouter", providerId: "openrouter", label: "OpenRouter", scope: { kind: "shared" } },
+          ],
+        };
+      return {
+        resources: [
+          {
+            id: "local-codex",
+            providerId: "codex",
+            label: "Codex",
+            scope: { kind: "host", hostId: "studio", hostName: "Studio" },
+          },
+        ],
+      };
+    }
+    if (method === usageFetchMethod) {
+      if (pluginId === "warroom-usage")
+        return {
+          observedAt: Date.now(),
+          usage: {
+            status: "ok",
+            accountEmail: `${input.resourceId}@core`,
+            planLabel: "Max",
+            windows: [
+              { id: "week", label: "Weekly limit", usedPercent: 42, resetsAt: null, model: null, cost: null },
+            ],
+          },
+        };
+      return hang(signal);
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const host = createFakePluginHost({
+    pluginId: "provider-usage",
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "studio" }) },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "studio", name: "Studio", status: "connected" }),
+        ],
+      },
+      providers: {
+        list: async () => [
+          { id: "claude-code", displayName: "Claude Code", logoUrl: null },
+          { id: "codex", displayName: "Codex", logoUrl: null },
+          { id: "openrouter", displayName: "OpenRouter", logoUrl: null },
+        ],
+      },
+      plugins: {
+        experimental_discoverRpc: async ({ method }: any) =>
+          method === ACCOUNTS_LIST_METHOD
+            ? [{ pluginId: "accounts", displayName: "Accounts", method }]
+            : [
+                { pluginId: "warroom-usage", displayName: "Zendo Usage", method: usageListMethod },
+                { pluginId: "provider-codex", displayName: "Codex", method: usageListMethod },
+              ],
+        callRpc,
+      },
+    },
+  });
+  plugin(host.bb);
+  try {
+    const startedAt = Date.now();
+    const listed = (await host.harness.behavior.callRpc("getUsage", {
+      force: false,
+      machineIds: null,
+      providerId: null,
+      maxAgeMs: 5 * 60_000,
+    })) as UsageSnapshot;
+    // The accounts hang is bounded on the first read (was 10s).
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    const machineIds = listed.machines
+      .filter((machine) => machine.status === "connected")
+      .map((machine) => machine.id);
+    const snapshotStartedAt = Date.now();
+    const snapshot = (await host.harness.behavior.callRpc("getUsage", {
+      force: false,
+      machineIds,
+      providerId: null,
+      maxAgeMs: 5 * 60_000,
+    })) as UsageSnapshot;
+    // The hanging fetch is bounded too (was 55s end to end).
+    expect(Date.now() - snapshotStartedAt).toBeLessThan(8_000);
+    const core = snapshot.machines.find(
+      (machine) => machine.id === "source:warroom-usage",
+    );
+    expect(core?.providers).toMatchObject([
+      { providerId: "claude-code", usage: { status: "ok" } },
+      { providerId: "openrouter", usage: { status: "ok" } },
+    ]);
+    // The hanging provider is present but does not hold the snapshot up.
+    const studio = snapshot.machines.find((machine) => machine.id === "studio");
+    expect(studio?.providers).toMatchObject([
+      { providerId: "codex", usage: null },
+    ]);
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+}, 30_000);
+
+it("lands an over-budget first fetch in the background without refetching it", async () => {
+  let fetchCount = 0;
+  const callRpc = vi.fn(async ({ method, input }: any) => {
+    if (method === usageListMethod)
+      return {
+        resources: [
+          {
+            id: "local-codex",
+            providerId: "codex",
+            label: "Codex",
+            scope: { kind: "host", hostId: "studio", hostName: "Studio" },
+          },
+        ],
+      };
+    if (method === usageFetchMethod) {
+      fetchCount += 1;
+      // A slow-but-finite probe: answers after the first-snapshot budget.
+      await new Promise((resolve) => setTimeout(resolve, 4_000));
+      return {
+        observedAt: Date.now(),
+        usage: {
+          status: "ok",
+          accountEmail: "slow@core",
+          planLabel: "Plus",
+          windows: [
+            { id: "week", label: "Weekly limit", usedPercent: 7, resetsAt: null, model: null, cost: null },
+          ],
+        },
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const host = createFakePluginHost({
+    pluginId: "provider-usage",
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "studio" }) },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "studio", name: "Studio", status: "connected" }),
+        ],
+      },
+      providers: {
+        list: async () => [{ id: "codex", displayName: "Codex", logoUrl: null }],
+      },
+      plugins: {
+        experimental_discoverRpc: async () => [
+          { pluginId: "provider-codex", displayName: "Codex", method: usageListMethod },
+        ],
+        callRpc,
+      },
+    },
+  });
+  plugin(host.bb);
+  const request = {
+    force: false,
+    machineIds: ["studio"],
+    providerId: null,
+    maxAgeMs: 5 * 60_000,
+  };
+  try {
+    const startedAt = Date.now();
+    const first = (await host.harness.behavior.callRpc(
+      "getUsage",
+      request,
+    )) as UsageSnapshot;
+    expect(Date.now() - startedAt).toBeLessThan(4_000);
+    expect(first.machines[0]?.providers).toMatchObject([
+      { providerId: "codex", usage: null },
+    ]);
+    // The fetch keeps running in the background; once it lands, the next
+    // read shows the measurement and does not fetch the resource again.
+    await vi.waitFor(
+      async () => {
+        const next = (await host.harness.behavior.callRpc(
+          "getUsage",
+          request,
+        )) as UsageSnapshot;
+        expect(next.machines[0]?.providers).toMatchObject([
+          { providerId: "codex", usage: { status: "ok" } },
+        ]);
+      },
+      { timeout: 10_000, interval: 250 },
+    );
+    expect(fetchCount).toBe(1);
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+}, 30_000);
+
+// Next-build item 1 regression pin: persisted measurements from a
+// two-provider era must not suppress resources the source plugin now
+// lists, and a slow first fetch for the newly listed resources must
+// land via the normal (non-force) refresh path and persist alongside
+// the older ones. Mirrors the War Room server machine: claude-code and
+// antigravity persisted, openrouter and codex newly listed by
+// warroom-usage, their first fetch slower than the first-snapshot
+// budget.
+it("keeps newly listed resources visible and lands their slow first fetch beside persisted measurements", async () => {
+  const measurement = (email: string) => ({
+    accountKey: null,
+    observedAt: Date.now() - 600_000,
+    usage: {
+      status: "ok",
+      accountEmail: email,
+      planLabel: null,
+      plan: null,
+      windows: [
+        {
+          id: "w",
+          kind: "custom",
+          label: "Credits",
+          model: null,
+          usedPercent: 10,
+          resetsAt: null,
+          cost: null,
+        },
+      ],
+      credits: null,
+    },
+  });
+  let slow = true;
+  const callRpc = vi.fn(async ({ method, input }: any) => {
+    if (method === usageListMethod)
+      return {
+        label: "Zendo server",
+        resources: [
+          { id: "claude-code", providerId: "claude-code", label: "Claude Pro", scope: { kind: "shared" } },
+          { id: "antigravity", providerId: "acp-antigravity", label: "Antigravity", scope: { kind: "shared" } },
+          { id: "openrouter", providerId: "openrouter", label: "OpenRouter", scope: { kind: "shared" } },
+          { id: "codex", providerId: "codex", label: "Codex", scope: { kind: "shared" } },
+        ],
+      };
+    if (method === usageFetchMethod) {
+      if (
+        slow &&
+        (input.resourceId === "openrouter" || input.resourceId === "codex")
+      )
+        await new Promise((resolve) => setTimeout(resolve, 4_000));
+      return measurement(`${input.resourceId}@example.com`);
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const host = createFakePluginHost({
+    pluginId: "provider-usage",
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "mac" }) },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "mac", name: "Mac", status: "connected" }),
+        ],
+      },
+      providers: { list: async () => [] },
+      plugins: {
+        experimental_discoverRpc: async () => [
+          { pluginId: "warroom-usage", displayName: "Zendo Usage", method: usageListMethod },
+        ],
+        callRpc,
+      },
+    },
+  });
+  const key = (resourceId: string) =>
+    JSON.stringify(["warroom-usage", resourceId]);
+  await host.bb.storage.kv.set("measurements:v1", {
+    [key("claude-code")]: measurement("claude@example.com"),
+    [key("antigravity")]: measurement("antigravity@example.com"),
+  });
+  plugin(host.bb);
+  const request = {
+    force: false,
+    machineIds: ["source:warroom-usage"],
+    providerId: null,
+    maxAgeMs: 5 * 60_000,
+  };
+  try {
+    const first = (await host.harness.behavior.callRpc(
+      "getUsage",
+      request,
+    )) as UsageSnapshot;
+    const firstProviders = first.machines.find(
+      (machine) => machine.id === "source:warroom-usage",
+    )?.providers;
+    // All four listed resources are present from the first snapshot:
+    // the persisted two with their measurements, the new two not yet
+    // measured — stale persisted state suppresses nothing.
+    expect(firstProviders?.map((provider) => provider.providerId)).toEqual([
+      "claude-code",
+      "acp-antigravity",
+      "openrouter",
+      "codex",
+    ]);
+    expect(firstProviders?.map((provider) => provider.usage?.status)).toEqual([
+      "ok",
+      "ok",
+      undefined,
+      undefined,
+    ]);
+    slow = false;
+    // The slow first fetch lands in the background; a later ordinary
+    // read (the usage-updated handler's 24h maxAge) shows all four and
+    // the persisted store now carries all four keys.
+    await vi.waitFor(
+      async () => {
+        const next = (await host.harness.behavior.callRpc("getUsage", {
+          ...request,
+          maxAgeMs: 24 * 60 * 60_000,
+        })) as UsageSnapshot;
+        const providers = next.machines.find(
+          (machine) => machine.id === "source:warroom-usage",
+        )?.providers;
+        expect(
+          providers?.every((provider) => provider.usage?.status === "ok"),
+        ).toBe(true);
+      },
+      { timeout: 15_000, interval: 250 },
+    );
+    const saved = (await host.bb.storage.kv.get(
+      "measurements:v1",
+    )) as Record<string, unknown>;
+    expect(Object.keys(saved).sort()).toEqual(
+      [key("antigravity"), key("claude-code"), key("codex"), key("openrouter")].sort(),
+    );
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+}, 30_000);

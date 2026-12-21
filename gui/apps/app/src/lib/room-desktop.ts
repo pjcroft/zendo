@@ -82,6 +82,30 @@ export function getDesktopBrowserApi(): RoomDesktopBrowserApi | null {
   return getRoomDesktopInfo()?.browser ?? null;
 }
 
+// War Room tweak #10: the bundled on-device Whisper engine, when the
+// desktop shell offers it. Null on the web build and on older shells —
+// the caller falls back to the endpoint/Core transcription paths.
+export interface LocalWhisperBridge {
+  transcribe(request: {
+    wav: ArrayBuffer;
+    prompt?: string;
+  }): Promise<{ text: string }>;
+}
+
+export function getLocalWhisperBridge(): LocalWhisperBridge | null {
+  const transcribe = getRoomDesktopInfo()?.transcribeLocalWhisper;
+  if (typeof transcribe !== "function") {
+    return null;
+  }
+  return {
+    transcribe: ({ wav, prompt }) =>
+      transcribe({
+        audio: wav,
+        ...(prompt ? { prompt } : {}),
+      }),
+  };
+}
+
 export function isDesktopBrowserAvailable(): boolean {
   return getDesktopBrowserApi() !== null;
 }

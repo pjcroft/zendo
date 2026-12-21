@@ -181,6 +181,9 @@ function createWindowOptions(
       : {}),
     ...(args.isMac
       ? {
+          // Never the default white: a dead or loading renderer should
+          // look like Zendo waiting, not a blank page (build 56).
+          backgroundColor: "#e9e1cf",
           frame: false,
           titleBarStyle: "hiddenInset" as const,
           trafficLightPosition: MACOS_TRAFFIC_LIGHT_POSITION,
@@ -192,7 +195,7 @@ function createWindowOptions(
     minHeight: MIN_WINDOW_HEIGHT,
     minWidth: MIN_WINDOW_WIDTH,
     show: false,
-    title: "Cloudroom",
+    title: "Zendo",
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

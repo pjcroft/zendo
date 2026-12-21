@@ -20,6 +20,7 @@ import {
   fetchFrontendCandidates,
   reconcilePluginFrontends,
   type PluginFrontendCandidate,
+  type PluginFrontendFetchResult,
   type PluginFrontendReconcileDeps,
 } from "./plugin-frontend";
 import { resetPluginCssForTest, retainPluginCss } from "./plugin-css";
@@ -57,6 +58,26 @@ function candidate(
       compatible: true,
       ...overrides,
     },
+  };
+}
+
+// War Room (F2): the deps' fetch returns the fetch-result shape; a bare
+// candidate list means "these candidates, all of them listed, none
+// transient" — the pre-F2 test semantics.
+function fetchResult(
+  candidates: PluginFrontendCandidate[],
+  extra?: { transientPluginIds?: string[]; listedPluginIds?: string[] },
+): PluginFrontendFetchResult {
+  const transientPluginIds = extra?.transientPluginIds ?? [];
+  return {
+    candidates,
+    transientPluginIds: new Set(transientPluginIds),
+    listedPluginIds: new Set(
+      extra?.listedPluginIds ?? [
+        ...candidates.map((c) => c.pluginId),
+        ...transientPluginIds,
+      ],
+    ),
   };
 }
 
@@ -105,7 +126,7 @@ function MountedHomepageSections() {
 }
 
 interface TestReconcileDeps extends PluginFrontendReconcileDeps {
-  fetchCandidates: Mock<() => Promise<PluginFrontendCandidate[]>>;
+  fetchCandidates: Mock<() => Promise<PluginFrontendFetchResult>>;
   importModule: Mock<(url: string) => Promise<unknown>>;
   removeRegistrations: Mock<typeof removePluginSlotRegistrations>;
   setRegistrations: Mock<typeof setPluginSlotRegistrations>;
@@ -114,7 +135,7 @@ interface TestReconcileDeps extends PluginFrontendReconcileDeps {
 function makeDeps(initial: PluginFrontendCandidate[] = []): TestReconcileDeps {
   return {
     fetchCandidates: vi.fn(
-      async (): Promise<PluginFrontendCandidate[]> => initial,
+      async (): Promise<PluginFrontendFetchResult> => fetchResult(initial),
     ),
     importModule: vi.fn(
       async (_url: string): Promise<unknown> => pluginModule("hello"),
@@ -160,9 +181,9 @@ describe("reconcilePluginFrontends", () => {
         ),
       );
 
-      await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual([
-        candidate("account-pool", "v1"),
-      ]);
+      await expect(fetchFrontendCandidates(queryClient)).resolves.toEqual(
+        fetchResult([candidate("account-pool", "v1")]),
+      );
     },
   );
 
@@ -183,14 +204,17 @@ describe("reconcilePluginFrontends", () => {
     expect(deps.importModule).not.toHaveBeenCalled();
     expect(deps.setRegistrations).not.toHaveBeenCalled();
 
-    deps.fetchCandidates.mockResolvedValue([
+    deps.fetchCandidates.mockResolvedValue(fetchResult([
       candidate("hello", "bbb"),
       candidate("other", "s1", { cssUrl: null }),
-    ]);
+    ]));
     await reconcilePluginFrontends(state, deps);
     expect(deps.importModule).toHaveBeenCalledTimes(1);
+    // War Room (Tweak #36): the load-attempt counter is monotonic for the
+    // page lifetime, so this hash-change reload is attempt 2 and imports a
+    // cache-busted URL rather than the original one.
     expect(deps.importModule).toHaveBeenCalledWith(
-      "/api/v1/plugins/hello/assets/app.js?h=bbb",
+      "/api/v1/plugins/hello/assets/app.js?h=bbb&r=2",
     );
     expect(deps.setRegistrations).toHaveBeenCalledTimes(1);
     expect(deps.setRegistrations).toHaveBeenCalledWith(
@@ -237,9 +261,8 @@ describe("reconcilePluginFrontends", () => {
     resetPluginSlotStoreForTest();
     const state = createPluginFrontendReconcileState();
     const fetchCandidates = vi.fn(
-      async (): Promise<PluginFrontendCandidate[]> => [
-        candidate("hello", "v1"),
-      ],
+      async (): Promise<PluginFrontendFetchResult> =>
+        fetchResult([candidate("hello", "v1")]),
     );
     const deps: PluginFrontendReconcileDeps = {
       fetchCandidates,
@@ -255,9 +278,9 @@ describe("reconcilePluginFrontends", () => {
     };
 
     await reconcilePluginFrontends(state, deps);
-    fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     await reconcilePluginFrontends(state, deps);
-    fetchCandidates.mockResolvedValue([candidate("hello", "v3")]);
+    fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v3")]));
     await reconcilePluginFrontends(state, deps);
 
     const snapshot = getPluginSlotSnapshot();
@@ -344,25 +367,29 @@ describe("reconcilePluginFrontends", () => {
       null;
     deps.applyCss = applyPluginCss;
     deps.retainCss = retainPluginCss;
-    deps.importModule.mockResolvedValue(
-      contentScriptModule((app) => {
-        app.contentScripts.register({
-          id: "shell-dom",
-          mount() {
-            events.push(`mount:${stylesheetIsActive()}`);
-            return () => {
-              events.push(`dispose:${stylesheetIsActive()}`);
-            };
-          },
-        });
-      }),
+    deps.importModule.mockImplementation(async (url: string) =>
+      url.includes("shell-owner")
+        ? contentScriptModule((app) => {
+            app.contentScripts.register({
+              id: "shell-dom",
+              mount() {
+                events.push(`mount:${stylesheetIsActive()}`);
+                return () => {
+                  events.push(`dispose:${stylesheetIsActive()}`);
+                };
+              },
+            });
+          })
+        : pluginModule("hello"),
     );
 
     await reconcilePluginFrontends(state, deps);
     expect(events).toEqual(["mount:true"]);
     expect(stylesheetIsActive()).toBe(true);
 
-    deps.fetchCandidates.mockResolvedValue([]);
+    // Item 0: removal is signalled by a non-empty inventory that no
+    // longer lists the plugin (an empty pass unmounts nothing).
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("other", "v1")]));
     await reconcilePluginFrontends(state, deps);
     expect(events).toEqual(["mount:true", "dispose:true"]);
     expect(stylesheetIsActive()).toBe(false);
@@ -404,7 +431,7 @@ describe("reconcilePluginFrontends", () => {
     expect(container.textContent).toContain("generation v1");
     links()[0]?.dispatchEvent(new Event("load"));
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     await act(async () => {
       await reconcilePluginFrontends(state, deps);
     });
@@ -422,7 +449,7 @@ describe("reconcilePluginFrontends", () => {
     expect(container.textContent).toContain("generation v2");
     warn.mockRestore();
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v3")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v3")]));
     await act(async () => {
       await reconcilePluginFrontends(state, deps);
     });
@@ -445,49 +472,180 @@ describe("reconcilePluginFrontends", () => {
     await reconcilePluginFrontends(state, deps);
     expect(state.records.get("hello")?.status).toBe("loaded");
 
-    deps.fetchCandidates.mockResolvedValue([]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("other", "v1")]));
     await reconcilePluginFrontends(state, deps);
     expect(deps.removeRegistrations).toHaveBeenCalledWith("hello");
-    expect(deps.applyCss).toHaveBeenLastCalledWith("hello", null);
+    expect(deps.applyCss).toHaveBeenCalledWith("hello", null);
     expect(state.records.has("hello")).toBe(false);
     expect(state.appliedHashes.has("hello")).toBe(false);
   });
 
-  it.each([401, 403])(
-    "removes active frontends when plugin inventory access fails with %s",
-    async (status) => {
-      const state = createPluginFrontendReconcileState();
-      const deps = makeDeps([candidate("hello", "v1")]);
-      await reconcilePluginFrontends(state, deps);
-      deps.removeRegistrations.mockClear();
-      vi.mocked(deps.applyCss).mockClear();
+  it("keeps every mounted frontend when a reconcile pass returns an empty inventory (Item 0)", async () => {
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps([candidate("hello", "v1")]);
+    await reconcilePluginFrontends(state, deps);
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    deps.removeRegistrations.mockClear();
+    vi.mocked(deps.applyCss).mockClear();
 
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(
-          async () =>
-            new Response(
-              JSON.stringify({ code: "unauthorized", message: "Unauthorized" }),
-              {
-                status,
-                headers: { "content-type": "application/json" },
-              },
-            ),
-        ),
-      );
-      deps.fetchCandidates = vi.fn(() => fetchFrontendCandidates(queryClient));
+    // War Room (Item 0): an empty pass — the inventory momentarily
+    // listing nothing during a connection blip — carries no evidence
+    // that any plugin is gone, so it must not unmount anything.
+    deps.fetchCandidates.mockResolvedValue(fetchResult([]));
+    await reconcilePluginFrontends(state, deps);
+    expect(deps.removeRegistrations).not.toHaveBeenCalled();
+    expect(deps.applyCss).not.toHaveBeenCalled();
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    expect(state.appliedHashes.get("hello")).toBe("v1");
+  });
 
-      await reconcilePluginFrontends(state, deps);
+  it("keeps a mounted plugin the inventory lists as transient, and removes it once unlisted (F2)", async () => {
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps([candidate("hello", "v1"), candidate("other", "v1")]);
+    await reconcilePluginFrontends(state, deps);
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    expect(state.records.get("other")?.status).toBe("loaded");
+    deps.removeRegistrations.mockClear();
+    vi.mocked(deps.applyCss).mockClear();
 
-      expect(deps.removeRegistrations).toHaveBeenCalledWith("hello");
-      expect(deps.applyCss).toHaveBeenLastCalledWith("hello", null);
-      expect(state.records.has("hello")).toBe(false);
-      expect(state.appliedHashes.has("hello")).toBe(false);
-    },
-  );
+    // War Room (F2): the next pass lists "other" but as transient — the
+    // server is restarting it (status starting, or its bundle is not
+    // built yet). It is not a candidate this pass, but it is not gone
+    // either: its mounted generation stays exactly as it was. (This was
+    // the statistics icon vanishing during a server restart.)
+    deps.fetchCandidates.mockResolvedValue(
+      fetchResult([candidate("hello", "v1")], {
+        transientPluginIds: ["other"],
+      }),
+    );
+    await reconcilePluginFrontends(state, deps);
+    expect(deps.removeRegistrations).not.toHaveBeenCalledWith("other");
+    expect(state.records.get("other")?.status).toBe("loaded");
+    expect(state.appliedHashes.get("other")).toBe("v1");
+
+    // Once a later pass no longer lists it at all, removal runs as
+    // before — the transient shield is not a leak.
+    deps.fetchCandidates.mockResolvedValue(
+      fetchResult([candidate("hello", "v1")]),
+    );
+    await reconcilePluginFrontends(state, deps);
+    expect(deps.removeRegistrations).toHaveBeenCalledWith("other");
+    expect(state.records.has("other")).toBe(false);
+  });
+
+  it("preserves active frontends and rejects when plugin inventory access fails with 401", async () => {
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps([candidate("hello", "v1")]);
+    await reconcilePluginFrontends(state, deps);
+    deps.removeRegistrations.mockClear();
+    vi.mocked(deps.applyCss).mockClear();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ code: "unauthorized", message: "Unauthorized" }),
+            {
+              status: 401,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+      ),
+    );
+    deps.fetchCandidates = vi.fn(() => fetchFrontendCandidates(queryClient));
+
+    // War Room (Tweak #34): an auth failure from the list fetch used to be
+    // swallowed into an empty inventory, which tore down active frontends
+    // AND hid the failure from the retry logic. A 401 now propagates like
+    // any other fetch failure (compare the offline case below), so the
+    // caller marks the reconcile failed and the follow-up ladder arms.
+    await expect(reconcilePluginFrontends(state, deps)).rejects.toMatchObject(
+      { name: "RoomHttpError", status: 401 },
+    );
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    expect(state.appliedHashes.get("hello")).toBe("v1");
+    expect(deps.removeRegistrations).not.toHaveBeenCalled();
+    expect(deps.applyCss).not.toHaveBeenCalled();
+  });
+
+  it("preserves active frontends and rejects when plugin inventory access fails with 403 (Item 0)", async () => {
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps([candidate("hello", "v1")]);
+    await reconcilePluginFrontends(state, deps);
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    deps.removeRegistrations.mockClear();
+    vi.mocked(deps.applyCss).mockClear();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ code: "forbidden", message: "Forbidden" }),
+            {
+              status: 403,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+      ),
+    );
+    deps.fetchCandidates = vi.fn(() => fetchFrontendCandidates(queryClient));
+
+    // War Room (Item 0): Tweak #35 returned [] for a 403 so the reconcile
+    // unmounted every active frontend. Under connection-drop resilience a
+    // 403 is a failed fetch like any other: it propagates, the caller
+    // marks the reconcile failed, the ladder retries, and the mounted
+    // frontends stay exactly where they were.
+    await expect(reconcilePluginFrontends(state, deps)).rejects.toMatchObject(
+      { name: "RoomHttpError", status: 403 },
+    );
+    expect(state.records.get("hello")?.status).toBe("loaded");
+    expect(state.appliedHashes.get("hello")).toBe("v1");
+    expect(deps.removeRegistrations).not.toHaveBeenCalled();
+    expect(deps.applyCss).not.toHaveBeenCalled();
+  });
+
+  it("fails the record and retries with a cache-busted URL when a bundle import never settles", async () => {
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps([candidate("hello", "v1")]);
+    deps.importTimeoutMs = 50;
+    deps.importModule.mockImplementation(
+      () => new Promise<unknown>(() => {}),
+    );
+
+    // War Room (Tweak #35): a hanging import used to wedge the whole boot —
+    // no record, no diagnostic, and every later reconcile waited on the
+    // same unsettled promise. The import timeout turns it into an ordinary
+    // load failure with a diagnostic.
+    await reconcilePluginFrontends(state, deps);
+    expect(state.records.get("hello")).toMatchObject({ status: "failed" });
+    expect(state.diagnostics.get("hello")).toMatchObject({
+      status: "failed",
+      lastFailure: {
+        phase: "load",
+        message: expect.stringContaining("import timed out after 50ms"),
+      },
+    });
+    expect(deps.importModule).toHaveBeenCalledWith(
+      "/api/v1/plugins/hello/assets/app.js?h=v1",
+    );
+
+    // The retry must not reuse the identical URL: the module map can hand
+    // back the same wedged import for a URL it has already seen.
+    deps.importModule.mockClear();
+    await reconcilePluginFrontends(state, deps);
+    expect(deps.importModule).toHaveBeenCalledWith(
+      "/api/v1/plugins/hello/assets/app.js?h=v1&r=2",
+    );
+    expect(state.records.get("hello")).toMatchObject({ status: "failed" });
+  });
 
   it("preserves active frontends when the plugin inventory request fails", async () => {
     const state = createPluginFrontendReconcileState();
@@ -516,34 +674,58 @@ describe("reconcilePluginFrontends", () => {
     expect(deps.applyCss).not.toHaveBeenCalled();
   });
 
-  it("deactivates stale UI when a replacement import fails or needs an SDK update", async () => {
+  it("keeps the mounted UI when a replacement import fails or needs an SDK update (Item 0)", async () => {
     const state = createPluginFrontendReconcileState();
     const deps = makeDeps([candidate("hello", "v1")]);
     await reconcilePluginFrontends(state, deps);
+    deps.removeRegistrations.mockClear();
+    vi.mocked(deps.applyCss).mockClear();
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    // War Room (Item 0): a replacement bundle that fails to load — e.g.
+    // the connection dropped mid-reconcile — leaves the working v1
+    // generation mounted. The failure is still recorded so the follow-up
+    // ladder keeps retrying the v2 load.
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     deps.importModule.mockRejectedValueOnce(new Error("SyntaxError"));
     await reconcilePluginFrontends(state, deps);
     expect(state.records.get("hello")).toMatchObject({ status: "failed" });
-    expect(deps.removeRegistrations).toHaveBeenCalledWith("hello");
-    expect(deps.applyCss).toHaveBeenLastCalledWith("hello", null);
-    expect(state.appliedHashes.has("hello")).toBe(false);
+    expect(deps.removeRegistrations).not.toHaveBeenCalled();
+    expect(deps.applyCss).not.toHaveBeenCalled();
+    expect(state.appliedHashes.get("hello")).toBe("v1");
     expect(state.diagnostics.get("hello")).toMatchObject({
       status: "failed",
-      active: null,
+      active: { hash: "v1" },
       lastFailure: { phase: "load" },
     });
 
+    // A retry of the same replacement that now loads swaps the
+    // generation in the usual way.
+    await reconcilePluginFrontends(state, deps);
+    expect(state.records.get("hello")).toMatchObject({ status: "loaded" });
+    expect(state.appliedHashes.get("hello")).toBe("v2");
+    expect(state.diagnostics.get("hello")).toMatchObject({
+      status: "active",
+      active: { hash: "v2" },
+    });
+
+    // An incompatible replacement also leaves the mounted generation
+    // alone until a compatible bundle actually loads.
     deps.removeRegistrations.mockClear();
-    deps.fetchCandidates.mockResolvedValue([
+    vi.mocked(deps.applyCss).mockClear();
+    deps.fetchCandidates.mockResolvedValue(fetchResult([
       candidate("hello", "v3", { compatible: false, sdkMajor: 9 }),
-    ]);
+    ]));
     await reconcilePluginFrontends(state, deps);
     expect(state.records.get("hello")).toMatchObject({
       status: "needs-update",
     });
     expect(deps.removeRegistrations).not.toHaveBeenCalled();
-    expect(state.appliedHashes.has("hello")).toBe(false);
+    expect(deps.applyCss).not.toHaveBeenCalled();
+    expect(state.appliedHashes.get("hello")).toBe("v2");
+    expect(state.diagnostics.get("hello")).toMatchObject({
+      status: "needs-update",
+      active: { hash: "v2" },
+    });
   });
 
   it("mounts once, skips repeated reconciliation, and disposes exactly once on reload and removal", async () => {
@@ -551,6 +733,7 @@ describe("reconcilePluginFrontends", () => {
     const deps = makeDeps([candidate("hello", "v1")]);
     const events: string[] = [];
     deps.importModule.mockImplementation(async (url: string) => {
+      if (!url.includes("hello")) return pluginModule("hello");
       const version = url.includes("h=v2") ? "v2" : "v1";
       return contentScriptModule((app) => {
         app.contentScripts.register({
@@ -574,7 +757,7 @@ describe("reconcilePluginFrontends", () => {
     await reconcilePluginFrontends(state, deps);
     expect(events).toEqual(["v1:mount:hello:1"]);
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     await reconcilePluginFrontends(state, deps);
     expect(events).toEqual([
       "v1:mount:hello:1",
@@ -583,7 +766,9 @@ describe("reconcilePluginFrontends", () => {
       "v2:mount:hello:2",
     ]);
 
-    deps.fetchCandidates.mockResolvedValue([]);
+    // Item 0: removal is signalled by a non-empty inventory that no
+    // longer lists the plugin (an empty pass unmounts nothing).
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("other", "v1")]));
     await reconcilePluginFrontends(state, deps);
     await reconcilePluginFrontends(state, deps);
     expect(events).toEqual([
@@ -599,19 +784,21 @@ describe("reconcilePluginFrontends", () => {
   it("keeps content-script thread statuses across routes and clears them on deactivation", async () => {
     const state = createPluginFrontendReconcileState();
     const deps = makeDeps([candidate("prompt-shaper", "v1")]);
-    deps.importModule.mockResolvedValue(
-      contentScriptModule((app) => {
-        app.contentScripts.register({
-          id: "thread-status",
-          mount({ experimental_setThreadRowStatus }) {
-            experimental_setThreadRowStatus?.("thr_source", {
-              icon: "AiContentGenerator01",
-              label: "Improve Prompt is improving the draft",
-              tone: "running",
+    deps.importModule.mockImplementation(async (url: string) =>
+      url.includes("prompt-shaper")
+        ? contentScriptModule((app) => {
+            app.contentScripts.register({
+              id: "thread-status",
+              mount({ experimental_setThreadRowStatus }) {
+                experimental_setThreadRowStatus?.("thr_source", {
+                  icon: "AiContentGenerator01",
+                  label: "Improve Prompt is improving the draft",
+                  tone: "running",
+                });
+              },
             });
-          },
-        });
-      }),
+          })
+        : pluginModule("hello"),
     );
 
     await reconcilePluginFrontends(state, deps);
@@ -621,7 +808,9 @@ describe("reconcilePluginFrontends", () => {
       tone: "running",
     });
 
-    deps.fetchCandidates.mockResolvedValue([]);
+    // Item 0: deactivation is signalled by a non-empty inventory that no
+    // longer lists the plugin (an empty pass unmounts nothing).
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("other", "v1")]));
     await reconcilePluginFrontends(state, deps);
     expect(getPluginThreadRowStatus("thr_source")).toBeNull();
   });
@@ -698,7 +887,7 @@ describe("reconcilePluginFrontends", () => {
     );
 
     await reconcilePluginFrontends(state, deps);
-    deps.fetchCandidates.mockResolvedValue([candidate("prompt-shaper", "v2")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("prompt-shaper", "v2")]));
     await reconcilePluginFrontends(state, deps);
     expect(getPluginThreadRowStatus("thr_source")?.label).toBe(
       "Replacement generation",
@@ -769,7 +958,7 @@ describe("reconcilePluginFrontends", () => {
     );
     await reconcilePluginFrontends(state, deps);
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     deps.importModule.mockResolvedValueOnce(
       contentScriptModule((app) => {
         for (const id of ["first", "second"] as const) {
@@ -823,7 +1012,7 @@ describe("reconcilePluginFrontends", () => {
     });
   });
 
-  it("contains a throwing replacement setup and deactivates the stale generation", async () => {
+  it("contains a throwing replacement setup and keeps the mounted generation (Item 0)", async () => {
     const state = createPluginFrontendReconcileState();
     const deps = makeDeps([candidate("hello", "v1")]);
     const cleanup = vi.fn();
@@ -837,7 +1026,7 @@ describe("reconcilePluginFrontends", () => {
     );
     await reconcilePluginFrontends(state, deps);
 
-    deps.fetchCandidates.mockResolvedValue([candidate("hello", "v2")]);
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("hello", "v2")]));
     deps.importModule.mockResolvedValueOnce(
       contentScriptModule(() => {
         throw new Error("setup failed");
@@ -845,8 +1034,17 @@ describe("reconcilePluginFrontends", () => {
     );
     await reconcilePluginFrontends(state, deps);
 
-    expect(cleanup).toHaveBeenCalledTimes(1);
-    expect(state.appliedHashes.has("hello")).toBe(false);
+    // War Room (Item 0): the failed replacement never touches the
+    // mounted v1 generation — its content script is not disposed, its
+    // hash stays applied, and the diagnostic reports the failure
+    // alongside the still-active generation.
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(state.appliedHashes.get("hello")).toBe("v1");
+    expect(state.records.get("hello")).toMatchObject({ status: "failed" });
+    expect(state.diagnostics.get("hello")).toMatchObject({
+      status: "failed",
+      active: { hash: "v1" },
+    });
     expect(state.diagnostics.get("hello")?.lastFailure).toMatchObject({
       phase: "setup",
       message: "setup failed",
@@ -921,26 +1119,30 @@ describe("reconcilePluginFrontends", () => {
     const state = createPluginFrontendReconcileState();
     const deps = makeDeps([candidate("hello", "v1")]);
     const events: string[] = [];
-    deps.importModule.mockResolvedValue(
-      contentScriptModule((app) => {
-        app.contentScripts.register({
-          id: "async-work",
-          async mount({ signal }) {
-            events.push("mount");
-            signal.addEventListener("abort", () => events.push("abort"), {
-              once: true,
+    deps.importModule.mockImplementation(async (url: string) =>
+      url.includes("hello")
+        ? contentScriptModule((app) => {
+            app.contentScripts.register({
+              id: "async-work",
+              async mount({ signal }) {
+                events.push("mount");
+                signal.addEventListener("abort", () => events.push("abort"), {
+                  once: true,
+                });
+                await Promise.resolve();
+                return async () => {
+                  events.push(`dispose:${signal.aborted}`);
+                  throw new Error("cleanup rejected");
+                };
+              },
             });
-            await Promise.resolve();
-            return async () => {
-              events.push(`dispose:${signal.aborted}`);
-              throw new Error("cleanup rejected");
-            };
-          },
-        });
-      }),
+          })
+        : pluginModule("hello"),
     );
     await reconcilePluginFrontends(state, deps);
-    deps.fetchCandidates.mockResolvedValue([]);
+    // Item 0: removal is signalled by a non-empty inventory that no
+    // longer lists the plugin (an empty pass unmounts nothing).
+    deps.fetchCandidates.mockResolvedValue(fetchResult([candidate("other", "v1")]));
     await reconcilePluginFrontends(state, deps);
 
     expect(events).toEqual(["mount", "abort", "dispose:true"]);
@@ -1047,9 +1249,9 @@ describe("reconcilePluginFrontends", () => {
       "/api/v1/plugins/hello/assets/app.css?h=v1",
     );
 
-    deps.fetchCandidates.mockResolvedValue([
+    deps.fetchCandidates.mockResolvedValue(fetchResult([
       candidate("hello", "v2", { cssUrl: null }),
-    ]);
+    ]));
     await reconcilePluginFrontends(state, deps);
     expect(deps.applyCss).toHaveBeenLastCalledWith("hello", null);
   });
@@ -1481,6 +1683,11 @@ describe("createPluginFrontendReconcileScheduler", () => {
 
     release();
     await vi.advanceTimersByTimeAsync(0);
+    // Build 56: the queued rerun goes through the minimum interval instead
+    // of starting at once — the immediate rerun was how a mid-run trigger
+    // bypassed the debounce and kept reconciles continuous.
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(run).toHaveBeenCalledTimes(2);
     expect(maxActive).toBe(1);
 

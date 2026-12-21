@@ -22,6 +22,7 @@ import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@cloudroom/share
 import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@cloudroom/shared-ui/chrome-style-tokens";
 import { CREATE_PLUGIN_PROMPT } from "@cloudroom/client-core";
 import type { ProviderPromptActionCommand } from "@cloudroom/client-core";
+import { useAddFolder } from "@/components/thread/add-folder";
 
 // Mobile sheet: same floating drawer and spacing as the Model, Effort, and Environment pickers.
 const COMPACT_SHEET_PADDING_CLASS_NAME =
@@ -177,8 +178,9 @@ export function PromptBoxActionsMenu({
   );
 
   const isCompactViewport = useIsCompactViewport();
+  const addFolder = useAddFolder();
 
-  if (visibleActions.length === 0 && !onAttach && pluginItems.length === 0) {
+  if (visibleActions.length === 0 && !onAttach && !addFolder?.available && pluginItems.length === 0) {
     return null;
   }
 
@@ -228,7 +230,7 @@ export function PromptBoxActionsMenu({
         side="bottom"
         sideOffset={4}
         className={cn(
-          "w-36",
+          addFolder?.available ? (addFolder.mode === "change" ? "w-52" : "w-44") : "w-36",
           isCompactViewport && COMPACT_SHEET_PADDING_CLASS_NAME,
         )}
         mobileTitle="Add to message"
@@ -272,6 +274,18 @@ export function PromptBoxActionsMenu({
               />
               Attach files
             </DropdownMenuItem>
+            {addFolder?.available ? (
+              <DropdownMenuItem
+                className={isCompactViewport ? COMPACT_ACTION_ROW_CLASS_NAME : undefined}
+                onSelect={() => {
+                  selectedItemRef.current = true;
+                  addFolder.open();
+                }}
+              >
+                <Icon name={addFolder.mode === "change" ? "Folder" : "FolderPlus"} className={cn("text-primary", !isCompactViewport && "size-4")} aria-hidden />
+                {addFolder.mode === "change" ? "Change this thread's folder…" : "Add a folder…"}
+              </DropdownMenuItem>
+            ) : null}
             {onPasteImage ? (
               <DropdownMenuItem
                 disabled={isAttaching}
@@ -298,6 +312,12 @@ export function PromptBoxActionsMenu({
               <DropdownMenuSeparator />
             ) : null}
           </>
+        ) : null}
+        {!onAttach && addFolder?.available ? (
+          <DropdownMenuItem onSelect={() => { selectedItemRef.current = true; addFolder.open(); }}>
+            <Icon name={addFolder.mode === "change" ? "Folder" : "FolderPlus"} className="size-4 text-primary" aria-hidden />
+            {addFolder.mode === "change" ? "Change this thread's folder…" : "Add a folder…"}
+          </DropdownMenuItem>
         ) : null}
         {visibleActions.map((action) => {
           const presentation = PROMPT_ACTION_PRESENTATION[action.kind];

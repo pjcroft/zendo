@@ -281,12 +281,12 @@ export class WebSocketManager {
       return;
     }
 
-    notePerfWsMessage();
     const startedAt = performance.now();
 
     const threadPaneAction =
       threadPaneActionSignalLenientSchema.safeParse(parsed);
     if (threadPaneAction.success) {
+      notePerfWsMessage("thread-pane-action");
       for (const cb of this.threadPaneActionCallbacks) {
         cb(threadPaneAction.data);
       }
@@ -296,6 +296,9 @@ export class WebSocketManager {
 
     const pluginSignal = pluginSignalLenientSchema.safeParse(parsed);
     if (pluginSignal.success) {
+      notePerfWsMessage(
+        `plugin-signal:${pluginSignal.data.pluginId}:${pluginSignal.data.channel}`,
+      );
       for (const cb of this.pluginSignalCallbacks) {
         cb(pluginSignal.data);
       }
@@ -305,6 +308,11 @@ export class WebSocketManager {
 
     const msg = changedMessageLenientSchema.safeParse(parsed);
     if (msg.success) {
+      // One key per message, changes joined and sorted, so the per-type
+      // counts sum exactly to the total the health entry reports.
+      notePerfWsMessage(
+        `changed:${msg.data.entity}:${[...msg.data.changes].sort().join(",")}`,
+      );
       for (const cb of this.callbacks) {
         cb(msg.data);
       }
@@ -313,6 +321,7 @@ export class WebSocketManager {
         startedAt,
       );
     } else {
+      notePerfWsMessage("invalid");
       console.error("Ignored invalid realtime message", msg.error);
     }
   }

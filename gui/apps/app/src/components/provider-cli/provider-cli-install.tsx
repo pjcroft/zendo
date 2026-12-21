@@ -82,7 +82,7 @@ export function buildProviderCliIssue(
       status,
       action: status.installAction,
       title: `${status.displayName} CLI not installed`,
-      description: `Install ${status.displayName} so Cloudroom can start ${status.displayName} sessions.`,
+      description: `Install ${status.displayName} so Zendo can start ${status.displayName} sessions.`,
       fingerprint: `${provider}:missing:${status.latestVersion ?? "latest"}`,
     };
   }

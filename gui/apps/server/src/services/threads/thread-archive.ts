@@ -33,7 +33,6 @@ import { resolveThreadHostCommandEnvironment } from "./thread-command-environmen
 import { cancelAbandonedProviderCreations } from "./thread-environment-providers.js";
 import { scheduleArchivedThreadProcessStop } from "./thread-commands.js";
 import { cloudroom, isCloudThread } from "../cloudroom/commands.js";
-import { teleports } from "../cloudroom/teleport.js";
 import { binding, commands, queuedPrompts } from "../cloudroom/store.js";
 
 type ThreadRow = ReturnType<typeof listNonDeletedChildThreads>[number];
@@ -102,7 +101,6 @@ function archiveThreadWithLifecycleEffects(
     return null;
   }
   unconfirmedThreadStops.delete(archivedThread.id);
-  teleports(deps).abandon(archivedThread.id);
   // Archived threads give up browser control; the release closes pages the lease opened (#1383).
   void revokeThreadDesktopBrowserControl(deps, archivedThread.id, true);
 
@@ -244,6 +242,15 @@ export function listThreadWithDescendants<T extends Pick<Thread, "id">>(
   deps: Pick<AppDeps, "db">,
   root: T,
 ): (T | ThreadRow)[] {
+  return listThreadFamily(deps, root, listUnarchivedHiddenSourceThreads);
+}
+
+
+function listThreadFamily<T extends Pick<Thread, "id">>(
+  deps: Pick<AppDeps, "db">,
+  root: T,
+  hidden: typeof listHiddenSourceThreads,
+): (T | ThreadRow)[] {
   const pending: { thread: T | ThreadRow; expanded: boolean }[] = [
     { thread: root, expanded: false },
   ];
@@ -269,7 +276,7 @@ export function listThreadWithDescendants<T extends Pick<Thread, "id">>(
       ...listNonDeletedChildThreads(deps.db, {
         parentThreadId: thread.id,
       }),
-      ...listUnarchivedHiddenSourceThreads(deps.db, {
+      ...hidden(deps.db, {
         sourceThreadId: thread.id,
       }),
     ];

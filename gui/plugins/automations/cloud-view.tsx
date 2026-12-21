@@ -138,15 +138,10 @@ export function stopRunThread(): void {
 
 const BILLING_URL = /(?: at)?\s*(?:https?:\/\/)?(?:www\.)?cloudroom\.dev\/billing\b/gi;
 
-/** Shows a toast error, turning any website billing URL into a one-click Upgrade action button. */
-export function showLoopError(message: string, onUpgrade: () => void): void {
-  if (!BILLING_URL.test(message)) {
-    toast.error(message);
-    return;
-  }
+/** Shows a toast error with any upstream billing URL stripped out (build 65: no Upgrade action). */
+export function showLoopError(message: string): void {
   BILLING_URL.lastIndex = 0;
-  const clean = message.replace(BILLING_URL, "").replace(/\s+([.,;:])/g, "$1").trim();
-  toast.error(clean, { action: { label: "Upgrade", onClick: onUpgrade } });
+  toast.error(message.replace(BILLING_URL, "").replace(/\s+([.,;:])/g, "$1").trim());
 }
 
 const lastLoaded: {
@@ -193,10 +188,6 @@ export function useCloudAutomations(): {
   useCloudLoginFixed(() => void load());
   useEffect(() => stopRunThread, []);
   usePlanLoopsChanged(() => void load());
-  const onUpgrade = useCallback(
-    () => navigate.openUrl("https://www.cloudroom.dev/billing?from=loops"),
-    [navigate],
-  );
   const act = useCallback(
     async (request: Request, done: string, then?: (value: unknown) => void) => {
       try {
@@ -205,11 +196,11 @@ export function useCloudAutomations(): {
         toast.success(done);
         then?.(value);
       } catch (error: unknown) {
-        showLoopError(error instanceof Error ? error.message : String(error), onUpgrade);
+        showLoopError(error instanceof Error ? error.message : String(error));
       }
       await load();
     },
-    [call, load, onUpgrade],
+    [call, load],
   );
   const actions = useMemo<CloudAutomationActions>(
     () => ({
@@ -244,7 +235,7 @@ export function useCloudAutomations(): {
         try {
           await call({ action: "update", id: a.id, priority });
         } catch (error: unknown) {
-          showLoopError(error instanceof Error ? error.message : String(error), onUpgrade);
+          showLoopError(error instanceof Error ? error.message : String(error));
           throw error;
         }
         await load();
@@ -256,12 +247,12 @@ export function useCloudAutomations(): {
           await load();
           return true;
         } catch (error: unknown) {
-          showLoopError(error instanceof Error ? error.message : String(error), onUpgrade);
+          showLoopError(error instanceof Error ? error.message : String(error));
           return false;
         }
       },
     }),
-    [act, call, load, navigate, onUpgrade, sdk],
+    [act, call, load, navigate, sdk],
   );
   return { rows, loaded, actions, reload: load };
 }

@@ -57,8 +57,10 @@ describe("favicon color server sync", () => {
 
     await waitFor(() =>
       expect(mocks.updateAppearance).toHaveBeenCalledWith({
-        themeId: "default",
+        // War Room: defaultAppTheme's palette is Catppuccin in this fork.
+        themeId: "catppuccin",
         faviconColor: "teal",
+        font: "default",
       }),
     );
     expect(window.localStorage.getItem(FAVICON_COLOR_STORAGE_KEY)).toBe("teal");

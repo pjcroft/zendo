@@ -661,3 +661,152 @@ async function recordAndSend(voice: ReturnType<typeof renderThreadVoice>) {
     await Promise.resolve();
   });
 }
+
+describe("Enter while dictating (Paul: stop dictation and send)", () => {
+  const pressEnter = (init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    return event;
+  };
+
+  it("waits for the final transcript, then sends all of it once", async () => {
+    const voice = renderThreadVoice();
+    await act(() => voice.result.current.start());
+    vi.advanceTimersByTime(1_500);
+    expect(voice.result.current.state).toBe("recording");
+
+    pressEnter();
+    // Nothing goes out on Enter itself: the recognizer still holds the end of the sentence.
+    expect(voice.promptBox.submit).not.toHaveBeenCalled();
+    expect(voice.promptBox.insertTextAtCursor).not.toHaveBeenCalled();
+    // A second Enter and a click on send, while the transcript is on its way, can't double-send.
+    pressEnter();
+    act(() => voice.result.current.stopAndSend?.());
+    expect(voice.promptBox.submit).not.toHaveBeenCalled();
+
+    await act(async () => {
+      voice.finish("the whole sentence, ending included");
+      await Promise.resolve();
+    });
+    expect(voice.promptBox.insertTextAtCursor).toHaveBeenCalledTimes(1);
+    expect(voice.promptBox.insertTextAtCursor).toHaveBeenCalledWith(
+      "the whole sentence, ending included",
+      { atEnd: false },
+    );
+    expect(voice.promptBox.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when the transcript comes back empty", async () => {
+    const voice = renderThreadVoice();
+    await act(() => voice.result.current.start());
+    vi.advanceTimersByTime(1_500);
+    pressEnter();
+    await act(async () => {
+      voice.finish("   ");
+      await Promise.resolve();
+    });
+    expect(voice.promptBox.insertTextAtCursor).not.toHaveBeenCalled();
+    expect(voice.promptBox.submit).not.toHaveBeenCalled();
+    expect(voice.result.current.state).toBe("error");
+  });
+
+  it("leaves Shift+Enter and the modifier submits exactly as they were", async () => {
+    const voice = renderThreadVoice();
+    await act(() => voice.result.current.start());
+    vi.advanceTimersByTime(1_500);
+    for (const init of [
+      { shiftKey: true },
+      { metaKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+    ]) {
+      // Not swallowed, so the editor's own handlers still get these keys.
+      expect(pressEnter(init).defaultPrevented).toBe(false);
+    }
+    expect(voice.result.current.state).toBe("recording");
+    expect(voice.promptBox.submit).not.toHaveBeenCalled();
+  });
+
+  it("does nothing at all when dictation is off", () => {
+    const voice = renderThreadVoice();
+    expect(voice.result.current.state).toBe("idle");
+    expect(pressEnter().defaultPrevented).toBe(false);
+    expect(pressEnter({ shiftKey: true }).defaultPrevented).toBe(false);
+    expect(voice.promptBox.submit).not.toHaveBeenCalled();
+    expect(voice.promptBox.insertTextAtCursor).not.toHaveBeenCalled();
+  });
+
+  it("leaves Enter in a dialog or a text field to its owner", async () => {
+    const voice = renderThreadVoice();
+    await act(() => voice.result.current.start());
+    vi.advanceTimersByTime(1_500);
+    const input = document.createElement("input");
+    document.body.append(input);
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      input.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(voice.result.current.state).toBe("recording");
+    input.remove();
+    // A button inside a dialog isn't a text field, but its Enter still isn't the composer's.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const button = document.createElement("button");
+    dialog.append(button);
+    document.body.append(dialog);
+    const dialogEvent = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      button.dispatchEvent(dialogEvent);
+    });
+    expect(dialogEvent.defaultPrevented).toBe(false);
+    expect(voice.result.current.state).toBe("recording");
+    dialog.remove();
+  });
+
+  it("takes Enter from the focused composer editor itself", async () => {
+    // The blind check's gap: every other test here dispatches on window, so the target was never an
+    // Element. The real composer is a contenteditable, and this is the keypress Paul will actually make.
+    const voice = renderThreadVoice();
+    await act(() => voice.result.current.start());
+    vi.advanceTimersByTime(1_500);
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    document.body.append(editor);
+    editor.focus();
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    await act(async () => {
+      voice.finish("spoken from the composer");
+      await Promise.resolve();
+    });
+    expect(voice.promptBox.insertTextAtCursor).toHaveBeenCalledWith(
+      "spoken from the composer",
+      { atEnd: false },
+    );
+    expect(voice.promptBox.submit).toHaveBeenCalledTimes(1);
+    editor.remove();
+  });
+});

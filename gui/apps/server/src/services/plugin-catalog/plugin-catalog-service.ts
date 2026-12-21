@@ -83,7 +83,10 @@ import {
   materializeMarketplace,
   parseMarketplaceSource,
 } from "./marketplace-source.js";
-import { BUNDLED_CURATED_MARKETPLACE } from "./curated-marketplace.js";
+import {
+  BUNDLED_CURATED_MARKETPLACE,
+  SEEDED_CURATED_MARKETPLACE,
+} from "./curated-marketplace.js";
 import { loadBundledMarketplace } from "./bundled-marketplace.js";
 import {
   hostedPublisherLabel,
@@ -200,6 +203,13 @@ export function createPluginCatalogService(deps: {
   db: DbConnection;
   appVersion: string;
   marketplaceUrl: string;
+  // War Room tweak #12: when true, the reserved bb-community marketplace is
+  // snapshot-only — seeded as the empty SEEDED_CURATED_MARKETPLACE over
+  // whatever manifest is stored, and never refreshed from the network (the
+  // upstream default refreshes it from cloudroom.dev every two hours). The
+  // app server passes this; tests and other embedders keep upstream
+  // behaviour by omitting it.
+  curatedMarketplaceSnapshotOnly?: boolean;
   dataDir: string;
   plugins: Pick<
     PluginService,
@@ -222,6 +232,7 @@ export function createPluginCatalogService(deps: {
   const curatedManifestUrls = curatedMarketplaceManifestUrls(
     deps.marketplaceUrl,
   );
+  const curatedSnapshotOnly = deps.curatedMarketplaceSnapshotOnly === true;
   const fetchMarketplace = deps.fetch ?? publicMarketplaceFetch;
   const warnOption = deps.warn === undefined ? {} : { warn: deps.warn };
   const stagingDir = join(deps.dataDir, "marketplaces", "staging");
@@ -266,6 +277,21 @@ export function createPluginCatalogService(deps: {
       deps.db,
       CURATED_PLUGIN_MARKETPLACE_NAME,
     );
+    if (curatedSnapshotOnly) {
+      // War Room tweak #12: disregard any stored remote manifest (Paul's DB
+      // already held the fetched ~498-entry cloudroom.dev manifest) and
+      // always re-seed the empty bundled snapshot. The fetched install
+      // counts (statsJson) are dropped with it.
+      saveMarketplace(deps.db, {
+        name: CURATED_PLUGIN_MARKETPLACE_NAME,
+        sourceKind: "https",
+        manifestUrl: curatedManifestUrls.primary,
+        manifestJson: JSON.stringify(SEEDED_CURATED_MARKETPLACE),
+        statsJson: null,
+        lastAttemptedRefreshAt: existing?.lastAttemptedRefreshAt ?? null,
+      });
+      return;
+    }
     const isCurrentSource =
       existing?.sourceKind === "https" &&
       existing.manifestUrl === curatedManifestUrls.primary;
@@ -529,6 +555,16 @@ export function createPluginCatalogService(deps: {
   ): Promise<void> {
     if (row.name === BUNDLED_MARKETPLACE_NAME) {
       seedBundledMarketplace(attemptedAt);
+      reservedCollections = buildReservedCollectionIndex();
+      deps.notifyCatalogChanged?.();
+      return;
+    }
+    if (curatedSnapshotOnly && row.name === CURATED_PLUGIN_MARKETPLACE_NAME) {
+      // War Room tweak #12: bb-community never refreshes from the network —
+      // no manifest, stats or icon fetch. This covers the periodic 2-hour
+      // timer and manual refreshes alike. Re-seed the empty snapshot
+      // instead, exactly like the bundled marketplace above.
+      seedCuratedMarketplace();
       reservedCollections = buildReservedCollectionIndex();
       deps.notifyCatalogChanged?.();
       return;

@@ -81,7 +81,7 @@ export function registerThreadTabRoutes(app: Hono, deps: AppDeps): void {
         { details: { currentRevision: result.revision } },
       );
     }
-    deps.hub.notifyThread(thread.id, ["tabs-changed"]);
+    if (result.outcome === "updated") deps.hub.notifyThread(thread.id, ["tabs-changed"]);
     return context.json(
       toWireThreadTabsResponse({
         revision: result.revision,

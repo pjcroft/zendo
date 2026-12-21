@@ -8,6 +8,7 @@ import {
   PLUGIN_FRONTEND_LOAD_CONCURRENCY,
   reconcilePluginFrontends,
   type PluginFrontendCandidate,
+  type PluginFrontendFetchResult,
   type PluginFrontendReconcileDeps,
 } from "./plugin-frontend";
 
@@ -56,7 +57,13 @@ function makeDeps(
   overrides: Partial<PluginFrontendReconcileDeps> = {},
 ): PluginFrontendReconcileDeps {
   return {
-    fetchCandidates: async () => candidates,
+    // War Room (F2): a bare candidate list means all listed, none
+    // transient — the pre-F2 test semantics.
+    fetchCandidates: async (): Promise<PluginFrontendFetchResult> => ({
+      candidates,
+      transientPluginIds: new Set(),
+      listedPluginIds: new Set(candidates.map((c) => c.pluginId)),
+    }),
     importModule: async () => pluginModule(),
     applyCss: vi.fn(),
     retainCss: vi.fn(() => vi.fn()),

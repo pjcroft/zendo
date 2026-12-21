@@ -34,6 +34,9 @@ import {
   useStableValue,
 } from "@/hooks/useStableValue";
 import { useSidebarNavigation } from "@/hooks/queries/sidebar-navigation-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCloudroomConnection } from "@/hooks/queries/cloudroom-queries";
+import { sidebarNavigationQueryKey } from "@/hooks/queries/query-keys";
 import {
   useSystemConfig,
   useSystemProviders,
@@ -1412,6 +1415,36 @@ function ProjectListComponent({
       sidebarNavigationQuery.error,
     ),
   });
+  // War Room tweak #27: on Paul's self-hosted Core, an empty sidebar
+  // must never present a connection problem as "No threads". The
+  // connection-aware state above only maps a failed bootstrap query
+  // to "unavailable"; a bootstrap that resolves (or is served from
+  // the cached placeholder) with zero threads while the Core is not
+  // connected yet — or while the query itself is in error — is the
+  // same failure from the user's chair. Show the existing
+  // "Threads unavailable" state instead, and refetch the bootstrap
+  // when the Core connection becomes ready so the list recovers on
+  // its own.
+  const cloudConnection = useCloudroomConnection();
+  const cloudSelfHosted = cloudConnection.data?.selfHosted === true;
+  const cloudReady = cloudSelfHosted && cloudConnection.data?.ready === true;
+  const threadListStatus: ConnectionAwareQueryStatus =
+    cloudSelfHosted &&
+    threads.length === 0 &&
+    projectsState.status === "ready" &&
+    (!cloudReady || sidebarNavigationQuery.isError)
+      ? "unavailable"
+      : projectsState.status;
+  const queryClient = useQueryClient();
+  const cloudWasReadyRef = useRef(false);
+  useEffect(() => {
+    if (cloudReady && !cloudWasReadyRef.current) {
+      void queryClient.invalidateQueries({
+        queryKey: sidebarNavigationQueryKey(),
+      });
+    }
+    cloudWasReadyRef.current = cloudReady;
+  }, [cloudReady, queryClient]);
   const { threadId: selectedThreadId } = useRouteState();
   const {
     isPending: isPinnedReorderPending,
@@ -1847,7 +1880,8 @@ function ProjectListComponent({
   const sharedModeProps: SidebarModeSectionsBaseProps = {
     threads,
     effectivePinnedThreadIds: pinnedSidebarState.effectivePinnedThreadIds,
-    status: projectsState.status,
+    // War Room tweak #27: the connection-aware thread-list status.
+    status: threadListStatus,
     showPinnedSection: hasPinnedSection,
     pinnedSection,
     pinnedReorderPending: pinnedReorderLocked,

@@ -36,7 +36,8 @@ import {
 } from "./protocol.js";
 import type { CloudRuntime } from "./runtime.js";
 import { SANDBOX_PREFIX, SandboxAsleep, sandboxThread } from "./sandboxes.js";
-import { binding, command, commands, coreInUse, projectCopyProgress, saveBinding, saveCommandState, saveStatus, teleportBlocked, type Binding, type Command } from "./store.js";
+import { captureArchived, captureGone, captureNewThread, captureProjectMove } from "./core-meta.js";
+import { binding, command, commands, coreInUse, projectCopyProgress, saveBinding, saveCommandState, saveStatus, type Binding, type Command } from "./store.js";
 import { importCodexLogin } from "./sync.js";
 import type { CloudTransfers } from "./transfers.js";
 
@@ -49,6 +50,17 @@ export interface LifecycleHooks {
   currentReasoning: (threadId: string, saved: Binding) => string;
   keyFields: (source: string | undefined) => Promise<{ key_source?: string; no_env?: true }>;
   copyPiSetup: (client: CloudroomClient, sandbox: boolean) => Promise<void>;
+}
+
+/** What a project move landed, for work that has to follow the project's own files
+ *  (Add a folder's ticked files). `filesPending` says the project copy is still
+ *  running, so the caller knows its follow-up hasn't happened yet. */
+export interface MoveLanded {
+  previousPath: string | null;
+  fromSession: string | null;
+  toSession: string | null;
+  workspacePath: string | null;
+  filesPending: boolean;
 }
 
 /** Manages Cloud thread lifecycle: archive, restore, delete, forks, side chats, harness switch, and project move. */
@@ -124,8 +136,12 @@ export class CloudLifecycle {
       }).catch((error) => this.rt.host.warn("Cloud archive failed", error, { threadId }));
       return;
     }
-    this.hooks.enqueue(threadId, randomUUID(), "stop", {});
-    this.hooks.enqueue(threadId, randomUUID(), "sleep", {});
+    // Zendo sync: the archive itself goes to the Core through the outbox, which is also what stops the
+    // agent there. The queued stop and sleep stay for an older Core, marked so a restore can cancel them.
+    const archivedAt = this.rt.host.getThread(threadId)?.archivedAt ?? Date.now();
+    captureArchived(this.rt.host.db, threadId, archivedAt);
+    this.hooks.enqueue(threadId, randomUUID(), "stop", { archivedAt });
+    this.hooks.enqueue(threadId, randomUUID(), "sleep", { archivedAt });
     void this.hooks.deliver(threadId).catch(() => {});
   }
 
@@ -162,6 +178,34 @@ export class CloudLifecycle {
     }
   }
 
+  /** War Room tweak #46: archives a deleted thread's session on its
+   *  self-hosted Core (see `remove`). Retries transient connection
+   *  failures the way stopArchived does — a missed archive is exactly
+   *  the resurrection this prevents, so it rides out a brief blip; any
+   *  other failure is only warned, the local delete stands either way. */
+  private async archiveCoreSessionOnDelete(saved: Binding): Promise<void> {
+    const sessionId = saved.sessionId;
+    if (!sessionId) return;
+    try {
+      // The adoption pass's own gate: a token connection with no
+      // website account is the self-hosted Core this applies to.
+      const connection = await this.rt.savedConnection().catch(() => null);
+      if (!connection?.token || connection.account) return;
+      for (let tries = 1; ; tries++) {
+        try {
+          const client = await this.rt.client(saved, false);
+          await client.archiveSession(sessionId, randomUUID(), true);
+          return;
+        } catch (error) {
+          if (!(error instanceof CloudroomConnectionError) || tries >= 3) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+      }
+    } catch (error) {
+      this.rt.host.warn("A deleted thread's session could not be archived on its Core; it may reappear in the sidebar", error, { threadId: saved.threadId });
+    }
+  }
+
   /** A shared child's archive lives in Core, so every computer sees it (#237). An asleep sandbox isn't woken for it. */
   private async archiveShared(saved: Binding, archived: boolean): Promise<void> {
     if (!saved.sessionId) return;
@@ -177,7 +221,18 @@ export class CloudLifecycle {
    *  `retry`: a wake sends a pending Undo's restore again, only while it is still pending. */
   async restore(threadId: string, retry = false): Promise<void> {
     const saved = binding(this.rt.host.db, threadId), sandbox = sandboxThread(saved?.coreUrl ?? "");
-    if (!saved || !sandbox) return;
+    if (!saved) return;
+    if (!sandbox) {
+      // Zendo sync: a restore on the self-hosted Core is an edit like any other. Returning early here is
+      // what made the next pass re-archive a thread the user had just restored.
+      captureArchived(this.rt.host.db, threadId, null);
+      for (const pending of commands(this.rt.host.db, threadId, "sending")) {
+        if ((pending.command === "stop" || pending.command === "sleep") && JSON.parse(pending.input).archivedAt != null) {
+          saveCommandState(this.rt.host.db, threadId, pending.id, "cancelled");
+        }
+      }
+      return;
+    }
     const shared = sandbox !== threadId && saved.sessionId;
     const sending = commands(this.rt.host.db, threadId, "sending");
     if (shared && !retry && !sending.some((c) => c.command === "unarchive_session" && JSON.parse(c.input).session === shared)) {
@@ -233,6 +288,21 @@ export class CloudLifecycle {
     this.rt.detach(threadId);
     this.rt.threadStates.set(threadId, null);
     const ownsSandbox = sandboxThread(saved.coreUrl) === threadId;
+    // War Room tweak #46: a thread bound straight to a self-hosted Core
+    // (no sandbox) has nothing for the website path below to erase, and
+    // its local delete leaves the Core session live; once the local row
+    // and its binding are gone, the adoption pass
+    // (syncSelfHostedCoreSessions) re-imports the session as a fresh
+    // "Core session" row. Archive the session on the Core as part of
+    // the delete — an archived session is never adopted, so the row
+    // stays gone (the same state that makes Archive stick for these
+    // threads). Managed installs keep the website flow untouched.
+    if (!sandboxThread(saved.coreUrl) && saved.sessionId) {
+      // The tombstone is the durable half: it survives the Core being unreachable, and it's what tells the
+      // other Mac this was a delete rather than an archive. The immediate archive stays for an older Core.
+      captureGone(this.rt.host.db, threadId, "deleted", saved.sessionId);
+      void this.archiveCoreSessionOnDelete(saved);
+    }
     void this.rt.sync.deletedHere(threadId, ownsSandbox).then(() =>
       ownsSandbox
         ? this.rt.sync.removeOnWebsite(threadId, (error) =>
@@ -411,6 +481,7 @@ export class CloudLifecycle {
       tx.insert(cloudroomCommands).values({ id: `first_${created.id}`, threadId: created.id, command: "side_chat", state: "completed", input: JSON.stringify({ side_chat: saved.sessionId }), createdAt: Date.now() }).run();
       return created;
     });
+    captureNewThread(this.rt.host.db, thread.id);
     this.seedSideChat(thread.id, source.id, request, model, reasoning);
     this.rt.notify(thread.id);
     this.hooks.start();
@@ -454,6 +525,7 @@ export class CloudLifecycle {
       tx.insert(cloudroomThreads).values({ threadId: created.id, coreUrl: saved.coreUrl, sessionId, startRequestId, model: saved.model, reasoning: saved.reasoning }).run();
       return created;
     });
+    captureNewThread(this.rt.host.db, thread.id);
     this.rt.host.copyForkHistory(thread, source.id, end_sequence);
     this.seedSideChat(thread.id, source.id, request, saved.model, saved.reasoning);
     this.hooks.follow(binding(this.rt.host.db, thread.id)!, client);
@@ -524,7 +596,6 @@ export class CloudLifecycle {
     entry.switching = true;
     try {
       await this.rt.requireOwnThread(saved);
-      if (teleportBlocked(this.rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Wait for Teleport to finish, then switch.");
       if (!isCloudProvider(target.providerId))
         throw unsupportedCloudProvider(target.providerId);
       const sandbox = sandboxThread(saved.coreUrl);
@@ -559,13 +630,14 @@ export class CloudLifecycle {
   }
 
   /** ADR 0281: a new Core session in the new project's folder, in the same sandbox. The old folder stays as it is. */
-  async moveProject(thread: Thread, projectId: string, prepare: (seed: boolean) => Promise<(tx: DbTransaction) => void>): Promise<string | null> {
+  async moveProject(thread: Thread, projectId: string, prepare: (seed: boolean) => Promise<(tx: DbTransaction) => void>, landed?: (info: MoveLanded) => Promise<void>): Promise<MoveLanded> {
     const saved = binding(this.rt.host.db, thread.id);
     const project = this.rt.host.getProject(projectId);
     if (!saved || !project) throw new ApiError(404, "project_not_found", "Project not found");
     const workspace = project.id === PERSONAL_PROJECT_ID ? { workspace: ROOT_WORKSPACE } : { workspace: workspaceId(project.id), workspace_name: workspaceName(project.name) };
     const client = await this.rt.client(saved);
     const previousPath = saved.sessionId ? await client.sessionWorkspace(saved.sessionId).then(({ path }) => path, () => null) : null;
+    const fromSession = saved.sessionId;
     const continued = await this.restartSession(thread, { providerId: thread.providerId, model: saved.model, reasoningLevel: null, workspace, projectId: project.id, refusal: "Agents started by another agent stay in its project." }, prepare, (tx, started) => {
       this.rt.host.updateThread(tx, thread.id, { projectId: project.id });
       saveBinding(tx, thread.id, { ...started, cursor: 0, nativeId: null, turnId: null, error: null });
@@ -573,16 +645,43 @@ export class CloudLifecycle {
       if (first) tx.update(cloudroomCommands).set({ input: JSON.stringify({ ...JSON.parse(first.input), ...workspace, base_branch: undefined }) }).where(eq(cloudroomCommands.id, first.id)).run();
     });
     // Core's switch moved the row's session and agent; the project is this computer's change.
+    // Recorded outright, not diffed: a chat moved before its first sync
+    // has no baseline, and the diff skipped it while the creation's
+    // waiting "personal" went up and pulled the thread back.
+    captureProjectMove(this.rt.host.db, thread.id);
     if (continued) this.children.syncLabel(thread.id, "project");
     // The old project's copy warning (#3273) doesn't apply to the new one.
     if (projectCopyProgress(this.rt.host.db, thread.id)?.warning) reportProjectCopy(this.rt.host.deps, thread.id, { phase: "complete", completed: 0, total: 0 });
-    if (workspace.workspace === ROOT_WORKSPACE) return previousPath;
     const moved = binding(this.rt.host.db, thread.id)!;
+    const workspacePath = moved.sessionId
+      ? await client.sessionWorkspace(moved.sessionId).then(({ path }) => path, () => null)
+      : null;
+    const info: MoveLanded = { previousPath, fromSession, toSession: moved.sessionId, workspacePath, filesPending: false };
+    if (workspace.workspace === ROOT_WORKSPACE) {
+      await landed?.(info);
+      return info;
+    }
     const sandbox = sandboxThread(moved.coreUrl);
     const job = await planProjectCopy(this.rt.host.deps, client, thread.id, workspace.workspace, { key: copyKey(sandbox, workspace.workspace) });
-    if (job) this.transfers.copyInto(client, job, () => void this.transfers.ensureBranch(thread.id, true));
-    else void this.transfers.ensureBranch(thread.id, true);
-    return previousPath;
+    if (job) {
+      // The project's own files go first, always. A ticked loose file landing in an
+      // empty Mac-linked folder would make the plan decide the folder already holds
+      // work and skip the Mac's files but for `.env`, and running the two together
+      // would race a no-overwrite copy against a clone. `done` survives a paused
+      // copy, so the follow-up still happens when the sandbox comes back — it just
+      // hasn't happened when this returns, which `filesPending` says plainly.
+      info.filesPending = true;
+      this.transfers.copyInto(client, job, () => {
+        void (async () => {
+          await this.transfers.ensureBranch(thread.id, true);
+          await landed?.({ ...info, filesPending: false });
+        })().catch((error: unknown) => this.rt.host.warn("Work after a project move failed", error, { threadId: thread.id }));
+      });
+    } else {
+      void this.transfers.ensureBranch(thread.id, true);
+      await landed?.(info);
+    }
+    return info;
   }
 
   /** True when Core switched the conversation itself (`continue_from`, #237): it builds the history, moves the row and
@@ -604,7 +703,6 @@ export class CloudLifecycle {
       const saved = binding(this.rt.host.db, thread.id);
       if (!saved?.sessionId) throw new ApiError(409, "cloudroom_not_started", "Wait for the cloud agent to start, then switch.");
       await this.rt.requireOwnThread(saved);
-      if (teleportBlocked(this.rt.host.db, thread.id)) throw new ApiError(409, "teleport_in_progress", "Wait for Teleport to finish, then switch.");
       if (!isCloudProvider(target.providerId))
         throw unsupportedCloudProvider(target.providerId);
       const oldSession = saved.sessionId, sandbox = sandboxThread(saved.coreUrl);

@@ -1,5 +1,6 @@
 import { Icon } from "@cloudroom/shared-ui/icon";
 import {
+  ActionMenuCheckboxItem,
   ActionMenuItem,
   ActionMenuSeparator,
 } from "@/components/ui/action-menu-items";
@@ -32,6 +33,7 @@ import {
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 import { macIsOff } from "@/cloud/cloud-mode";
 import { useProjectActions } from "./ProjectActionsProvider";
+import { useUpdateProject } from "@/hooks/mutations/project-mutations";
 
 interface ProjectActionsMenuBaseProps {
   project: ProjectResponse;
@@ -65,6 +67,7 @@ export function ProjectActionsMenuItems({
   const { requestRename, requestHide, requestDelete, requestAddLocalPath } =
     useProjectActions();
   const { projectActions } = usePluginSlots();
+  const updateProject = useUpdateProject();
   const showAddLocalPath =
     pickerHostId != null &&
     !findLocalPathProjectSourceForHost(project.sources, pickerHostId);
@@ -130,6 +133,34 @@ export function ProjectActionsMenuItems({
           ) : null}
         </ActionMenuItem>
       ))}
+      {/* Standing defaults for threads started here, not a memory of the last one: a single thread's
+          switches never move these. The personal project takes no project update, and Mac-off mode
+          can't save one, so neither is offered a control that wouldn't stick. */}
+      {project.kind === "standard" && !macIsOff() ? (
+        <>
+          <ActionMenuSeparator surface={surface} />
+          <ActionMenuCheckboxItem
+            surface={surface}
+            checked={project.shortModeDefault ?? true}
+            disabled={updateProject.isPending}
+            onCheckedChange={(on) =>
+              updateProject.mutate({ id: project.id, shortModeDefault: on })
+            }
+          >
+            New threads start Short
+          </ActionMenuCheckboxItem>
+          <ActionMenuCheckboxItem
+            surface={surface}
+            checked={project.leanModeDefault ?? true}
+            disabled={updateProject.isPending}
+            onCheckedChange={(on) =>
+              updateProject.mutate({ id: project.id, leanModeDefault: on })
+            }
+          >
+            New threads start Lean
+          </ActionMenuCheckboxItem>
+        </>
+      ) : null}
       <ActionMenuSeparator surface={surface} />
       <ActionMenuItem
         surface={surface}

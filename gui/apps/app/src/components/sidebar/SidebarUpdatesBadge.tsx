@@ -1,40 +1,28 @@
 import { useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ProviderInfo } from "@cloudroom/domain";
-import type { ProviderCliKey } from "@cloudroom/host-daemon-contract";
 import { Button } from "@cloudroom/shared-ui/button";
 import { Icon } from "@cloudroom/shared-ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@cloudroom/shared-ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@cloudroom/shared-ui/tooltip";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 import {
-  hasProviderCliAction,
-  useProviderCliInstallRunner,
-  type ProviderCliIssue,
-} from "@/components/provider-cli/provider-cli-install";
-import { providerCliJobKey } from "@/components/provider-cli/provider-cli-install-store";
-import {
   checkErrorDescription,
   getAppUpdateCheckSnapshot,
   runAppUpdateCheck,
   subscribeAppUpdateCheck,
 } from "@/components/settings/app-update-check-store";
-import { ProviderIconMark } from "@/components/settings/ProviderIconMark";
 import { getSettingsSectionRoutePath } from "@/components/settings/settings-sections";
 import { appToast } from "@/components/ui/app-toast";
 import { RoomLogo } from "@/components/ui/cloudroom-logo";
 import { SidebarMenuItem } from "@/components/ui/sidebar.js";
 import { useRetryHostUpdate } from "@/hooks/mutations/host-mutations";
 import { useHostDesktopUpdate } from "@/hooks/queries/cloudroom-queries";
-import { useSystemProviders } from "@/hooks/queries/system-queries";
-import { DESKTOP_DOWNLOAD_URL } from "@/hooks/useDesktopUpdateInfo";
 import { useUpdateInventory } from "@/hooks/useUpdateInventory";
+import { formatBuildVersion } from "@/lib/build-version";
 import { copyToClipboardWithToast } from "@/lib/clipboard";
-import { getProviderIconInfo } from "@/lib/provider-icon";
 import { getRoomDesktopInfo } from "@/lib/room-desktop";
 import { getSettingsRoutePath, SETTINGS_ROUTE_PATH } from "@/lib/route-paths";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 
 interface SidebarUpdatesBadgeProps {
   onNavigate?: () => void;
@@ -45,71 +33,16 @@ const CHIP_CLASS = cn(
   "text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent",
 );
 
-function joinNames(names: string[]): string {
-  if (names.length <= 1) {
-    return names[0] ?? "";
-  }
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 function formatCloudroomVersion(version: string): string {
   const short = /^v?\d+(?:\.\d+)*/.exec(version)?.[0] ?? version;
-  return short.replace(/^(\d+)\.0\.0$/u, "v$1");
-}
-
-// A CLI found on disk that can't run (e.g. Codex without its native binary) is broken, not missing (#3403).
-function isBroken(issue: ProviderCliIssue): boolean {
-  return !issue.status.installed && issue.status.executablePath !== null;
-}
-
-interface ProviderUpdateEntry {
-  hostId: string;
-  hostName: string;
-  issue: ProviderCliIssue;
-}
-
-function ProviderMark({
-  providerId,
-  providers,
-  className,
-}: {
-  providerId: ProviderCliKey;
-  providers: ProviderInfo[] | undefined;
-  className: string;
-}) {
-  const provider = providers?.find((candidate) => candidate.id === providerId);
-  const iconInfo = getProviderIconInfo("agent", providerId, provider ?? null);
-  if (iconInfo === undefined) {
-    return null;
-  }
-  return (
-    <span
-      data-provider-icon={providerId}
-      aria-hidden
-      className={cn("flex shrink-0 items-center justify-center", className)}
-    >
-      {provider === undefined ? (
-        <iconInfo.icon className={className} />
-      ) : (
-        <ProviderIconMark
-          provider={provider}
-          icon={iconInfo.icon}
-          className={className}
-        />
-      )}
-    </span>
-  );
+  return formatBuildVersion(short);
 }
 
 export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
   const queryClient = useQueryClient();
   const inventory = useUpdateInventory();
-  const providers = useSystemProviders().data;
-  const { busyJobKeys, failuresByJobKey, startInstall } =
-    useProviderCliInstallRunner();
   const retryHostUpdate = useRetryHostUpdate();
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
   const [roomOpen, setRoomOpen] = useState(false);
   const [isRelaunching, setIsRelaunching] = useState(false);
   const [retryingHostIds, setRetryingHostIds] = useState<ReadonlySet<string>>(
@@ -127,44 +60,17 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
     (machine) => machine.canRetryDaemonUpdate,
   );
   const stuckDaemonCount = stuckDaemons.length;
-  const roomUpdateCount =
-    (inventory.appUpdateAvailable ? 1 : 0) +
-    (inventory.desktopUpdateReady || inventory.desktopInfo?.updateAvailable
-      ? 1
-      : 0) +
-    stuckDaemonCount;
+  // War Room tweak #2: the sidebar "⬇ Cloudroom" pill advertised stock
+  // app/desktop updates (its download path leads to cloudroom.dev and would
+  // replace War Room with the stock app). War Room updates are rebuilt from
+  // source, so app/desktop update counts no longer raise the pill; only a
+  // stuck host daemon (a recovery control) still surfaces here.
+  // War Room (Tweak #34): the provider-CLI update chip is gone entirely —
+  // its Update button ran the stock host-daemon CLI installer, which only
+  // errors in this build; provider CLIs are updated outside the app.
+  const roomUpdateCount = stuckDaemonCount;
 
-  const entries: ProviderUpdateEntry[] = inventory.machines.flatMap((machine) =>
-    machine.issues
-      .filter((issue) => issue.status.installed || isBroken(issue))
-      .map((issue) => ({
-        hostId: machine.host.id,
-        hostName: machine.host.name,
-        issue,
-      })),
-  );
-  const staleProviders = [
-    ...new Map(
-      entries.map(({ issue }) => [issue.provider, issue.status.displayName]),
-    ),
-  ].map(([provider, displayName]) => ({ provider, displayName }));
-  const namesOf = (broken: boolean) => [
-    ...new Set(
-      entries
-        .filter(({ issue }) => isBroken(issue) === broken)
-        .map(({ issue }) => issue.status.displayName),
-    ),
-  ];
-  const isBusy = (entry: ProviderUpdateEntry) =>
-    busyJobKeys.has(providerCliJobKey(entry.hostId, entry.issue.provider));
-  // Spins until the status refetch after an update lands, not just while the command runs.
-  const providerUpdateRunning = entries.some(isBusy);
-  const idleActionable = entries.filter(
-    (entry) => hasProviderCliAction(entry.issue) && !isBusy(entry),
-  );
-  const showHostNames = new Set(entries.map((entry) => entry.hostId)).size > 1;
-
-  if (roomUpdateCount === 0 && staleProviders.length === 0) {
+  if (roomUpdateCount === 0) {
     return null;
   }
 
@@ -180,9 +86,9 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
     ? { settingsTarget: "About" }
     : undefined;
   const roomTitle =
-    roomUpdateCount === 1 ? "Cloudroom update" : "Cloudroom updates";
+    roomUpdateCount === 1 ? "Zendo update" : "Zendo updates";
   const roomLabel =
-    roomUpdateCount === 1 ? "Cloudroom update available" : "Cloudroom updates available";
+    roomUpdateCount === 1 ? "Zendo update available" : "Zendo updates available";
   const canRelaunchDesktop =
     (inventory.desktopUpdateReady || desktopInfo?.updateDownloaded === true) &&
     desktopApi !== null;
@@ -218,17 +124,6 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
     : null;
   const showUpgrade = shownNext !== null && shownNext !== shownCurrent;
 
-  const outdatedNames = namesOf(false);
-  const brokenNames = namesOf(true);
-  const providerLabel = [
-    outdatedNames.length > 0 &&
-      `${joinNames(outdatedNames)} ${outdatedNames.length === 1 ? "update" : "updates"} available`,
-    brokenNames.length > 0 &&
-      `${joinNames(brokenNames)} ${brokenNames.length === 1 ? "needs" : "need"} a reinstall`,
-  ]
-    .filter(Boolean)
-    .join("; ");
-
   function handleRelaunch(): void {
     if (hostUpdate !== null) {
       hostUpdate.restart();
@@ -251,7 +146,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
   }
 
   function handleOpenDownload(): void {
-    openUrlInExternalBrowser(DESKTOP_DOWNLOAD_URL);
+    handleRetryDownload();
   }
 
   function handleCopyUpgradeCommand(): void {
@@ -293,23 +188,11 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
     void navigate(getSettingsSectionRoutePath("changelog"));
   }
 
-  function updateEntry(entry: ProviderUpdateEntry): void {
-    if (hasProviderCliAction(entry.issue)) {
-      startInstall({ hostId: entry.hostId, issue: entry.issue });
-    }
-  }
-
-  function openSettings(): void {
-    setOpen(false);
-    onNavigate?.();
-    void navigate(getSettingsRoutePath("providers"));
-  }
-
   const roomNote = restarting ? (
     desktopInfo?.installNeedsPassword ? (
       "Waiting for your Mac password…"
     ) : (
-      "Restarting Cloudroom…"
+      "Restarting Zendo…"
     )
   ) : canRestart ? (
     desktopInfo?.installFailed ? (
@@ -344,7 +227,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
       .
     </>
   ) : desktopInfo?.installNeedsMove ? (
-    "Move Cloudroom to Applications, then reopen it there."
+    "Move Zendo to Applications, then reopen it there."
   ) : !isDesktop && inventory.appUpdateAvailable ? (
     "Copy the upgrade command to update this server."
   ) : null;
@@ -369,7 +252,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
                       roomUpdateRunning && "animate-spin",
                     )}
                   />
-                  Cloudroom
+                  Zendo
                 </button>
               </PopoverTrigger>
             </TooltipTrigger>
@@ -393,7 +276,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
                   <div className="flex items-center gap-2.5">
                     <RoomLogo className="size-4 shrink-0" aria-hidden />
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm">Cloudroom</span>
+                      <span className="truncate text-sm">Zendo</span>
                       <span className="truncate text-2xs text-muted-foreground">
                         {shownCurrent && showUpgrade ? (
                           <>
@@ -419,7 +302,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
                     {restarting ? (
                       <Icon
                         name="Loading"
-                        aria-label="Restarting Cloudroom"
+                        aria-label="Restarting Zendo"
                         className="size-4 animate-spin text-muted-foreground"
                       />
                     ) : canRestart ? (
@@ -433,7 +316,7 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
                     ) : isDownloading ? (
                       <Icon
                         name="Loading"
-                        aria-label="Downloading Cloudroom update"
+                        aria-label="Downloading Zendo update"
                         className="size-4 animate-spin text-muted-foreground"
                       />
                     ) : downloadFailed ? (
@@ -537,137 +420,6 @@ export function SidebarUpdatesBadge({ onNavigate }: SidebarUpdatesBadgeProps) {
                   onClick={openChangelog}
                 >
                   Changelog
-                </Button>
-              ) : null}
-            </div>
-          </PopoverContent>
-        </Popover>
-      ) : null}
-      {staleProviders.length > 0 ? (
-        <Popover open={open} onOpenChange={setOpen}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={providerLabel}
-                  data-testid="sidebar-updates-badge-providers"
-                  className={cn(CHIP_CLASS, "data-[state=open]:bg-sidebar-accent")}
-                >
-                  <Icon
-                    name={providerUpdateRunning ? "Loading" : "Download"}
-                    className={cn(
-                      "size-3 text-muted-foreground",
-                      providerUpdateRunning && "animate-spin",
-                    )}
-                  />
-                  <span className="flex items-center gap-1">
-                    {staleProviders.map((stale) => (
-                      <ProviderMark
-                        key={stale.provider}
-                        providerId={stale.provider}
-                        providers={providers}
-                        className="size-3"
-                      />
-                    ))}
-                  </span>
-                </button>
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="top">{providerLabel}</TooltipContent>
-          </Tooltip>
-          <PopoverContent
-            side="top"
-            align="start"
-            sideOffset={6}
-            mobileTitle="Provider updates"
-            aria-label="Provider updates"
-            className="w-72 p-0"
-          >
-            <p className="px-3 pt-3 pb-1 text-sm font-medium">
-              Provider updates
-            </p>
-            <ul className="px-1 pb-1">
-              {entries.map((entry) => {
-                const { issue } = entry;
-                const jobKey = providerCliJobKey(entry.hostId, issue.provider);
-                const failed = issue.status.autoUpdateState === "failed" ||
-                  failuresByJobKey.get(jobKey)?.issueFingerprint ===
-                  issue.fingerprint;
-                return (
-                  <li
-                    key={jobKey}
-                    data-testid="sidebar-provider-update-row"
-                    className="flex items-center gap-2.5 rounded-md px-2 py-2"
-                  >
-                    <ProviderMark
-                      providerId={issue.provider}
-                      providers={providers}
-                      className="size-4"
-                    />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm">
-                        {issue.status.displayName}
-                        {showHostNames ? (
-                          <span className="text-muted-foreground">
-                            {" "}
-                            · {entry.hostName}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="truncate text-2xs text-muted-foreground">
-                        {isBroken(issue) ? "Install is broken" : issue.status.currentVersion ?? "unknown"}
-                        {isBroken(issue) || issue.status.latestVersion === null ? null : (
-                          <>
-                            <span className="px-1">→</span>
-                            <span className="font-semibold text-version-upgrade">
-                              {issue.status.latestVersion}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </span>
-                    {isBusy(entry) ? (
-                      <Icon
-                        name="Loading"
-                        aria-label={`Updating ${issue.status.displayName}`}
-                        className="size-4 animate-spin text-muted-foreground"
-                      />
-                    ) : hasProviderCliAction(issue) ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-xs"
-                        onClick={() => updateEntry(entry)}
-                      >
-                        {failed ? "Retry" : isBroken(issue) ? "Reinstall" : issue.action.label}
-                      </Button>
-                    ) : (
-                      <span className="text-2xs text-muted-foreground">
-                        Update manually
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="flex items-center justify-between border-t px-2 py-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
-                onClick={openSettings}
-              >
-                <Icon name="Settings" className="size-3.5" />
-                Settings
-              </Button>
-              {idleActionable.length > 1 ? (
-                <Button
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  onClick={() => idleActionable.forEach(updateEntry)}
-                >
-                  Update all
                 </Button>
               ) : null}
             </div>

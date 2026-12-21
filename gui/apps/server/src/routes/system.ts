@@ -12,6 +12,7 @@ import {
   getAppKeybindingOverrides,
   getExperiments,
   getStoredFaviconColor,
+  getStoredFont,
   getStoredThemeId,
   hasActiveThreadAttention,
   setAppSettings,
@@ -180,6 +181,7 @@ export function registerSystemRoutes(
   async function resolveSelectedTheme(
     themeId: string,
     faviconColor: AppTheme["faviconColor"],
+    font: AppTheme["font"],
   ): Promise<AppTheme> {
     const pluginCss = await pluginService.readThemeCss(themeId);
     if (pluginCss !== null) {
@@ -187,13 +189,14 @@ export function registerSystemRoutes(
         themeId,
         customCss: pluginCss,
         faviconColor,
+        font,
         resolvedCodeTheme: resolveCodeTheme(
           pluginService.readThemeCodeTheme(themeId),
           themeId,
         ),
       };
     }
-    return resolveAppTheme(themeRoot, themeId, faviconColor);
+    return resolveAppTheme(themeRoot, themeId, faviconColor, font);
   }
 
   async function buildSystemConfigResponse(serverUrl: string) {
@@ -218,6 +221,7 @@ export function registerSystemRoutes(
       appearance: await resolveSelectedTheme(
         getStoredThemeId(deps.db),
         getStoredFaviconColor(deps.db),
+        getStoredFont(deps.db),
       ),
       customThemes: listCustomThemeNames(themeRoot),
       pluginThemes: pluginService.listThemes(),
@@ -392,18 +396,24 @@ export function registerSystemRoutes(
   }
 
   put(routes.appearance, async (context, payload) => {
-    const { themeId, faviconColor } = payload;
+    const { themeId, faviconColor, font } = payload;
     await requireKnownTheme(themeId);
-    setStoredAppearance(deps.db, { themeId, faviconColor });
+    setStoredAppearance(deps.db, { themeId, faviconColor, font });
     deps.hub.notifySystem(["config-changed"]);
-    return context.json(await resolveSelectedTheme(themeId, faviconColor));
+    return context.json(
+      await resolveSelectedTheme(themeId, faviconColor, font),
+    );
   });
 
   get(routes.resolveTheme, async (context) => {
     const themeId = context.req.param("id");
     await requireKnownTheme(themeId);
     return context.json(
-      await resolveSelectedTheme(themeId, getStoredFaviconColor(deps.db)),
+      await resolveSelectedTheme(
+        themeId,
+        getStoredFaviconColor(deps.db),
+        getStoredFont(deps.db),
+      ),
     );
   });
 
@@ -415,6 +425,7 @@ export function registerSystemRoutes(
       active: await resolveSelectedTheme(
         getStoredThemeId(deps.db),
         getStoredFaviconColor(deps.db),
+        getStoredFont(deps.db),
       ),
     }),
   );

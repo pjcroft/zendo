@@ -5,11 +5,13 @@ import {
   countClaimedQueuedThreadMessages,
   countNonDeletedAssignedChildThreads,
   countThreads,
+  deletedThreadAt,
   getEnvironment,
   getThread,
   getThreadSectionById,
   hydrateThreadSearchFromExternalMatches,
   listLatestEventTimesByThreadIds,
+  listThreadDeleteFamilyRows,
   listThreadMentionRowsByIds,
   listThreadsWithPendingInteractionState,
   searchThreadsWithPendingInteractionState,
@@ -516,6 +518,10 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
         (target.status === "starting" || target.status === "active"),
     ).length;
     return {
+      // Everything a permanent delete would take with it, so the dialog can count honestly rather
+      // than naming only the direct children.
+      descendantCount:
+        listThreadDeleteFamilyRows(deps.db, thread.id).length - 1,
       nonDeletedChildCount,
       runningThreadCount,
     };
@@ -546,12 +552,21 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     const switchTo = isCloudThread(thread)
       ? (normalizeCloudProvider(providerId, payload.model) ?? providerId)
       : providerId;
-    const checkIdleSession = payload.idleSessionOnly ? () => {
-      const current = requireSwitchableThread(deps, thread.id);
-      if (current.providerId !== switchTo || current.executionTarget !== thread.executionTarget) {
-        throw new ApiError(409, "thread_changed", "The thread changed. Choose a model from its current harness.");
-      }
-    } : undefined;
+    const checkIdleSession = payload.idleSessionOnly
+      ? () => {
+          const current = requireSwitchableThread(deps, thread.id);
+          if (
+            current.providerId !== switchTo ||
+            current.executionTarget !== thread.executionTarget
+          ) {
+            throw new ApiError(
+              409,
+              "thread_changed",
+              "The thread changed. Choose a model from its current harness.",
+            );
+          }
+        }
+      : undefined;
     checkIdleSession?.();
     let resend: HarnessSwitchResend | null = null;
     const model = typeof payload.model === "string" ? payload.model : null;
@@ -571,7 +586,11 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
         checkIdleSession,
       ));
     if (checkIdleSession && isCloudThread(thread) && !inSession) {
-      throw new ApiError(409, "cloudroom_unsupported", "This Cloud session cannot switch to that model in place.");
+      throw new ApiError(
+        409,
+        "cloudroom_unsupported",
+        "This Cloud session cannot switch to that model in place.",
+      );
     }
     if (inSession) {
       deps.hub.notifyThread(thread.id, ["execution-options-changed"], {
@@ -642,6 +661,12 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
     if ("visibility" in payload) {
       metadataUpdate.visibility = payload.visibility;
     }
+    // Short / Lean are plain thread state: the next message carries the new block, so nothing here has to
+    // reach a running agent, restart a session, or wait for a turn to end.
+    if (payload.shortMode !== undefined)
+      metadataUpdate.shortMode = payload.shortMode;
+    if (payload.leanMode !== undefined)
+      metadataUpdate.leanMode = payload.leanMode;
     // The parent as committed now: `thread` predates the awaits above (#2281).
     const previous = getThread(deps.db, thread.id) ?? thread;
     const updated =
@@ -697,6 +722,21 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
   });
 
   del(routes.delete, async (context, payload) => {
+    // Build 56: a delete is idempotent. The ledger answers before the
+    // row lookup, so a retry after a lost response — or a second click —
+    // gets "already deleted" rather than a 404 that reads as failure.
+    // Skeleton rows with deletedAt are in the ledger too. Blind review:
+    // the ledger row lands before the purge, so a purge that threw would
+    // leave a live row the shortcut called deleted. Only an absent or
+    // soft-deleted row counts as already gone; a live one falls through
+    // and gets deleted for real.
+    const ledgerRow = getThread(deps.db, context.req.param("id"));
+    if (
+      deletedThreadAt(deps.db, context.req.param("id")) !== null &&
+      (!ledgerRow || ledgerRow.deletedAt)
+    ) {
+      return context.json({ ok: true as const, alreadyDeleted: true });
+    }
     const thread = requirePublicThread(deps.db, context.req.param("id"));
     requireChildThreadsConfirmation({
       action: "delete",
@@ -704,12 +744,25 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
       deps,
       thread,
     });
-    // Delete child threads and hidden forks too, the same set archive covers.
-    for (const target of listThreadWithDescendants(deps, thread)) {
-      // First: deleting on the Mac drops the record of which sandbox the thread used.
-      if (isCloudThread(target)) cloudroom(deps).remove(target.id);
-      deleteThreadOnMac(deps, target);
+    // Children and side chats go with it, archived ones included, children first so a shared
+    // attachment isn't kept alive by a row that's about to go. The Core cascades on its side too;
+    // doing it here as well is what makes an offline delete complete on this Mac at once.
+    try {
+      for (const target of listThreadDeleteFamilyRows(deps.db, thread.id)) {
+        // First: deleting on the Mac drops the record of which sandbox the thread used, and the
+        // tombstone has to carry the session ID out of that binding.
+        if (isCloudThread(target)) {
+          cloudroom(deps).remove(target.id);
+        }
+        await deleteThreadOnMac(deps, target);
+      }
+    } catch (error) {
+      deps.logger.warn(
+        { err: error, threadId: thread.id },
+        "Thread delete failed on this Mac",
+      );
+      throw error;
     }
-    return context.json({ ok: true });
+    return context.json({ ok: true as const });
   });
 }

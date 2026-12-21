@@ -210,7 +210,7 @@ function ListedSourceDisclosure({
             <span className="text-foreground">
               {plan.marketplaceDisplayName}
             </span>
-            , where anyone can list a plugin. Cloudroom does not review it.
+            , where anyone can list a plugin. Zendo does not review it.
           </>
         ) : (
           <>
@@ -218,7 +218,7 @@ function ListedSourceDisclosure({
             <span className="text-foreground">
               {plan.marketplaceDisplayName}
             </span>
-            , a third-party marketplace that Cloudroom does not review.
+            , a third-party marketplace that Zendo does not review.
           </>
         )}
       </p>
@@ -326,7 +326,7 @@ function AddPluginDialogContent({
             ? "Install from npm, a Git repository, or a local path."
             : listed
               ? "Install this plugin from the source its marketplace lists."
-              : "Install this plugin, bundled with Cloudroom."}
+              : "Install this plugin, bundled with Zendo."}
         </DialogDescription>
       </DialogHeader>
       <div className="space-y-3">

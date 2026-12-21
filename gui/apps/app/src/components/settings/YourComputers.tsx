@@ -15,9 +15,8 @@ import type { RoomDesktopInfo } from "@cloudroom/desktop-contract";
 import { SETTINGS_CARD_ROW_CLASS } from "@/components/ui/settings-section";
 import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar";
 import { appToast } from "@/components/ui/app-toast";
-import { DESKTOP_DOWNLOAD_URL, useDesktopUpdateInfo } from "@/hooks/useDesktopUpdateInfo";
+import { useDesktopUpdateInfo } from "@/hooks/useDesktopUpdateInfo";
 import { OsTile, type OsKind } from "@/components/machines/OsTile";
-import { openUrlInExternalBrowser } from "@/lib/url-open-routing";
 import { callPluginRpc } from "@/lib/plugin-sdk-hooks";
 import { getMutationErrorMessage } from "@/lib/mutation-errors";
 import { sdk } from "@/lib/sdk";
@@ -237,16 +236,8 @@ export function ViewingMacCard() {
     </>
   );
   let tone = "ring-primary/35";
-  let actions: ReactNode = switchMenu || (
-    <Button
-      variant="outline"
-      className={CARD_BUTTON}
-      onClick={() => openUrlInExternalBrowser(DESKTOP_DOWNLOAD_URL)}
-    >
-      <Icon name="Plus" aria-hidden />
-      Add another {COMPUTER}
-    </Button>
-  );
+  // Build 65: no upstream download button; another Mac gets Zendo built for it.
+  let actions: ReactNode = switchMenu || null;
 
   if (opening !== null) {
     label = "Opening";

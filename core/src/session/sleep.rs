@@ -92,6 +92,24 @@ impl Session {
             .any(|r| r.command == "sleep" && r.state == "accepted")
     }
 
+    /// A boundary change is waiting for this agent to restart under the new ruleset. Unlike an
+    /// ordinary sleep, this one can't wait for the queue to drain and the background jobs to
+    /// end, because everything that runs meanwhile runs under the old boundary — `advance`
+    /// releases the agent before it dispatches anything else, and a prompt that would have gone
+    /// straight to an idle agent queues behind the restart instead (mod.rs).
+    pub(super) fn boundary_sleep_pending(&self) -> bool {
+        self.receipts.values().any(|r| {
+            r.command == "sleep" && r.state == "accepted" && r.input["boundary"] == true
+        })
+    }
+
+    /// Whether the agent must restart before it does anything else. A compaction in flight
+    /// finishes first — its end advances the session again — and a session that couldn't resume
+    /// keeps its agent, since releasing it would trade the old boundary for a dead thread.
+    pub(super) fn boundary_release_due(&self) -> bool {
+        self.boundary_sleep_pending() && !self.compacting && self.can_resume()
+    }
+
     /// A pending sleep from archive or `thread stop` (`end_jobs`) ends background jobs too; one after an account
     /// switch waits for them, as before (#607).
     fn ends_jobs(&self) -> bool {
@@ -531,6 +549,17 @@ impl Manager {
         changed
     }
 
+    /// A prompt to an idle agent normally goes straight to it without passing `advance`, so an
+    /// idle agent kept awake by a background job would take the next message under the old
+    /// boundary too. It queues behind the restart instead; `slept` wakes the agent for it.
+    pub(super) fn sleep_for_boundary(&self, local: &mut Local, id: &str) -> bool {
+        let due = local.sessions[id].boundary_release_due();
+        if due {
+            self.release(local, id);
+        }
+        due
+    }
+
     /// `thread stop` also frees the agent, except Codex: its resume is still unreliable (#605), so it only stops the
     /// turn and the 30-minute idle sleep frees it later.
     pub(super) fn stop_sleeps(&self, id: &str) -> bool {
@@ -629,6 +658,7 @@ impl Manager {
         if self.is_stopping()
             || local.draining
             || self.storage.blocks()
+            || s.gone()
             || s.state != SessionState::Sleeping
             || s.handle.is_some()
             || !s.can_resume()
@@ -821,5 +851,102 @@ mod tests {
                 .unwrap()
                 .contains(": b7, b8.")
         );
+    }
+    /// A resumable session with a boundary, in whatever shape the caller leaves it. No real
+    /// harness: `ready` with no handle is enough to prove what `advance` decides, because a
+    /// release is visible in the session and a dispatch would take the prompt off the queue.
+    fn boundary_session(m: &Arc<Manager>, id: &str, sleep: Value) {
+        let mut local = m.local.lock().unwrap();
+        let receipt = |request: &str, command: &str, input: Value| {
+            json!({"request_id":request,"command":command,"state":"accepted","input":input})
+        };
+        local.append(id, "receipt", json!({"request_id":"s","command":"start","state":"completed",
+            "input":{"harness":"codex","boundary":{"mode":"project","folders":[]}}}), None).unwrap();
+        local.append(id, "receipt", receipt("p1", "prompt", json!({"text":"one"})), None).unwrap();
+        local.append(id, "state", json!({"state":"starting_turn","request_id":"p1"}), None).unwrap();
+        local.append(id, "state", json!({"state":"running","request_id":"p1"}), None).unwrap();
+        local.append(id, "receipt", receipt("p2", "prompt", json!({"text":"two"})), None).unwrap();
+        local.append(id, "receipt", receipt("zz", "sleep", sleep), None).unwrap();
+        let session = local.sessions.get_mut(id).unwrap();
+        session.ready = true;
+        session.native_id = Some("native".into());
+        session.native_path = Some("/nonexistent/native.jsonl".into());
+    }
+
+    /// The audit's first must-fix, in the shape Paul would have met it: narrow a thread while a
+    /// turn runs and another message is queued, and the old access used to stay for every turn
+    /// after it, because an ordinary sleep only lands on an idle agent with nothing queued.
+    #[tokio::test]
+    async fn a_boundary_change_restarts_the_agent_before_the_queued_turn() {
+        let (m, dir) = super::test_manager("boundary-advance", Default::default());
+        boundary_session(&m, "narrowed", json!({"boundary":true}));
+        // The pill's report says what actually happened, not "it was running, so it restarted".
+        let report = m.boundary_report("narrowed").unwrap();
+        assert_eq!(report["pending"], true, "{report}");
+        assert_eq!(report["turn_running"], true, "{report}");
+        assert_eq!(report["releasing"], false, "{report}");
+        {
+            let mut local = m.local.lock().unwrap();
+            m.advance(&mut local, "narrowed", true);
+            let session = &local.sessions["narrowed"];
+            assert!(session.releasing, "the agent must go before p2 runs");
+            assert!(!session.ready);
+            assert_eq!(session.queue, ["p2"], "the queued message waits for the new ruleset");
+            assert_eq!(session.receipts["p2"].state, "accepted");
+        }
+        // An ordinary sleep keeps its old meaning: it doesn't cut a queue short.
+        boundary_session(&m, "plain", json!({}));
+        {
+            let mut local = m.local.lock().unwrap();
+            m.advance(&mut local, "plain", true);
+            assert!(!local.sessions["plain"].releasing);
+        }
+        // A compaction finishes first, and a session that couldn't resume keeps its agent.
+        boundary_session(&m, "compacting", json!({"boundary":true}));
+        boundary_session(&m, "lost", json!({"boundary":true}));
+        {
+            let mut local = m.local.lock().unwrap();
+            local.sessions.get_mut("compacting").unwrap().compacting = true;
+            assert!(!local.sessions["compacting"].boundary_release_due());
+            local.sessions.get_mut("compacting").unwrap().compacting = false;
+            assert!(local.sessions["compacting"].boundary_release_due());
+            local.sessions.get_mut("lost").unwrap().native_id = None;
+            assert!(!local.sessions["lost"].boundary_release_due());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other door into a turn: a prompt to an idle agent goes straight to it without
+    /// passing `advance`, so a background job holding the agent awake would have handed the
+    /// next message the old boundary too.
+    #[tokio::test]
+    async fn a_prompt_to_an_idle_agent_queues_behind_the_boundary_restart() {
+        let (m, dir) = super::test_manager("boundary-prompt", Default::default());
+        boundary_session(&m, "idle", json!({"boundary":true}));
+        {
+            let mut local = m.local.lock().unwrap();
+            local.append("idle", "state", json!({"state":"idle"}), None).unwrap();
+            local.sessions.get_mut("idle").unwrap().queue.clear();
+            local.sessions.get_mut("idle").unwrap().ready = true;
+        }
+        m.command("idle", "p9".into(), "prompt", json!({"text":"next"})).unwrap();
+        let local = m.local.lock().unwrap();
+        let session = &local.sessions["idle"];
+        assert!(session.releasing, "the restart comes before the message");
+        assert_eq!(session.queue, ["p9"]);
+        drop(local);
+        // A rewind's replacement is a real turn with no queue to wait in, so it starts the
+        // restart and asks the caller to try again rather than running under the old rules.
+        boundary_session(&m, "rewinding", json!({"boundary":true}));
+        {
+            let mut local = m.local.lock().unwrap();
+            local.append("rewinding", "state", json!({"state":"idle"}), None).unwrap();
+            local.sessions.get_mut("rewinding").unwrap().queue.clear();
+            local.sessions.get_mut("rewinding").unwrap().ready = true;
+        }
+        let refused = m.command("rewinding", "r1".into(), "rewind", json!({})).unwrap_err();
+        assert!(refused.message().contains("new edit boundary"), "{}", refused.message());
+        assert!(m.local.lock().unwrap().sessions["rewinding"].releasing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -440,7 +440,7 @@ export function FeaturePromptsSettingsSection() {
   return (
     <SettingsSection
       title="Feature prompts"
-      description="The prompts behind Cloudroom's built-in features. Edit them to fit how you work."
+      description="The prompts behind Zendo's built-in features. Edit them to fit how you work."
     >
       <div className="space-y-4">
         <FeaturePrompt

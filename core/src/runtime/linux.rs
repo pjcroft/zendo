@@ -134,12 +134,20 @@ fn node_options(dir: &Path, quota: bool) -> String {
     format!("--require {}", dir.join(file).display())
 }
 
-const HELPERS: [(&str, &str); 4] = [
+const HELPERS: [(&str, &str); 5] = [
     ("bash-env.sh", BASH_ENV),
     ("cpus.cjs", NODE_CPUS),
     ("keys.cjs", NODE_KEYS),
     ("sitecustomize.py", PYTHON_CPUS),
+    // The command guard hook, whole. It used to be written into the agent's own home at every
+    // launch, which made it a hook the agent could edit between launches; here only Core writes.
+    ("command-guard.mjs", super::command_guard::SOURCE),
 ];
+
+/// Where the Core's own copy of the command guard lives, for the harnesses that run it as a hook.
+pub(crate) fn command_guard_path() -> std::path::PathBuf {
+    Path::new(AGENT_DIR).join("command-guard.mjs")
+}
 
 /// Whether the helpers are on disk for the next launch, written again if one went missing (a cleaned /run). Without
 /// them, a launch gets none of the variables that name them: Node would fail on a missing `--require` (#1340).
@@ -235,6 +243,18 @@ impl Workload {
         })
     }
     pub fn attach(&self, command: &mut Command, policy: &Policy) -> io::Result<()> {
+        self.attach_bounded(command, policy, None)
+    }
+
+    /// The same containment, plus the thread's Landlock ruleset when it has one. The ruleset
+    /// goes on in `pre_exec` after the identity drop, so it covers every tool the harness runs
+    /// rather than the shell alone (boundary.rs).
+    pub fn attach_bounded(
+        &self,
+        command: &mut Command,
+        policy: &Policy,
+        boundary: Option<crate::boundary::Prepared>,
+    ) -> io::Result<()> {
         let (uid, gid) = (policy.agent_uid, policy.agent_gid);
         let directory = match &self.group {
             Group::Cgroup(directory) => Some(directory.as_path()),
@@ -243,7 +263,7 @@ impl Workload {
                 None
             }
         };
-        as_agent(command, uid, gid, directory, !policy.agent_sudo)
+        as_agent_bounded(command, uid, gid, directory, !policy.agent_sudo, boundary)
     }
     pub fn paused(&self) -> watch::Receiver<bool> {
         self.paused.subscribe()
@@ -782,6 +802,18 @@ pub(crate) fn as_agent(
     group: Option<&Path>,
     no_new_privs: bool,
 ) -> io::Result<()> {
+    as_agent_bounded(command, uid, gid, group, no_new_privs, None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn as_agent_bounded(
+    command: &mut Command,
+    uid: u32,
+    gid: u32,
+    group: Option<&Path>,
+    no_new_privs: bool,
+    boundary: Option<crate::boundary::Prepared>,
+) -> io::Result<()> {
     use std::{io::Write, os::unix::process::CommandExt};
     unsafe extern "C" {
         fn setgroups(size: usize, list: *const u32) -> i32;
@@ -811,17 +843,36 @@ pub(crate) fn as_agent(
             if let Some(file) = membership.as_mut() {
                 file.write_all(b"0")?;
             }
-            if (no_new_privs && prctl(38, 1_u64, 0_u64, 0_u64, 0_u64) != 0) // PR_SET_NO_NEW_PRIVS
+            // A boundary needs no_new_privs whatever the policy said: Landlock asks it of an
+            // unprivileged caller, and a setuid binary would be a way out of the ruleset.
+            if ((no_new_privs || boundary.is_some()) && prctl(38, 1_u64, 0_u64, 0_u64, 0_u64) != 0) // PR_SET_NO_NEW_PRIVS
             || (switch && (setgroups(0, std::ptr::null()) != 0 || setgid(gid) != 0 || setuid(uid) != 0))
             || prctl(47, 4_u64, 0_u64, 0_u64, 0_u64) != 0 // clear ambient capabilities
             || capset(&[0x20080522, 0], &[0; 6]) != 0
             {
                 return Err(io::Error::last_os_error());
             }
+            // Last, once the child is the agent: the scratch folder it makes is its own, and a
+            // ruleset that won't apply fails the launch rather than starting an unbounded agent
+            // the user believes is bounded.
+            if let Some(boundary) = &boundary {
+                boundary.restrict()?;
+            }
             Ok(())
         });
     }
     Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn as_agent_bounded(
+    _: &mut Command,
+    _: u32,
+    _: u32,
+    _: Option<&Path>,
+    _: bool,
+    _: Option<crate::boundary::Prepared>,
+) -> io::Result<()> {
+    Err(io::Error::other("disk protection requires Linux"))
 }
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn as_agent(

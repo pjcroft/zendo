@@ -17,7 +17,6 @@ import {
   EnvironmentPickerUI,
   PROVIDER_INPUTS_CONTROL_MISSING_REASON,
 } from "./EnvironmentPicker";
-import { resolveRootComposeEffectiveEnvironmentValue } from "@/views/root-compose-environment-selection";
 
 const checkoutProvider: SystemEnvironmentProvider = {
   machineProviderId: null,
@@ -166,91 +165,16 @@ describe("EnvironmentPickerUI Cloudroom checkout menu", () => {
     return { onSelectProvider, onSelectCloud };
   }
 
-  it("lists local primary and worktree, and one Cloud choice, without the machine name", () => {
-    mount();
-    expect(screen.queryByText(host.name)).toBeNull();
-    expect(
-      screen
-        .getAllByRole("option")
-        .map((item) => item.textContent),
-    ).toEqual([
-      "Local",
-      "Local Worktree",
-      "Cloud",
-    ]);
-    expect(
-      screen.getByRole("option", { name: "Local" }).querySelector(
-        '[data-icon="Laptop"]',
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: "Local Worktree" }).querySelector(
-        '[data-icon="Laptop"]',
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: "Cloud" }).querySelector(
-        '[data-icon="Cloud"]',
-      ),
-    ).toBeTruthy();
-    expect(document.querySelector('[data-icon="FolderGit"]')).toBeNull();
-    expect(screen.queryByText("Docker container")).toBeNull();
+  // Build 72: local threads are out of the pickers. When a server
+  // exists the menu offers the server and nothing else, however many
+  // machines, worktrees or unavailable checkouts the data carries.
+  it("offers only the server, with no Local or Worktree beside it", () => {
+    mount({ selected: true });
+    expect(screen.getAllByRole("option").map((item) => item.textContent)).toEqual(["Cloud"]);
+    expect(screen.queryByRole("option", { name: /Local|Worktree|Primary/ })).toBeNull();
     const trigger = screen.getByRole("button", { name: "Environment" });
-    expect(trigger.textContent).toContain("Local");
-    expect(trigger.querySelector('[data-icon="Laptop"]')).toBeTruthy();
+    expect(trigger.textContent).toContain("Cloud");
   });
-
-  it.each([
-    ["a folder on this Mac", sources, null],
-    ["only a GitHub remote", [], "https://github.com/acme/app.git"],
-    ["a folder and a GitHub remote", sources, "https://github.com/acme/app.git"],
-  ])(
-    "always shows Local, Local Worktree, or Cloud for a project with %s",
-    (_, projectSources, projectGitRemoteUrl) => {
-      const providers = [checkoutProvider, worktreeProvider, sandboxProvider];
-      for (const [saved, cloudSelected, label] of [
-        ["", false, "Local"],
-        ["provider:project-checkout", false, "Local"],
-        ["provider:git-worktree", false, "Local Worktree"],
-        ["provider:removed", false, "Local"],
-        ["", true, "Cloud"],
-      ] as const) {
-        const value = resolveRootComposeEffectiveEnvironmentValue({
-          environmentSelectionValue: saved,
-          environmentProviders: providers,
-          isProjectless: false,
-          knownHostIds: new Set([host.id]),
-          primaryHostId: host.id,
-          projectGitRemoteUrl,
-          projectSources,
-          reuseThreadOptions: [],
-          reuseThreadOptionsLoading: false,
-        });
-        renderPicker(
-          <EnvironmentPickerUI
-            value={value}
-            sources={projectSources}
-            host={host}
-            isLocal
-            providers={providers}
-            selectedProviderHostId={host.id}
-            cloud={{
-              selected: cloudSelected,
-              unavailableReason: null,
-              onSelect: vi.fn(),
-            }}
-          />,
-        );
-        expect(
-          screen
-            .getByRole("button", { name: "Environment" })
-            .querySelector("[data-promptbox-full-label]")?.textContent,
-          `saved "${saved}", cloud ${cloudSelected}`,
-        ).toBe(label);
-        cleanup();
-      }
-    },
-  );
 
   it("selects Cloud without dispatching a native environment selection", () => {
     const { onSelectProvider, onSelectCloud } = mount();
@@ -260,76 +184,18 @@ describe("EnvironmentPickerUI Cloudroom checkout menu", () => {
     expect(screen.queryByRole("dialog", { name: "Environment" })).toBeNull();
   });
 
-  it.each([
-    ["Local", "project-checkout"],
-    ["Local Worktree", "git-worktree"],
-  ])("can switch back from Cloud to %s", (label, providerId) => {
-    const { onSelectProvider, onSelectCloud } = mount({ selected: true });
-    const trigger = screen.getByRole("button", { name: "Environment" });
-    expect(trigger.textContent).toContain("Cloud");
-    expect(trigger.querySelector('[data-icon="Cloud"]')).toBeTruthy();
-    expect(
-      screen
-        .getAllByRole("option", { name: /^Local / })
-        .every((item) => item.getAttribute("aria-current") !== "true"),
-    ).toBe(true);
-    fireEvent.click(screen.getByRole("option", { name: label }));
-    expect(onSelectProvider).toHaveBeenCalledWith(
-      expect.objectContaining({ id: providerId }),
-      host.id,
-    );
-    expect(onSelectCloud).not.toHaveBeenCalled();
-  });
-
-  it("disables unavailable Cloud without blocking the local checkout", () => {
-    const { onSelectCloud } = mount({
-      unavailableReason: "Cloud is configured for another project",
-    });
+  it("shows unavailable Cloud disabled, with no local fallback offered", () => {
+    const { onSelectCloud } = mount({ unavailableReason: "Cloud is configured for another project" });
     const cloud = screen.getByRole("option", { name: /^Cloud/ });
     expect(cloud.getAttribute("aria-disabled")).toBe("true");
-    expect(cloud.textContent).toContain(
-      "Cloud is configured for another project",
-    );
+    expect(cloud.textContent).toContain("Cloud is configured for another project");
     fireEvent.click(cloud);
     expect(onSelectCloud).not.toHaveBeenCalled();
-    const local = screen.getByRole("option", { name: "Local" });
-    expect(local.getAttribute("aria-disabled")).not.toBe("true");
+    expect(screen.queryByRole("option", { name: /Local/ })).toBeNull();
   });
 
-  it("keeps an unavailable local checkout visible with its reason while Cloud is selected", () => {
-    const unavailableCheckout = {
-      ...checkoutProvider,
-      availability: {
-        status: "unavailable" as const,
-        message: "The project folder is missing on this machine",
-      },
-    };
-    renderPicker(
-      <EnvironmentPickerUI
-        value="provider:project-checkout"
-        sources={sources}
-        host={host}
-        isLocal
-        providers={[unavailableCheckout, worktreeProvider]}
-        selectedProviderHostId={host.id}
-        cloud={{ selected: true, unavailableReason: null, onSelect: vi.fn() }}
-        onSelectProvider={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Environment" }));
-    const localOption = screen.getByRole("option", {
-      name: /^Local.*missing on this machine/u,
-    });
-    expect(localOption.getAttribute("aria-disabled")).toBe("true");
-    expect(localOption.getAttribute("aria-current")).toBeNull();
-    expect(
-      screen.getByText("The project folder is missing on this machine"),
-    ).toBeTruthy();
-  });
-
-  it("lists every machine with Primary and Worktree, and names a picked remote machine", () => {
+  it("keeps other machines out too", () => {
     const vm = makeHost({ id: "host_vm", name: "debian-vm" });
-    const onSelectProvider = vi.fn();
     renderPicker(
       <EnvironmentPickerUI
         value="provider:project-checkout"
@@ -339,22 +205,12 @@ describe("EnvironmentPickerUI Cloudroom checkout menu", () => {
         machines={{ hosts: [host, vm], localDaemonHostId: host.id, primaryHostId: host.id }}
         providers={[checkoutProvider, worktreeProvider, sandboxProvider]}
         selectedProviderHostId={vm.id}
-        cloud={{ selected: false, unavailableReason: null, onSelect: vi.fn() }}
-        onSelectProvider={onSelectProvider}
+        cloud={{ selected: true, unavailableReason: null, onSelect: vi.fn() }}
+        onSelectProvider={vi.fn()}
       />,
     );
-    const trigger = screen.getByRole("button", { name: "Environment" });
-    expect(trigger.textContent).toContain("debian-vm");
-    fireEvent.click(trigger);
-    expect(screen.getAllByRole("option").map((item) => item.textContent)).toEqual([
-      "Primary",
-      "Worktree",
-      "Primary",
-      "Worktree",
-      "Cloud",
-    ]);
-    fireEvent.click(screen.getAllByRole("option", { name: "Primary" })[1]!);
-    expect(onSelectProvider).toHaveBeenCalledWith(checkoutProvider, vm.id);
+    fireEvent.click(screen.getByRole("button", { name: "Environment" }));
+    expect(screen.getAllByRole("option").map((item) => item.textContent)).toEqual(["Cloud"]);
   });
 });
 

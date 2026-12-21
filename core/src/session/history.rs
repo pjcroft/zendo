@@ -290,7 +290,7 @@ impl History {
         let Some(api) = &self.api else {
             return Err(ApiError::Status(
                 409,
-                "Feedback needs a Cloudroom account (CLOUDROOM_API_URL)".into(),
+                "Feedback needs a Zendo account (CLOUDROOM_API_URL)".into(),
             ));
         };
         api.post("report", &json!({"message": message, "context": context}))

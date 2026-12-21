@@ -33,7 +33,6 @@ import {
 import { normalizeCloudProvider } from "../cloudroom/events.js";
 import { telemetryErrorCode } from "../cloudroom/protocol.js";
 import { scrub } from "../cloudroom/setup-telemetry.js";
-import { teleportBlocked } from "../cloudroom/store.js";
 import { emitPluginMessageCancelled } from "../plugins/plugin-thread-events.js";
 import { storeAttachment } from "../projects/attachments.js";
 import { resolveDeferredFirstTurnContext } from "./deferred-first-turn-context.js";
@@ -438,7 +437,6 @@ export async function continueInFreshSession(
       current.providerId !== "codex" ||
       current.archivedAt !== null ||
       current.deletedAt !== null ||
-      teleportBlocked(deps.db, threadId) ||
       loadFailedTurn(deps.db, threadId)?.requestSequence !==
         failed.requestSequence ||
       getLastProviderThreadId(deps, threadId) !== session
@@ -526,13 +524,6 @@ export function requireSwitchableThread(
       409,
       "awaiting_user_interaction",
       "Answer the agent's question, then switch.",
-    );
-  }
-  if (teleportBlocked(deps.db, thread.id)) {
-    throw new ApiError(
-      409,
-      "teleport_in_progress",
-      "Wait for Teleport to finish, then switch.",
     );
   }
   return thread;

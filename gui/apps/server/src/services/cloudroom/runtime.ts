@@ -4,16 +4,17 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { getHost } from "@cloudroom/db";
-import { cloudGitEnvironmentId, PERSONAL_PROJECT_ID, type ThreadEventType } from "@cloudroom/domain";
+import { PERSONAL_PROJECT_ID, type ThreadEventType } from "@cloudroom/domain";
 import { ApiError } from "../../errors.js";
 import { readPrimaryHostIdFromDataDir } from "../hosts/primary-host.js";
 import { macClaudeSignedIn } from "./claude-token.js";
 import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART, type VmRun, type VmRunResult } from "./client.js";
 import { CloudSync, type SyncHost } from "./cloud-sync.js";
+import { captureLocalMeta } from "./core-meta.js";
 import { appRequestId, CloudThreadStates, installTag, tagOf, type CloudThreadState } from "./cloud-threads.js";
 import { CodexAccounts } from "./codex-accounts.js";
 import { uploadInParts } from "./fork.js";
-import { CloudGitError, CloudThreadUnstarted, fetchAndSaveCloudGitStatus, savedWorkspacePath } from "./git.js";
+import { CloudGitError, CloudThreadUnstarted, savedWorkspacePath } from "./git.js";
 import { GpuApprovals } from "./gpu.js";
 import { ComputerPicks } from "./computer-picks.js";
 import { CloudHostBridge, createKeyedLock } from "./host-bridge.js";
@@ -61,6 +62,7 @@ import {
   type SandboxWakeTrigger,
 } from "./sandboxes.js";
 import { CloudSecrets } from "./secrets.js";
+import type { StreamRetryState } from "./stream-retry.js";
 import { binding, command, coreInUse, saveBinding, type Binding } from "./store.js";
 import { copyMacLogin, loginMarkers, markLogin, stopSync } from "./sync.js";
 
@@ -69,6 +71,8 @@ export interface ThreadState {
   stream?: AbortController;
   streamClient?: CloudroomClient;
   streamError?: string;
+  /** Build 56: when a broken stream may reopen, and how often it has failed in a row. */
+  streamRetry?: StreamRetryState;
   connectionIssues?: Partial<Record<ConnectionPhase, ConnectionIssue>>;
   sleptAtCheck?: number;
   /** True when local status was forced `idle` (via asleep/readHistory) past records, so next connect syncs Core's state. */
@@ -76,8 +80,6 @@ export interface ThreadState {
   /** Threads whose running turn this app saw cut off when their sandbox stopped, with the lookups made since. */
   cutOffTries?: number;
   delivery?: Promise<void>;
-  gitRefresh?: Promise<void>;
-  gitRefreshAgain?: boolean;
   switching?: boolean;
   activeSends: number;
   /** The last Stop receipt seen per thread, for the queue's "paused by Stop" label only (#967). */
@@ -240,6 +242,13 @@ export class CloudRuntime implements SyncHost {
     // Renames, generated titles, agent renames, and new parents (a promoted subagent loses its parent's access) all
     // reach the website. Read after the change's transaction ends. A change that came from Core or the website goes nowhere.
     host.onThreadChanged((threadId, changes) => {
+      // Zendo cross-Mac sync: a thread bound straight to the self-hosted Core records the edit in the
+      // durable outbox (core-meta.ts diffs it against what the Core last said, and ignores local and
+      // sandbox threads outright). The website paths below still run; each gates itself.
+      if (changes.includes("title-changed")) captureLocalMeta(host.db, threadId, ["title", "section", "visibility", "project"], ["title"]);
+      if (changes.includes("execution-options-changed")) captureLocalMeta(host.db, threadId, ["reasoning", "modes"]);
+      if (changes.includes("parent-changed")) captureLocalMeta(host.db, threadId, ["parent"]);
+      if (changes.includes("pin-state-changed")) captureLocalMeta(host.db, threadId, ["pin"]);
       if (changes.includes("title-changed")) setImmediate(() => { this.hooks.syncLabel?.(threadId, "title"); void this.hooks.renameShared?.(threadId); });
       if (changes.includes("execution-options-changed")) setImmediate(() => this.hooks.syncLabel?.(threadId, "model"));
       if (changes.includes("parent-changed")) setImmediate(() => this.hooks.syncLabel?.(threadId, "parent"));
@@ -643,7 +652,6 @@ export class CloudRuntime implements SyncHost {
       const lastWorkspace = JSON.stringify(workspace);
       if (lastWorkspace !== saved.lastWorkspace) {
         saveBinding(this.host.db, threadId, { lastWorkspace });
-        this.notifyGitStatusChanged(threadId);
       }
       return workspace;
     } catch (error) {
@@ -653,7 +661,61 @@ export class CloudRuntime implements SyncHost {
     }
   }
 
-  /** Runs a read-only Git script in a cloud thread's checkout. Never wakes the sandbox: a sleeping one throws SandboxAsleep. */
+  /** A server thread's edit boundary, straight from the Core that enforces it. There's no local
+   *  copy on purpose: the Core's thread metadata is the record, both Macs read the same one, and
+   *  a cached boundary that disagreed with the kernel would be worse than a slow pill. Null when
+   *  the thread has no session yet or the Core predates boundaries, and the pill doesn't render. */
+  async threadBoundary(threadId: string, signal?: AbortSignal) {
+    const saved = binding(this.host.db, threadId);
+    if (!saved?.sessionId) return null;
+    try {
+      const client = await this.client(saved, false);
+      const report = await client.boundary(saved.sessionId, signal);
+      const grants = await client.grants(signal).catch(() => ({ grants: [] }));
+      return { ...report, grants: grants.grants };
+    } catch (error) {
+      if (error instanceof SandboxAsleep) return null;
+      if (error instanceof CloudroomError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async boundaryFolders(threadId: string, path: string, signal?: AbortSignal) {
+    const saved = binding(this.host.db, threadId);
+    if (!saved?.sessionId) return null;
+    return (await this.client(saved, false)).boundaryFolders(path, signal);
+  }
+
+  /** Widening or narrowing a thread, through the Core's authenticated thread-metadata path and
+   *  nowhere else. The Core restarts a running agent before anything else runs under the old
+   *  ruleset, and the report it sends back afterwards says what actually happened — this used
+   *  to infer "restarted" from whether the agent had been running before the click, which
+   *  claimed a restart the Core hadn't necessarily made. */
+  async setThreadBoundary(threadId: string, boundary: { mode: "project" | "custom" | "full"; folders: string[] }) {
+    const saved = binding(this.host.db, threadId);
+    if (!saved?.sessionId) throw new ApiError(409, "boundary_unstarted", "This thread hasn't started on the server yet.");
+    const client = await this.client(saved, false);
+    const answer = await client.threadMeta(saved.sessionId, [{
+      field: "boundary",
+      value: { mode: boundary.mode, folders: boundary.folders },
+      changed_at: Date.now(),
+      request_id: `meta_${randomUUID().replaceAll("-", "")}`,
+    }]).catch((error: unknown) => {
+      // A folder that doesn't resolve, or one whose real target is too broad to grant. The
+      // Core's refusal names the folder and says nothing changed, so it reaches the pill as
+      // written rather than as a wrapped 500.
+      if (error instanceof CloudroomError && error.status === 409) {
+        throw new ApiError(409, "boundary_refused", error.message.replace(/^Cloudroom rejected the request \(HTTP 409\): /, ""));
+      }
+      throw error;
+    });
+    if (!answer.results[0]?.applied) {
+      throw new ApiError(409, "boundary_stale", "The other Mac changed this thread's boundary just now. Open the pill again to see where it landed.");
+    }
+    return client.boundary(saved.sessionId);
+  }
+
+  /** Runs a read-only script in a cloud thread's checkout. Never wakes the sandbox: a sleeping one throws SandboxAsleep. */
   async runInCheckout(threadId: string, script: string, stdin?: Buffer, signal?: AbortSignal): Promise<Buffer> {
     const saved = binding(this.host.db, threadId);
     if (!saved?.sessionId) throw new CloudThreadUnstarted();
@@ -666,42 +728,10 @@ export class CloudRuntime implements SyncHost {
       signal ? AbortSignal.any([signal, limit]) : limit,
     );
     if (result.code !== 0 || result.truncated) {
-      throw new CloudGitError(Buffer.from(result.stderr, "hex").toString().trim() || "Git failed in the cloud sandbox.", result.code);
+      throw new CloudGitError(Buffer.from(result.stderr, "hex").toString().trim() || "The script failed in the cloud sandbox.", result.code);
     }
     const stdout = Buffer.from(result.stdout, "hex");
     return stdout.subarray(stdout.indexOf(0x1d) + 1);
-  }
-
-  notifyGitStatusChanged(threadId: string): void {
-    if (!this.stopped) this.host.notifyEnvironment(cloudGitEnvironmentId(threadId), ["work-status-changed"]);
-  }
-
-  /** Refreshes a Cloud thread's saved Git status when nobody is watching it, so `last_git_status` stays fresh if the
-   *  sandbox sleeps before the user returns. Watched threads just receive `work-status-changed` and fetch once. */
-  refreshGitStatus(threadId: string): void {
-    const thread = this.host.getThread(threadId);
-    if (this.stopped || !thread || thread.archivedAt || thread.deletedAt) return;
-    this.notifyGitStatusChanged(threadId);
-    if (this.host.watching(threadId) || !savedWorkspacePath(binding(this.host.db, threadId)?.lastWorkspace ?? null)) return;
-    const entry = this.state(threadId);
-    if (entry.gitRefresh) { entry.gitRefreshAgain = true; return; }
-    entry.gitRefresh = (async () => {
-      try {
-        do {
-          entry.gitRefreshAgain = false;
-          if (this.stopped) return;
-          try {
-            await fetchAndSaveCloudGitStatus(this.host.db, threadId, (script, stdin) => this.runInCheckout(threadId, script, stdin));
-            this.notifyGitStatusChanged(threadId);
-          } catch {
-            return;
-          }
-        } while (entry.gitRefreshAgain && !this.stopped);
-      } finally {
-        const current = this.peek(threadId);
-        if (current) { current.gitRefresh = undefined; current.gitRefreshAgain = false; }
-      }
-    })();
   }
 
   /** Wakes a sleeping cloud thread and optionally its agent on click or typing (ADR 0176, 20261205-095438). */

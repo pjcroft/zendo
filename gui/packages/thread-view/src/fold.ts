@@ -61,6 +61,7 @@ import {
   formatProvisioningDetail,
   interruptOperationRow,
   mergeProvisioningState,
+  MODEL_UNAVAILABLE_TITLE,
   parseOperationEvent,
   provisioningTitleForStatus,
   resolveTurnRequestKind,
@@ -1238,6 +1239,26 @@ export function foldEvents(
     // Errors & reconnects
     const errRow = buildErrorRow(event, meta);
     if (errRow) {
+      // One dead model, one row. Pi retries a model_not_found inside its own
+      // CLI, so a Local thread gets the retrying attempt and then the final
+      // failure, and Core records each Pi attempt plus its receipt — the
+      // thread showed the same provider JSON twice. The newest row replaces
+      // an identical one since the last user message; sending again on the
+      // same dead model is a new failure and earns its own row.
+      if (errRow.title === MODEL_UNAVAILABLE_TITLE) {
+        for (let i = state.rows.length - 1; i >= 0; i -= 1) {
+          const row = state.rows[i]!;
+          if (row.kind === "conversation" && row.role === "user") break;
+          if (
+            row.kind === "system" &&
+            row.title === MODEL_UNAVAILABLE_TITLE &&
+            row.detail === errRow.detail
+          ) {
+            state.rows.splice(i, 1);
+            break;
+          }
+        }
+      }
       state.rows.push(errRow);
     }
   }

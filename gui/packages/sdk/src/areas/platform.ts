@@ -544,7 +544,11 @@ export function createThemeArea({ transport }: CreateSdkAreaArgs): ThemeArea {
         const current = (await transport.readJson(transport.api.v1.system.config.$get())).appearance;
         return transport.readJson(
           transport.api.v1.settings.appearance.$put({
-            json: { themeId: input, faviconColor: current.faviconColor },
+            json: {
+              themeId: input,
+              faviconColor: current.faviconColor,
+              font: current.font,
+            },
           }),
         );
       }

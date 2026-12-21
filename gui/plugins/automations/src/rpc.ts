@@ -27,7 +27,6 @@ import type { AutomationService } from "./service.js";
 import type { Db } from "./data.js";
 import type { TrackScan } from "./rpc-types.js";
 import { cloudLoopUsage, localLoopUsage, templateUsage } from "./usage.js";
-import { enablePlanLoops, planLoops, planLoopsEnableInputSchema, planLoopsEnableOutputSchema, planLoopsEventInputSchema, planLoopsEvent, planLoopsInputSchema, planLoopsSchema, type PlanLoopsDeps } from "./plan-loops.js";
 import { agentSessions, agentSessionsSchema } from "./agent-sessions.js";
 import { cheapScanPlanSchema, readCheapScanPlan } from "./scan-plan.js";
 import { bundledTemplatesCatalog, type TemplatesCatalogReader } from "./templates-catalog.js";
@@ -278,9 +277,6 @@ export const automationRpcContract = defineRpcContract({
     output: z.object({ show: z.boolean() }).strict(),
   },
   // The pop-up after buying a plan (plan-loops.ts): what it shows or null, turning its loops on, and its stats.
-  plan_loops: { input: planLoopsInputSchema, output: planLoopsSchema.nullable() },
-  plan_loops_enable: { input: planLoopsEnableInputSchema, output: planLoopsEnableOutputSchema },
-  plan_loops_event: { input: planLoopsEventInputSchema, output: z.null() },
 });
 
 type Sdk = Pick<RoomPluginApi["sdk"], "cloudroom" | "system" | "threads"> &
@@ -397,20 +393,9 @@ export function createRpcHandlers(
   db?: Db,
   trackScan: TrackScan = () => {},
   scans?: { kv: Kv; pluginId: string },
-  plan?: PlanLoopsDeps,
   catalog: TemplatesCatalogReader = bundledTemplatesCatalog,
 ) {
   return {
-    async plan_loops(input: z.output<typeof planLoopsInputSchema>) {
-      return plan ? planLoops(plan, input) : null;
-    },
-    async plan_loops_enable(input: z.output<typeof planLoopsEnableInputSchema>) {
-      if (!plan) throw new Error("Cloud loops are unavailable.");
-      return enablePlanLoops(plan, input);
-    },
-    async plan_loops_event(input: z.output<typeof planLoopsEventInputSchema>) {
-      return plan ? planLoopsEvent(plan, input) : null;
-    },
     async automations_usage(input: z.output<typeof loopUsageInputSchema>) {
       if (!sdk) return null;
       if (input.cloudId) return cloudLoopUsage(sdk, input.cloudId, input.crons);
@@ -521,7 +506,7 @@ export function createRpcHandlers(
       if (!plan || (plan === "free" && !freeScan)) {
         trackScan("start_failed", { reason: plan ? "free" : "no_plan", kind, ...source });
         throw new Error(
-          "Scans need a paid plan. Upgrade at https://www.cloudroom.dev/billing",
+          "Scans need an upstream paid plan, which Zendo does not use.",
         );
       }
       // Workflow scan readers are Cloud threads: in a blocked region they never start, so don't use up the free scan
@@ -557,7 +542,7 @@ export function createRpcHandlers(
         const reset = Date.parse(usage?.resetsAt ?? "");
         const when = month > 0 ? "in about an hour (Free starts 5 Cloud threads an hour)"
           : Number.isFinite(reset) ? `after ${new Date(reset).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : "when they reset";
-        throw new Error(`Your free Workflow scan needs Cloud threads, and none are left right now. Your free scan is still unused: try again ${when}, or upgrade at https://www.cloudroom.dev/billing`);
+        throw new Error(`Your free Workflow scan needs Cloud threads, and none are left right now. Your free scan is still unused: try again ${when}`);
       }
       const free = readers === null ? "" : ` Free plan: at most ${readers} readers, and Local loops.`;
       const [claude, codex] = await Promise.all([

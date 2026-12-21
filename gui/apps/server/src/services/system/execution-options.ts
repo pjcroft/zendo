@@ -573,8 +573,9 @@ async function resolveExecutionOptions(
   const modelsProvider =
     earlyModelResultPromise !== null
       ? configuredRequestedProvider
-      : // Match the composer's default: Uncensored is never picked without its gate.
-        (requestedProvider ?? defaultModelsProvider(providers));
+      : // An unknown requested id (a stale saved pick) gets the default
+        // provider's models, never a discovery attempt for itself.
+        (requestedProvider ?? providers[0]);
 
   const permissionCeiling = getHostPermissionCeiling(deps, hostId);
 
@@ -780,6 +781,3 @@ function buildModelLoadError({
   };
 }
 
-function defaultModelsProvider<T extends { id: string }>(providers: T[]): T | undefined {
-  return providers.find((provider) => provider.id !== "uncensored") ?? providers[0];
-}

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  War Room icon v4 — oxblood colourway of the v3 scope mark (Paul's render, 2026-12-13).
+  Geometry identical to v3 (840px tile on a 1024 canvas). Colours sampled
+  from Paul's oxblood render: tile mid-tones #560E0F-#621414 (render is
+  gloss-shaded #330708-#955556; production tile is flat #5C1011), mark
+  cream #F4F1E8, centre dot #2665F2, sweep = cream wash over the tile
+  (#A87B72 -> #85564F).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sweep" gradientUnits="userSpaceOnUse" x1="512" y1="190" x2="740" y2="284">
+      <stop offset="0" stop-color="#A87B72"/>
+      <stop offset="0.33" stop-color="#9C6A63"/>
+      <stop offset="0.66" stop-color="#8F5E58"/>
+      <stop offset="1" stop-color="#85564F"/>
+    </linearGradient>
+    <radialGradient id="sweepShade" gradientUnits="userSpaceOnUse" cx="512" cy="512" r="323">
+      <stop offset="0" stop-color="#1F0203" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#1F0203" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#1F0203" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Tile: rounded square, 840x840 centred (macOS icon grid), flat oxblood -->
+  <rect x="92" y="92" width="840" height="840" rx="188" fill="#5C1011"/>
+
+  <!-- Sweep wedge: sector from straight up to the 45-degree arm, under the rings -->
+  <path d="M 512 512 L 512 189.4 A 322.6 322.6 0 0 1 740.1 283.9 Z" fill="url(#sweep)"/>
+  <path d="M 512 512 L 512 189.4 A 322.6 322.6 0 0 1 740.1 283.9 Z" fill="url(#sweepShade)"/>
+
+  <!-- Rings (centreline radius / stroke): outer 308.3/28.6, then 225.4/12.7, 154.6/12.7, 82.9/12.7 -->
+  <g fill="none" stroke="#F4F1E8">
+    <circle cx="512" cy="512" r="308.3" stroke-width="28.6"/>
+    <circle cx="512" cy="512" r="225.4" stroke-width="12.7"/>
+    <circle cx="512" cy="512" r="154.6" stroke-width="12.7"/>
+    <circle cx="512" cy="512" r="82.9" stroke-width="12.7"/>
+  </g>
+
+  <!-- Crosshair ticks on the outer ring: 28.6 thick, r 259.7 (inner) to 360.0 (outer) -->
+  <g fill="#F4F1E8">
+    <rect x="497.7" y="152.0" width="28.6" height="100.3"/>
+    <rect x="497.7" y="771.7" width="28.6" height="100.3"/>
+    <rect x="152.0" y="497.7" width="100.3" height="28.6"/>
+    <rect x="771.7" y="497.7" width="100.3" height="28.6"/>
+  </g>
+
+  <!-- Sweep arm: centre to outer-ring outer edge at 45 degrees, 24.1 wide -->
+  <line x1="512" y1="512" x2="740.1" y2="283.9" stroke="#F4F1E8" stroke-width="24.1"/>
+
+  <!-- Blip dots on the second ring (r 225.4 centreline): NW, SW, SE diagonals, r 22.2 -->
+  <g fill="#F4F1E8">
+    <circle cx="351.7" cy="351.7" r="22.2"/>
+    <circle cx="351.7" cy="672.3" r="22.2"/>
+    <circle cx="672.3" cy="672.3" r="22.2"/>
+  </g>
+
+  <!-- Centre dot -->
+  <circle cx="512" cy="512" r="33.0" fill="#2665F2"/>
+</svg>

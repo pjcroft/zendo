@@ -81,23 +81,23 @@ fn mark_note(verb: &str) -> String {
 }
 /// `thread compact`'s follow-up unless `--then` or `--no-then`. The Local CLI sends the same.
 const COMPACT_THEN: &str = "Keep going with your task. If it's done, say what we should do next.";
-const SPAWN_NOTE: &str = "Started in this sandbox and folder. Keep working: Cloudroom sends you a message each time it finishes a turn.";
-const STARTING_NOTE: &str = "Still starting: Cloudroom keeps starting it, and `thread archive --self` waits up to 75 s for it to start.";
+const SPAWN_NOTE: &str = "Started in this sandbox and folder. Keep working: Zendo sends you a message each time it finishes a turn.";
+const STARTING_NOTE: &str = "Still starting: Zendo keeps starting it, and `thread archive --self` waits up to 75 s for it to start.";
 const CANCELLED_NOTE: &str = "The children in cancelled_starts were still starting after 75 s. This archive stopped waiting, so they may not get their prompt.";
 // The copy is async; Git history usually arrives only when the folder has commits and a GitHub.com or GitLab.com origin
 // (web/lib/cloud-start.ts, #198). A plain-file copy leaves out its SKIPPED folders, `.cloudroom` too (#3451).
-const OWN_NOTE: &str = "It runs in its own sandbox with a copy of your code, which may still be landing after this answer; the child's `room-cli files wait` waits for it. It gets your commits and uncommitted changes usually only when your folder has commits and its `origin` is on GitHub.com or GitLab.com (without dependencies or gitignored files except your allowed `.env` files; nested Git repos arrive empty or without history); otherwise it usually gets only your files, without dependencies, build output or the `.cloudroom` folder, so put handoff files in a regular folder. It doesn't see your later edits; share work through Git. Use this ID with tell, stop and archive. Keep working: Cloudroom sends you a message each time it finishes a turn.";
+const OWN_NOTE: &str = "It runs in its own sandbox with a copy of your code, which may still be landing after this answer; the child's `room-cli files wait` waits for it. It gets your commits and uncommitted changes usually only when your folder has commits and its `origin` is on GitHub.com or GitLab.com (without dependencies or gitignored files except your allowed `.env` files; nested Git repos arrive empty or without history); otherwise it usually gets only your files, without dependencies, build output or the `.cloudroom` folder, so put handoff files in a regular folder. It doesn't see your later edits; share work through Git. Use this ID with tell, stop and archive. Keep working: Zendo sends you a message each time it finishes a turn.";
 /// What `thread tell` answers once its message is steered, unconfirmed or queued: for a subagent, which reports back,
 /// or for another thread, which doesn't (#177). The website words its own relayed tells the same.
 const CHILD_NOTES: [&str; 3] = [
-    "Sent into the child's running turn. Cloudroom tells you when that turn finishes.",
+    "Sent into the child's running turn. Zendo tells you when that turn finishes.",
     "Could not confirm the child's running turn got it. Check room-cli thread show and thread output. Send it again only if the child is idle and its reply shows it never got the task.",
-    "Queued. Cloudroom tells you when the child finishes it.",
+    "Queued. Zendo tells you when the child finishes it.",
 ];
 const OTHER_NOTES: [&str; 3] = [
-    "Sent into its running turn. It isn't your subagent, so Cloudroom won't tell you when it finishes.",
+    "Sent into its running turn. It isn't your subagent, so Zendo won't tell you when it finishes.",
     "Could not confirm its running turn got it. It may have, so don't send it again: it could arrive twice.",
-    "Queued. It isn't your subagent, so Cloudroom won't tell you when it finishes.",
+    "Queued. It isn't your subagent, so Zendo won't tell you when it finishes.",
 ];
 /// A message sent again under its request ID (`tell --request-id`, or the website's own retry). `repeat` marks it,
 /// so the website keeps this note (web/lib/mobile.ts).
@@ -323,7 +323,7 @@ pub(crate) fn caller(m: &Manager, peer: Peer, command: &str) -> Result<String, F
 /// 200-character error line (web automations.ts). An unknown PID, a walk that stopped before init (`complete`), or a
 /// gateway matching several sessions keeps main's.
 fn refusal(command: &str, pids: &[u32], complete: bool, gateways: &[Option<u32>]) -> String {
-    let refused = format!("Run room-cli {command} from a Cloudroom cloud thread");
+    let refused = format!("Run room-cli {command} from a Zendo cloud thread");
     if pids.is_empty() || !complete || gateways.iter().flatten().any(|g| pids.contains(g)) {
         return refused;
     }
@@ -484,7 +484,7 @@ async fn move_project(
     let _ = record(&m, &session, "move", json!({"project":project}))?;
     Ok(Json(json!({
         "project": project,
-        "note": "Cloudroom moves this thread when this turn ends. End your turn now; the next one runs in that project's folder.",
+        "note": "Zendo moves this thread when this turn ends. End your turn now; the next one runs in that project's folder.",
     })))
 }
 
@@ -513,7 +513,7 @@ async fn teleport_local(
     Ok(Json(json!({
         "requested": true,
         "target": "local",
-        "note": "Asked your open Cloudroom app to move this thread to Local once your turn ends (scoped loops or lower Mac access ask for one click to approve). End your turn now; if the app is offline, older, or declined, the thread stays in Cloud.",
+        "note": "Asked your open Zendo app to move this thread to Local once your turn ends (scoped loops or lower Mac access ask for one click to approve). End your turn now; if the app is offline, older, or declined, the thread stays in Cloud.",
     })))
 }
 
@@ -646,7 +646,7 @@ async fn launch(
     let Some(api) = m.history.api.clone() else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Run room-cli thread spawn --top-level from a Cloudroom cloud thread",
+            "Run room-cli thread spawn --top-level from a Zendo cloud thread",
         ));
     };
     let mut body = json!({"request_id":key,"session":session,"prompt":input.prompt,"title":input.title,"harness":input.provider,"model":input.model,"reasoning":input.reasoning,"service_tier":input.service_tier});
@@ -704,7 +704,7 @@ async fn own_child(
     if m.history.api.is_none() {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Only Cloudroom cloud threads start children in sandboxes of their own. Add --shared-sandbox to start it here.",
+            "Only Zendo cloud threads start children in sandboxes of their own. Add --shared-sandbox to start it here.",
         ));
     }
     let known = || {
@@ -795,7 +795,7 @@ async fn own_child(
             return Err(fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &format!(
-                    "The child is still starting{last}, and Cloudroom keeps starting it. Run the same command with --request-id {key} to get its ID; it never starts twice."
+                    "The child is still starting{last}, and Zendo keeps starting it. Run the same command with --request-id {key} to get its ID; it never starts twice."
                 ),
             ));
         }
@@ -999,7 +999,7 @@ async fn fork(
         )),
         Asked::Missed => Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The user's Cloudroom app didn't answer, so no fork was made. Forks need the app open on their Mac; try again later.",
+            "The user's Zendo app didn't answer, so no fork was made. Forks need the app open on their Mac; try again later.",
         )),
     }
 }
@@ -1463,7 +1463,7 @@ async fn search(
     let Some(api) = &m.history.api else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Other threads are found through Cloudroom's website, which this Cloudroom doesn't use.",
+            "Other threads are found through Zendo's website, which this Zendo doesn't use.",
         ));
     };
     // The website and the app take up to 200 characters of it.
@@ -1474,7 +1474,7 @@ async fn search(
         Err(super::history::ApiError::Status(404, _)) => {
             return Err(fail(
                 StatusCode::BAD_GATEWAY,
-                "Cloudroom's website can't search threads yet. Try again after it updates.",
+                "Zendo's website can't search threads yet. Try again after it updates.",
             ));
         }
         answer => answer.map_err(|error| website_failure(error, "search the user's threads"))?,
@@ -1484,7 +1484,7 @@ async fn search(
         Ok(Json(local)) => add_local(&mut answer, &local),
         Err((status, Json(error))) => {
             let why = if status == StatusCode::SERVICE_UNAVAILABLE {
-                "the user's computer is off or its Cloudroom app didn't answer"
+                "the user's computer is off or its Zendo app didn't answer"
             } else {
                 error["error"].as_str().unwrap_or("unknown error")
             };
@@ -1536,13 +1536,13 @@ async fn ask_local(
         Asked::Started(output) => serde_json::from_str(&output).map(Json).map_err(|_| {
             fail(
                 StatusCode::BAD_GATEWAY,
-                "The Cloudroom app sent an unreadable answer.",
+                "The Zendo app sent an unreadable answer.",
             )
         }),
         Asked::Refused(error) => Err(fail(StatusCode::CONFLICT, &error)),
         Asked::Missed => Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Cloudroom's website doesn't have this thread, so it is a Local thread, a subagent sharing its parent's sandbox, or not one of the user's. Those are reachable only while the user's computer is on with an up-to-date Cloudroom app open, and it didn't answer.",
+            "Zendo's website doesn't have this thread, so it is a Local thread, a subagent sharing its parent's sandbox, or not one of the user's. Those are reachable only while the user's computer is on with an up-to-date Zendo app open, and it didn't answer.",
         )),
     }
 }
@@ -1647,7 +1647,7 @@ pub(super) fn agent_stop(request: &str) -> bool {
     request.starts_with(PARENT_STOP) || request.starts_with("relay_")
 }
 
-pub(super) const NO_PARENT: &str = "This thread has no parent that `thread tell --parent` can reach. If another thread started it, Cloudroom passes it your reply when this turn ends.";
+pub(super) const NO_PARENT: &str = "This thread has no parent that `thread tell --parent` can reach. If another thread started it, Zendo passes it your reply when this turn ends.";
 
 /// A message to a thread that isn't the sender's subagent says who sent it, as in Local threads, where the app shows
 /// it as an agent's message.
@@ -2121,7 +2121,7 @@ async fn fork_cli(words: &[&str]) -> io::Result<i32> {
     // Agents fork only to Cloud (David, 2026-10-19); `--machine cloud` is a harmless Local habit.
     if flag(words, "--machine").is_some_and(|m| m != "cloud") {
         eprintln!(
-            "Cloud agents fork only to Cloud. Omit --machine; only the user can fork to their Mac, from the Cloudroom app."
+            "Cloud agents fork only to Cloud. Omit --machine; only the user can fork to their Mac, from the Zendo app."
         );
         return Ok(2);
     }
@@ -2692,7 +2692,7 @@ mod tests {
     // #3980: a gateway matching several sessions is no detached caller, so it keeps main's refusal exactly.
     #[test]
     fn a_gateway_caller_keeps_mains_refusal() {
-        let main = "Run room-cli thread spawn from a Cloudroom cloud thread";
+        let main = "Run room-cli thread spawn from a Zendo cloud thread";
         assert_eq!(
             super::refusal("thread spawn", &[9, 4, 1], true, &[None, Some(4)]),
             main
@@ -2709,7 +2709,7 @@ mod tests {
         let said = super::refusal("thread spawn", &[9, 8], false, &[None, None]);
         assert_eq!(
             said,
-            "Run room-cli thread spawn from a Cloudroom cloud thread"
+            "Run room-cli thread spawn from a Zendo cloud thread"
         );
     }
 
@@ -2718,7 +2718,7 @@ mod tests {
     fn a_detached_caller_hears_what_to_do_within_the_loop_cap() {
         let said = super::refusal("thread teleport", &[9, 1], true, &[None, Some(4)]);
         let main =
-            "Run room-cli thread teleport from a Cloudroom cloud thread. Detached process: run it";
+            "Run room-cli thread teleport from a Zendo cloud thread. Detached process: run it";
         assert!(said.starts_with(main) && said.ends_with("this turn.") && said.len() <= 200);
     }
 
@@ -3093,6 +3093,7 @@ mod tests {
             rpc_timeout: Duration::from_secs(30),
             diagnostic_upload: Duration::from_secs(1),
             previous_exit_wait: Duration::ZERO,
+            boundary: None,
         };
         let m = super::Manager::open(config).unwrap();
         let start = json!({"request_id":"s","command":"start","state":"completed","input":{}});
@@ -3179,6 +3180,7 @@ mod tests {
             rpc_timeout: Duration::from_secs(30),
             diagnostic_upload: Duration::from_secs(1),
             previous_exit_wait: Duration::ZERO,
+            boundary: None,
         };
         let m = super::Manager::open(config).unwrap();
         let start = json!({"request_id":"s","command":"start","state":"completed","input":{}});

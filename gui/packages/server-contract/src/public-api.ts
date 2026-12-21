@@ -1278,7 +1278,7 @@ export const publicApiRoutes = {
       request: jsonRequest<PathId, DeleteThreadRequest>(
         deleteThreadRequestSchema,
       ),
-      response: jsonResponse<{ ok: true }>(),
+      response: jsonResponse<{ ok: true; alreadyDeleted?: boolean }>(),
     }),
     childSummary: defineRoute({
       path: "/threads/:id/child-summary",

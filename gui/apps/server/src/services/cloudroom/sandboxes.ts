@@ -2352,38 +2352,6 @@ export class SandboxDirectory {
     }
   }
 
-  private uncensoredGrant: { key: string; value: unknown; until: number; delay: number; error: unknown } | null = null;
-  /** Uncensored harness (docs/scopes/uncensored.md): eligibility, one-time acceptance, and scoped token. Cached in
-   *  memory for 24h per sign-in so background polling stays off the database; `accept` and `refresh` bypass the cache. */
-  async uncensored(action: "status" | "accept" | "refresh" = "status"): Promise<unknown> {
-    const account = await this.account();
-    if (!account) {
-      this.uncensoredGrant = null;
-      throw new CloudroomError("Sign in to Cloudroom to use Uncensored.", 401);
-    }
-    const key = `${account.website} ${account.userId} ${account.token}`, now = Date.now();
-    const saved = this.uncensoredGrant?.key === key ? this.uncensoredGrant : null;
-    if (action === "status" && saved && now < saved.until) {
-      if (saved.value) return saved.value;
-      throw saved.error;
-    }
-    try {
-      const body = action === "accept" ? { action: "accept" } : {};
-      const value = await this.call(body, "uncensored", { account, signal: this.session.signal });
-      this.uncensoredGrant = { key, value, until: now + AGENT_GRANT_RENEW_MS, delay: 0, error: null };
-      return value;
-    } catch (error) {
-      if (action !== "status") throw error;
-      const refused = error instanceof CloudroomError && (error.status === 401 || error.status === 403);
-      const old = saved?.value as { expiresAt?: number } | null | undefined;
-      const value = !refused && old?.expiresAt && old.expiresAt > now ? old : null;
-      const delay = Math.min(saved?.delay ? saved.delay * 2 : AGENT_GRANT_RETRY_MS, AGENT_GRANT_RETRY_MAX_MS);
-      this.uncensoredGrant = { key, value, until: now + delay, delay, error };
-      if (value) return value;
-      throw error;
-    }
-  }
-
   private member: { userId: string; value: boolean; at: number } | null = null;
   /** Whether the account is in an organization (ADR 0277): false when signed out, null when the website can't say.
    *  Asks the website at once for a newly signed-in account, then every 15 minutes for members and every hour for

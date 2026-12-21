@@ -79,27 +79,12 @@ const builtinDefinitions: Omit<BundledPluginDefinition, "autoInstall">[] = [
     defaultEnabled: true,
     alwaysEnabled: true,
   },
-  {
-    name: "connect",
-    pluginId: "connect",
-    defaultEnabled: true,
-    alwaysEnabled: true,
-    refuseMachineCliSubcommands: ["sign-out-phones"],
-    relayRefusedRpcs: {
-      relayCredential: "all",
-      revokeMachine: "all",
-      remoteAccess: "all",
-      macs: "machine",
-      listSessions: "machine",
-      revokeSession: "machine",
-      signOutPhones: "machine",
-      runSetupJob: "machine",
-      setupJobStatus: "machine",
-    } as const,
-    relayRefusedSettings: {
-      enabled: "all",
-    } as const,
-  },
+  // War Room tweak #11: "connect" (Cloudroom Connect) is retired — see
+  // RETIRED_BUNDLED_PLUGIN_NAMES below. Paul runs fully self-hosted with no
+  // Cloudroom account; the phone relay, its always-on tunnel background
+  // service and the cloudroom.run machine access are dead weight and an
+  // unwanted outbound surface. Restore by re-adding the upstream definition
+  // here and removing "connect" from the retired set.
   {
     name: "environment-project-checkout",
     pluginId: "environment-project-checkout",
@@ -171,28 +156,49 @@ const builtinDefinitions: Omit<BundledPluginDefinition, "autoInstall">[] = [
     pluginId: "provider-cloudroom-agent",
     defaultEnabled: false,
   },
-  // On by default (David, 2026-12-05, docs/scopes/uncensored.md); gated by paid/$10+ credits and one-time confirmation.
-  {
-    name: "provider-uncensored",
-    pluginId: "provider-uncensored",
-    defaultEnabled: true,
-  },
+  // Build 65: upstream's paid provider plugin is deleted, not hidden.
+  // Hiding it from the pickers wasn't enough -- its bridge still fetched
+  // upstream's model list when asked, signed out. The name lives on in
+  // RETIRED_BUNDLED_PLUGIN_NAMES below, which is what marks an installed
+  // copy removed on start instead of leaving it orphaned.
   {
     name: "provider-usage",
     pluginId: "provider-usage",
     defaultEnabled: true,
     alwaysEnabled: true,
   },
+  // War Room tweak #17: a shared provider-usage source fed by the War
+  // Room server's /usage-quotas endpoint (Claude Pro + Antigravity
+  // quotas collected on the server). Paul's logins live on the server,
+  // which is not an enrolled desktop host, so the host-scoped sources
+  // can only measure the Mac and the usage popover always failed.
+  // official: false (like backup-login): it is Paul's own plugin, not
+  // an upstream catalog entry, so room-official.json carries no block
+  // for it and the marketplace set-equality check stays satisfied.
+  {
+    name: "warroom-usage",
+    pluginId: "warroom-usage",
+    defaultEnabled: true,
+    alwaysEnabled: true,
+    official: false,
+  },
   {
     name: "organization",
     pluginId: "organization",
     defaultEnabled: false,
   },
-  // Shared projects (docs/scopes/shared-projects.md): on for everyone, so "Share project" is in every project's menu.
+  // Shared projects (docs/scopes/shared-projects.md): upstream default is on
+  // for everyone, so "Share project" is in every project's menu.
+  // War Room tweak #12: default off. Sharing reads other people's Cloud
+  // threads and presupposes Cloudroom accounts on both sides; Paul runs
+  // fully self-hosted with no Cloudroom account, so the plugin is inert for
+  // him and shouldn't ride along on. He can still turn it on in Settings →
+  // Plugins. Note: a stored on/off state in the app-server DB overrides
+  // this default, same as any other plugin.
   {
     name: "shared-projects",
     pluginId: "shared-projects",
-    defaultEnabled: true,
+    defaultEnabled: false,
   },
   {
     name: "time-in-cloudroom",
@@ -360,6 +366,11 @@ export const OFFICIAL_BUNDLED_PLUGINS: readonly BundledPluginDefinition[] =
  */
 export const RETIRED_BUNDLED_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   ...WINDOWS_HIDDEN_PLUGIN_NAMES,
+  // War Room tweak #11: Cloudroom Connect (phone relay / cloudroom.run).
+  "connect",
+  // Build 65: upstream's paid provider. This entry is the migration, not
+  // the provider -- no plugin, route or endpoint ships with it.
+  "provider-uncensored",
   "account-pool",
   "browser-automation",
   "concurrency-limit",

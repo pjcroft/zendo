@@ -15,7 +15,7 @@ const SKILL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// The last line of a pull request Claude opens, in place of its own "Generated with Claude Code" (ADR
 /// 20261117-113618). Never on commits. Local uses the same line: `PR_FOOTER` in the Claude Code plugin's bridge.
 const PR_FOOTER: &str = "Built with [Cloudroom](https://cloudroom.dev)";
-const INSTRUCTIONS: &str = "Cloudroom owns this cloud session. Ask clarifying questions in ordinary chat, not interactive tools. Claude's built-in subagent and workflow tools are off here; use `room-cli thread spawn` for subagents and agent teams. Fast mode is unavailable. Rewinding changes conversation history only, never files.";
+const INSTRUCTIONS: &str = "Zendo owns this cloud session. Ask clarifying questions in ordinary chat, not interactive tools. Claude's built-in subagent and workflow tools are off here; use `room-cli thread spawn` for subagents and agent teams. Fast mode is unavailable. Rewinding changes conversation history only, never files.";
 
 /// User settings only and no MCP servers but Cloudroom's, as in `claude_login`.
 const PROBE_SOURCES: [&str; 3] = ["--setting-sources", "user", "--strict-mcp-config"];
@@ -102,7 +102,7 @@ pub(super) fn command(
         ])
         .args([
             "--mcp-config",
-            r#"{"mcpServers":{"cloudroom":{"type":"sdk","name":"cloudroom"}}}"#,
+            super::browser_tool::claude_mcp_config().as_str(),
         ]);
     if let Some(saved) = saved {
         command.arg("--resume").arg(&saved.id);
@@ -838,7 +838,7 @@ impl Protocol {
             }
             Some("notifications/initialized") => json!({}),
             Some("tools/list") => {
-                json!({"tools":[{"name":"delegate","description":"Run a separately managed Cloudroom child agent in this workspace. Returns its result and session ID. The child has independent history and controls.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string","minLength":1,"maxLength":crate::session::MAX_PROMPT}},"required":["prompt"],"additionalProperties":false}}]})
+                json!({"tools":[{"name":"delegate","description":"Run a separately managed Zendo child agent in this workspace. Returns its result and session ID. The child has independent history and controls.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string","minLength":1,"maxLength":crate::session::MAX_PROMPT}},"required":["prompt"],"additionalProperties":false}}]})
             }
             Some("tools/call") if message["params"]["name"] == "delegate" => {
                 let prompt = message["params"]["arguments"]["prompt"]
@@ -870,7 +870,7 @@ impl Protocol {
                 json!({"isError":true,"content":[{"type":"text","text":"Delegation requires an active parent and a non-empty prompt of at most 262144 bytes."}]})
             }
             _ => {
-                json!({"isError":true,"content":[{"type":"text","text":"Unsupported Cloudroom tool operation"}]})
+                json!({"isError":true,"content":[{"type":"text","text":"Unsupported Zendo tool operation"}]})
             }
         };
         let response = if message.get("id").is_some() {
@@ -1594,7 +1594,7 @@ impl Adapter for Protocol {
                 let cut = self.closing && value["subtype"] == "error_during_execution";
                 let mut error = (status == "failed").then(|| {
                     if cut {
-                        "Cloudroom stopped Claude mid-turn, for example to restart its sandbox"
+                        "Zendo stopped Claude mid-turn, for example to restart its sandbox"
                             .into()
                     } else if rejected {
                         let said = result_error(value);
@@ -1967,6 +1967,7 @@ mod tests {
             rpc_timeout: std::time::Duration::from_secs(1),
             diagnostic_upload: std::time::Duration::from_secs(1),
             previous_exit_wait: std::time::Duration::ZERO,
+            boundary: None,
         };
         let args = |probe| {
             let (command, _) =

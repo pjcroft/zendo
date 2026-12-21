@@ -486,7 +486,7 @@ function CliJobNote({
     <span
       title={
         verb
-          ? `${verb} ${name}. On a slow connection this can take several minutes. Keep Cloudroom open until it finishes.`
+          ? `${verb} ${name}. On a slow connection this can take several minutes. Keep Zendo open until it finishes.`
           : `${name} starts when the install before it finishes.`
       }
       className="shrink-0 text-xs tabular-nums text-muted-foreground"
@@ -641,6 +641,17 @@ function FailedNote({
 }
 
 const SIGNS_OUT = new Set(["claude-code", "codex", "acp-cursor"]);
+// War Room tweak #3: the "Not installed" catalogue only offers the
+// harnesses in Paul's world. Ids are compared with any "acp-" prefix
+// stripped, so "acp-opencode" and "opencode" both match. Add an id here
+// to offer another harness for install.
+const INSTALLABLE_ALLOWLIST = new Set([
+  "claude-code",
+  "codex",
+  "pi",
+  "opencode",
+  "antigravity",
+]);
 /** Agents with several accounts, on Settings → Agents → Accounts (the Accounts plugin). */
 const HAS_ACCOUNTS = new Set([
   "claude-code",
@@ -824,7 +835,7 @@ function ProviderMenu({
           >
             <Icon name="Trash2" />
             <span className="flex min-w-0 flex-col">
-              <span>Remove from Cloudroom</span>
+              <span>Remove from Zendo</span>
               <span className="truncate text-xs text-muted-foreground">
                 {signsOut ? "Signs out and hides it" : "Hides it from new threads"}
               </span>
@@ -841,7 +852,7 @@ function ProviderMenu({
         <ConfirmDeleteDialogContent
           title={
             confirm === "remove"
-              ? `Remove ${name} from Cloudroom?`
+              ? `Remove ${name} from Zendo?`
               : `Disconnect ${name}?`
           }
           description={`Signs ${name} out on this ${COMPUTER}, including in Terminal, removes its Cloud login, and removes any accounts you added.${
@@ -1316,7 +1327,11 @@ export function ProvidersSettingsSection({
       provider,
       target: hiddenProviderTarget(provider),
     })),
-  ].filter(({ provider }) => !hidden.has(provider.id));
+  ].filter(
+    ({ provider }) =>
+      !hidden.has(provider.id) &&
+      INSTALLABLE_ALLOWLIST.has(provider.id.replace(/^acp-/, "")),
+  );
   const removed = [...allProviders, ...hiddenInstallable].filter(
     (provider, index, list) =>
       hidden.has(provider.id) &&

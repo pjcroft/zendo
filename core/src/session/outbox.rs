@@ -34,7 +34,7 @@ struct Segment {
     ends: Vec<usize>,
 }
 
-fn record_name(id: u64) -> String {
+pub(super) fn record_name(id: u64) -> String {
     format!("{id:020}.record")
 }
 
@@ -77,8 +77,64 @@ fn read_segment(directory: &Path, first: u64, last: u64) -> io::Result<Segment> 
     Ok(Segment { first, text, ends })
 }
 
+/// Reads records without owning the journal, for a purge rewrite's bulk pass (purge.rs): records never change,
+/// so a reader can walk them while Core keeps appending, and it caches one segment like `Journal::read` does.
+pub(super) struct RecordReader {
+    directory: PathBuf,
+    segment: Option<Segment>,
+}
+
+impl RecordReader {
+    pub(super) fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.into(),
+            segment: None,
+        }
+    }
+
+    pub(super) fn read(&mut self, id: u64) -> io::Result<Vec<u8>> {
+        match fs::read(self.directory.join(record_name(id))) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            read => return read,
+        }
+        let cached = |s: &Segment| (s.first..s.first + s.ends.len() as u64).contains(&id);
+        if !self.segment.as_ref().is_some_and(cached) {
+            self.segment = None;
+            let (first, last) = segment_of(&self.directory, id)
+                .ok_or_else(|| io::Error::other("record missing from journal"))?;
+            self.segment = Some(read_segment(&self.directory, first, last)?);
+        }
+        let segment = self.segment.as_ref().unwrap();
+        let line = (id - segment.first) as usize;
+        let start = line.checked_sub(1).map_or(0, |i| segment.ends[i] + 1);
+        Ok(segment.text[start..segment.ends[line]].to_vec())
+    }
+}
+
+/// Whether `name` is one of the journal's own files: a record, a segment, or the snapshot and cursors a purge
+/// rewrite replaces whole (purge.rs). Everything else in the state folder — secrets, preferences, previews,
+/// notes — is not the journal's, and a rewrite never touches it.
+pub(super) fn journal_file(name: &str) -> bool {
+    if matches!(
+        name,
+        "snapshot.json" | "saved" | "uploading" | "generation" | "tombstones.json"
+    ) {
+        return true;
+    }
+    let digits = |s: &str| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(stem) = name.strip_suffix(".record") {
+        return digits(stem);
+    }
+    if let Some(stem) = name.strip_suffix(".jsonl.gz") {
+        return stem
+            .split_once('-')
+            .is_some_and(|(first, last)| digits(first) && digits(last));
+    }
+    false
+}
+
 /// Makes renames in the directory durable.
-fn sync_directory(directory: &Path) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(test)]
     if tests::FAILED_SYNCS.replace(tests::FAILED_SYNCS.get().saturating_sub(1)) > 0 {
         return Err(io::Error::other("injected directory sync failure"));
@@ -122,6 +178,9 @@ impl Journal {
             }
             fs::TryLockError::Error(error) => error,
         })?;
+        // A purge rewrite a crash cut short is finished or cleaned up here, under the lock, before anything
+        // reads the journal: what opens is either the old journal or the verified new one, never a blend.
+        super::purge::recover(directory)?;
         let known = known();
         // A record file at or before the segments' end is one an interrupted `compact` left behind.
         let compacted = Self::compacted(directory);
@@ -325,21 +384,23 @@ impl Journal {
         if id == 0 || id >= self.next {
             return Err(io::Error::other("record outside journal"));
         }
-        match fs::read(self.directory.join(record_name(id))) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            read => return read,
-        }
-        let cached = |s: &Segment| (s.first..s.first + s.ends.len() as u64).contains(&id);
-        if !self.segment.as_ref().is_some_and(cached) {
-            self.segment = None;
-            let (first, last) = segment_of(&self.directory, id)
-                .ok_or_else(|| io::Error::other("record missing from journal"))?;
-            self.segment = Some(read_segment(&self.directory, first, last)?);
-        }
-        let segment = self.segment.as_ref().unwrap();
-        let line = (id - segment.first) as usize;
-        let start = line.checked_sub(1).map_or(0, |i| segment.ends[i] + 1);
-        Ok(segment.text[start..segment.ends[line]].to_vec())
+        let mut reader = RecordReader {
+            directory: self.directory.clone(),
+            segment: self.segment.take(),
+        };
+        let read = reader.read(id);
+        self.segment = reader.segment;
+        read
+    }
+
+    /// Takes up a journal a purge rewrite swapped in under this one (purge.rs): the lock never moved, so only
+    /// the cursors change. A rewrite only runs where history is local, so nothing was ever saved externally.
+    pub(super) fn adopt_rewrite(&mut self, last: u64) {
+        self.next = last + 1;
+        self.saved = 0;
+        self.uploading = None;
+        self.segment = None;
+        self.writable = true;
     }
 
     /// Reads an unsaved record already written, without holding whoever owns the journal: records never change.

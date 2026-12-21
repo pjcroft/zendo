@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import {
   callPluginRpc,
@@ -153,7 +154,7 @@ describe("fetchPluginSdkSettings", () => {
       enabled: true,
       retries: 4,
     });
-    expect(fetchImpl).toHaveBeenCalledWith("/api/v1/plugins/demo/settings");
+    expect(fetchImpl).toHaveBeenCalledWith("/api/v1/plugins/demo/settings", { signal: expect.any(AbortSignal) });
   });
 
   it("returns null when settings are unavailable", async () => {

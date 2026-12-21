@@ -40,10 +40,25 @@ import {
 } from "../connection.js";
 import type { DbNotifier } from "../notifier.js";
 import {
+  cloudroomCommands,
+  cloudroomThreads,
+  coreThreadPending,
+  coreThreadSync,
   environments,
+  events,
   pendingInteractions,
+  pluginKv,
   projects,
+  promptHistoryEntries,
+  queuedThreadMessages,
+  terminalSessions,
+  threadConversationOutlines,
+  threadCustomInstructions,
+  threadModeInstructions,
+  threadDynamicContextFileStates,
+  threadPluginMetadata,
   threadSearchSegments,
+  threadTabs,
   threads,
 } from "../schema.js";
 import { createThreadId } from "../ids.js";
@@ -360,6 +375,12 @@ export interface CreateThreadInput {
   originPluginId?: string | null;
   pluginMetadata?: { pluginId: string; metadata: JsonObject } | null;
   visibility?: ThreadVisibility;
+  /** Short / Lean. Left out, a genuinely new thread takes its project's defaults (on when the project
+   *  says nothing), resolved once here and stored concrete. Passed as null, the thread stays off: that's
+   *  for a thread that already existed elsewhere — an adoption or an import — which must never change
+   *  quietly just because this Mac learned about it. */
+  shortMode?: boolean | null;
+  leanMode?: boolean | null;
   /** Imported chats keep their original dates. */
   createdAt?: number;
   latestAttentionAt?: number;
@@ -383,6 +404,30 @@ export function createThread(
             nextKey: getFirstPinnedThread(tx)?.pinSortKey ?? null,
           })
         : null;
+      const projectModes =
+        "shortMode" in input && "leanMode" in input
+          ? null
+          : tx
+              .select({
+                shortModeDefault: projects.shortModeDefault,
+                leanModeDefault: projects.leanModeDefault,
+              })
+              .from(projects)
+              .where(eq(projects.id, input.projectId))
+              .get();
+      // A fork continues its source's conversation, so it continues its modes too — the history it
+      // carries already has them, and a project default shouldn't quietly contradict it.
+      const forkSourceId =
+        originKind === "fork"
+          ? (input.sourceThreadId ?? input.parentThreadId ?? null)
+          : null;
+      const forkModes = forkSourceId
+        ? tx
+            .select({ shortMode: threads.shortMode, leanMode: threads.leanMode })
+            .from(threads)
+            .where(eq(threads.id, forkSourceId))
+            .get()
+        : null;
       const createdThread = tx
         .insert(threads)
         .values({
@@ -391,6 +436,18 @@ export function createThread(
           projectId: input.projectId,
           environmentId: input.environmentId ?? null,
           providerId: input.providerId,
+          shortMode:
+            "shortMode" in input
+              ? (input.shortMode ?? null)
+              : forkModes
+                ? forkModes.shortMode
+                : (projectModes?.shortModeDefault ?? true),
+          leanMode:
+            "leanMode" in input
+              ? (input.leanMode ?? null)
+              : forkModes
+                ? forkModes.leanMode
+                : (projectModes?.leanModeDefault ?? true),
           title: input.title ?? null,
           titleFallback: input.titleFallback ?? null,
           pinnedAt: input.pinned ? now : null,
@@ -2052,6 +2109,8 @@ export interface UpdateThreadInput {
   providerId?: string;
   title?: string | null;
   visibility?: ThreadVisibility;
+  shortMode?: boolean | null;
+  leanMode?: boolean | null;
 }
 
 export function updateThread(
@@ -2066,8 +2125,26 @@ export function updateThread(
     return null;
   }
   const changes: ThreadChangeKind[] = [];
-  if ("title" in input || "sectionId" in input) changes.push("title-changed");
-  if ("lastReadAt" in input) changes.push("read-state-changed");
+  // Build 56: notify on a diff, not on the presence of a field. A title
+  // saved with the value it already had, or an already-read thread marked
+  // read again, used to broadcast every time — and every broadcast costs
+  // the renderer invalidations.
+  const titleChanged = "title" in input && input.title !== existing.title;
+  const sectionChanged =
+    "sectionId" in input && input.sectionId !== existing.sectionId;
+  if (titleChanged || sectionChanged) changes.push("title-changed");
+  const wasUnread =
+    existing.lastReadAt === null ||
+    (existing.latestAttentionAt !== null &&
+      existing.lastReadAt < existing.latestAttentionAt);
+  const nowUnread =
+    "lastReadAt" in input
+      ? input.lastReadAt == null ||
+        (existing.latestAttentionAt !== null &&
+          input.lastReadAt < existing.latestAttentionAt)
+      : wasUnread;
+  if ("lastReadAt" in input && wasUnread !== nowUnread)
+    changes.push("read-state-changed");
   if ("visibility" in input && input.visibility !== existing.visibility) {
     changes.push("title-changed");
   }
@@ -2087,23 +2164,39 @@ export function updateThread(
     // "title-changed" also refreshes the thread list, which shows the harness icon.
     changes.push("execution-options-changed", "title-changed");
   }
+  if (
+    ("shortMode" in input && input.shortMode !== existing.shortMode) ||
+    ("leanMode" in input && input.leanMode !== existing.leanMode)
+  ) {
+    // The composer reads the modes off the thread, and cross-Mac sync listens for this kind.
+    changes.push("execution-options-changed");
+  }
   const moved =
     input.projectId !== undefined && input.projectId !== existing.projectId;
   if (moved) changes.push("title-changed", "environment-changed");
 
-  const set: Partial<typeof threads.$inferInsert> = { updatedAt: now };
-  if ("title" in input) set.title = input.title;
-  if ("sectionId" in input) {
-    set.sectionId = input.sectionId;
-  }
-  if ("environmentId" in input) set.environmentId = input.environmentId;
-  if ("lastReadAt" in input) {
+  const set: Partial<typeof threads.$inferInsert> = {};
+  if (titleChanged) set.title = input.title;
+  if (sectionChanged) set.sectionId = input.sectionId;
+  if ("environmentId" in input && input.environmentId !== existing.environmentId)
+    set.environmentId = input.environmentId;
+  // The newer read time still lands even with no transition — the unread
+  // divider reads it — it just doesn't broadcast or bump updatedAt.
+  if ("lastReadAt" in input && input.lastReadAt !== existing.lastReadAt)
     set.lastReadAt = input.lastReadAt;
-  }
-  if ("parentThreadId" in input) set.parentThreadId = input.parentThreadId;
-  if ("visibility" in input) set.visibility = input.visibility;
-  if (input.providerId !== undefined) set.providerId = input.providerId;
+  if ("parentThreadId" in input && input.parentThreadId !== existing.parentThreadId)
+    set.parentThreadId = input.parentThreadId;
+  if ("visibility" in input && input.visibility !== existing.visibility)
+    set.visibility = input.visibility;
+  if (input.providerId !== undefined && input.providerId !== existing.providerId)
+    set.providerId = input.providerId;
+  if ("shortMode" in input && input.shortMode !== existing.shortMode)
+    set.shortMode = input.shortMode;
+  if ("leanMode" in input && input.leanMode !== existing.leanMode)
+    set.leanMode = input.leanMode;
   if (moved) set.projectId = input.projectId;
+  if (Object.keys(set).length === 0) return existing;
+  if (changes.length > 0) set.updatedAt = now;
 
   const updated = db
     .update(threads)
@@ -2111,7 +2204,7 @@ export function updateThread(
     .where(eq(threads.id, id))
     .returning()
     .get();
-  if (updated && "title" in input) {
+  if (updated && titleChanged) {
     upsertThreadTitleSearchSegments(db, {
       threadId: updated.id,
       title: updated.title,
@@ -2262,6 +2355,196 @@ export function deleteThread(
   });
   notifier.notifyProject(existing.projectId, ["threads-changed"]);
   return true;
+}
+
+/**
+ * A thread plus everything under it — children, grandchildren and side chats, archived ones
+ * included — children first. This is the set a permanent delete takes, and it lives here so the
+ * route a click uses and the sync pass that hears about a delete elsewhere can't disagree about it.
+ */
+export function listThreadDeleteFamilyRows(
+  db: ThreadWriteConnection,
+  rootId: string,
+): ThreadRow[] {
+  const root = db.select().from(threads).where(eq(threads.id, rootId)).get();
+  if (!root) return [];
+  const found: ThreadRow[] = [];
+  const seen = new Set<string>();
+  const walk = (thread: ThreadRow) => {
+    if (seen.has(thread.id)) return;
+    seen.add(thread.id);
+    for (const child of [
+      ...listNonDeletedChildThreads(db, { parentThreadId: thread.id }),
+      ...listHiddenSourceThreads(db, { sourceThreadId: thread.id }),
+    ]) {
+      walk(child);
+    }
+    found.push(thread);
+  };
+  walk(root);
+  return found;
+}
+
+/** The stores outside SQLite that mirror a thread (its journal folder, the cloud history cache, the
+ *  search index, the live stream buffer) go through the same observer a hard row delete uses. */
+function purgeThreadExternalStores(db: ThreadWriteConnection, threadId: string): void {
+  const key = resolveDbClientKey(db);
+  if (!key) return;
+  runAfterTransactionCommit(db, () => {
+    threadSearchObservers.get(key)?.onDeleteThread(threadId);
+  });
+}
+
+/**
+ * Everything derived from a thread's history, gone: events (retained outputs cascade from them),
+ * prompt history, search segments, the conversation outline and dynamic-context state, plus the
+ * journal folder, cloud cache and search index outside SQLite. The thread row and its commands stay.
+ * A Core compaction that renumbered the journal rebuilds a thread this way before replaying it from
+ * the start, because replaying over the old projection would show every message twice.
+ */
+export function purgeThreadHistoryRows(
+  db: ThreadWriteConnection,
+  threadId: string,
+): void {
+  db.delete(events).where(eq(events.threadId, threadId)).run();
+  db.delete(promptHistoryEntries)
+    .where(eq(promptHistoryEntries.threadId, threadId))
+    .run();
+  db.delete(threadSearchSegments)
+    .where(eq(threadSearchSegments.threadId, threadId))
+    .run();
+  db.delete(threadConversationOutlines)
+    .where(eq(threadConversationOutlines.threadId, threadId))
+    .run();
+  db.delete(threadDynamicContextFileStates)
+    .where(eq(threadDynamicContextFileStates.threadId, threadId))
+    .run();
+  db.update(threads)
+    .set({ historyMigratedAt: null })
+    .where(eq(threads.id, threadId))
+    .run();
+  purgeThreadExternalStores(db, threadId);
+}
+
+/**
+ * Real delete, the database half: every row that holds a thread's content goes at once, whether or
+ * not anything else has confirmed yet. That covers the history above and the rows a soft delete used
+ * to leave behind for good — queued messages, Cloud commands and the binding itself (its error and
+ * workspace text), the sync snapshot (which holds the title the Core last sent), plugin metadata,
+ * tabs, custom-instruction state, terminals and pending interactions. The outbox keeps only a `gone`
+ * row, an ID with no content, because that tombstone still has to reach the Core; every other waiting
+ * edit dies with the thread.
+ *
+ * `skeleton` keeps a blanked thread row for a thread whose host daemon hasn't confirmed its storage
+ * is gone, so the existing sweep keeps retrying that confirmation and the row itself goes when it
+ * lands. Nothing readable survives in it: title, fallback, purpose, startup context and overrides
+ * are nulled and the status is idle, so no later finalize writes a fresh event into it. Without a
+ * skeleton the row goes here, and foreign keys null out anything that pointed at it.
+ */
+export function purgeThreadRows(
+  db: ThreadWriteConnection,
+  notifier: DbNotifier,
+  args: { skeleton: boolean; threadId: string },
+): boolean {
+  const { threadId } = args;
+  const existing = db.select().from(threads).where(eq(threads.id, threadId)).get();
+  if (!existing) return false;
+  purgeThreadHistoryRows(db, threadId);
+  db.delete(queuedThreadMessages)
+    .where(eq(queuedThreadMessages.threadId, threadId))
+    .run();
+  // Commands reference the binding, so they go first. Both hold prompt text.
+  db.delete(cloudroomCommands)
+    .where(eq(cloudroomCommands.threadId, threadId))
+    .run();
+  db.delete(cloudroomThreads)
+    .where(eq(cloudroomThreads.threadId, threadId))
+    .run();
+  db.delete(coreThreadSync).where(eq(coreThreadSync.threadId, threadId)).run();
+  db.delete(coreThreadPending)
+    .where(
+      and(
+        eq(coreThreadPending.threadId, threadId),
+        ne(coreThreadPending.field, "gone"),
+      ),
+    )
+    .run();
+  db.delete(threadPluginMetadata)
+    .where(eq(threadPluginMetadata.threadId, threadId))
+    .run();
+  db.delete(threadCustomInstructions)
+    .where(eq(threadCustomInstructions.threadId, threadId))
+    .run();
+  // The modes table cascades with the thread row, but a skeleton keeps that row.
+  db.delete(threadModeInstructions)
+    .where(eq(threadModeInstructions.threadId, threadId))
+    .run();
+  db.delete(threadTabs).where(eq(threadTabs.threadId, threadId)).run();
+  db.delete(terminalSessions)
+    .where(eq(terminalSessions.threadId, threadId))
+    .run();
+  db.delete(pendingInteractions)
+    .where(eq(pendingInteractions.threadId, threadId))
+    .run();
+  // Plugin key-value rows keyed by this thread. Plugins also get the deleted event for stores of
+  // their own; a key that merely mentions the thread inside its value isn't ours to guess at.
+  db.delete(pluginKv)
+    .where(sql`instr(${pluginKv.key}, ${threadId}) > 0`)
+    .run();
+  db.update(environments)
+    .set({ ownerThreadId: null })
+    .where(eq(environments.ownerThreadId, threadId))
+    .run();
+  db.update(threads)
+    .set({ lastSenderThreadId: null })
+    .where(eq(threads.lastSenderThreadId, threadId))
+    .run();
+  db.update(queuedThreadMessages)
+    .set({ senderThreadId: null })
+    .where(eq(queuedThreadMessages.senderThreadId, threadId))
+    .run();
+  if (args.skeleton) {
+    // Children of a skeleton would dangle under a blank row; the caller deletes the family first,
+    // and anything still pointing here becomes top-level rather than orphaned in the sidebar.
+    db.update(threads)
+      .set({ parentThreadId: null })
+      .where(eq(threads.parentThreadId, threadId))
+      .run();
+    db.update(threads)
+      .set({ sourceThreadId: null })
+      .where(eq(threads.sourceThreadId, threadId))
+      .run();
+    db.update(threads)
+      .set({
+        deletedAt: existing.deletedAt ?? Date.now(),
+        historyMigratedAt: null,
+        lastSenderThreadId: null,
+        lastTurnModel: null,
+        lastTurnReasoningLevel: null,
+        modelOverride: null,
+        originPluginId: null,
+        parentThreadId: null,
+        pinSortKey: null,
+        pinnedAt: null,
+        purpose: null,
+        reasoningLevelOverride: null,
+        sectionId: null,
+        sourceThreadId: null,
+        startupContext: null,
+        status: "idle",
+        title: null,
+        titleFallback: null,
+        updatedAt: Date.now(),
+      })
+      .where(eq(threads.id, threadId))
+      .run();
+    notifier.notifyThread(threadId, ["thread-deleted"], {
+      projectId: existing.projectId,
+    });
+    notifier.notifyProject(existing.projectId, ["threads-changed"]);
+    return true;
+  }
+  return deleteThread(db, notifier, threadId);
 }
 
 export function markThreadDeleted(

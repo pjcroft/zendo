@@ -54,7 +54,7 @@ async function askToQuit(count: number | null): Promise<boolean> {
     detail: "Quitting stops Local agents. Cloud agents keep running.",
     message:
       count === null
-        ? "Cloudroom couldn't check if agents are still working."
+        ? "Zendo couldn't check if agents are still working."
         : count === 1
           ? "1 agent is still working."
           : `${count} agents are still working.`,

@@ -42,11 +42,11 @@ pub(super) static WAITING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mute
 static LAST_TRY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Outages can leave many starts waiting: the oldest reasons go first.
 const LAST_TRIES: usize = 200;
-const APP_NOTE: &str = "Passed to the user's Cloudroom app, which applies it while it is open.";
+const APP_NOTE: &str = "Passed to the user's Zendo app, which applies it while it is open.";
 /// Core can't tell whether the app counts this thread as the caller's child: the user may have moved it there.
-const MAYBE_NOTE: &str = "Not linked to this thread, so it went to the user's Cloudroom app. The app applies it only to a thread this one started (such as one the user moved here), while it is open; otherwise nothing happens.";
+const MAYBE_NOTE: &str = "Not linked to this thread, so it went to the user's Zendo app. The app applies it only to a thread this one started (such as one the user moved here), while it is open; otherwise nothing happens.";
 /// The website's answer when the parent's Core refused the message (web/lib/mobile.ts).
-const PARENT_BUSY: &str = "The other thread's Cloudroom is busy or updating. Try again shortly.";
+const PARENT_BUSY: &str = "The other thread's Zendo is busy or updating. Try again shortly.";
 /// The website's answer when the other thread's disk is full or unmeasured (web/lib/mobile.ts, #309): a refusal.
 const DISK_FULL: &str = "Not delivered: the other thread's cloud disk is full or can't be measured, so its work is paused. The user can free space there with Clear caches & builds.";
 fn unconfirmed(why: &str) -> String {
@@ -57,7 +57,7 @@ fn unconfirmed(why: &str) -> String {
 /// The website's answer to a tell for this thread's parent when it runs on the user's computer: moved there, or never
 /// in Cloud (web/lib/mobile.ts, `subagent`).
 const PARENT_ON_COMPUTER: &str = "Not delivered: your parent runs on the user's computer, which this message can't reach. It still gets your reply when this turn ends.";
-const FOR_APP_NOTE: &str = "Queued: your parent runs on the user's computer, so the user's Cloudroom app delivers this while it is open, or when it next opens. Don't send it again. An app that hasn't updated yet never delivers it; your parent still gets your reply when this turn ends.";
+const FOR_APP_NOTE: &str = "Queued: your parent runs on the user's computer, so the user's Zendo app delivers this while it is open, or when it next opens. Don't send it again. An app that hasn't updated yet never delivers it; your parent still gets your reply when this turn ends.";
 const STARTING: &str = "This child is still starting in its own sandbox.";
 /// A relayed `tell --mode queue` ends its request ID with this: the website passes on only the ID and text, and an
 /// older Core ignores it and steers, as before (#1517).
@@ -66,7 +66,7 @@ pub(super) const QUEUE: &str = "_queue";
 /// and then tries to tell this thread if it failed. A parent that moved to the Mac meanwhile never hears.
 fn archive_queued(id: &str) -> String {
     format!(
-        "Archive queued, not confirmed yet: the child's sandbox can't take it right now. Cloudroom keeps trying for a few minutes and tries to tell this thread if it doesn't go through. If you haven't heard back in about 10 minutes and still want it archived, run room-cli thread archive {id} again. Meanwhile thread list hides it, and thread show {id} and thread list --include-archived say archived; they may keep saying so even if it fails."
+        "Archive queued, not confirmed yet: the child's sandbox can't take it right now. Zendo keeps trying for a few minutes and tries to tell this thread if it doesn't go through. If you haven't heard back in about 10 minutes and still want it archived, run room-cli thread archive {id} again. Meanwhile thread list hides it, and thread show {id} and thread list --include-archived say archived; they may keep saying so even if it fails."
     )
 }
 
@@ -192,7 +192,7 @@ pub(super) fn waiting_start(m: &Manager, parent: &str, child: &str) -> Option<St
     };
     let last = last_try(&key).unwrap_or_else(|| "its sandbox is being set up".to_owned());
     Some(format!(
-        "Cloudroom has been starting it{long} and keeps trying (last: {last})."
+        "Zendo has been starting it{long} and keeps trying (last: {last})."
     ))
 }
 
@@ -368,7 +368,7 @@ pub(super) async fn compact(
     let Some(api) = m.history.api.as_ref() else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Cloudroom's website is unavailable, so this child can't be compacted.",
+            "Zendo's website is unavailable, so this child can't be compacted.",
         ));
     };
     let key = random_key().map_err(|e| fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()))?;
@@ -398,7 +398,7 @@ pub(super) async fn pin(m: &Manager, caller: &str, id: &str) -> Result<Json<Valu
     let Some(api) = m.history.api.as_ref() else {
         return Err(fail(
             StatusCode::CONFLICT,
-            "Cloudroom's website is unavailable, so this child can't be pinned.",
+            "Zendo's website is unavailable, so this child can't be pinned.",
         ));
     };
     let key = random_key().map_err(|e| fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()))?;
@@ -1240,7 +1240,7 @@ async fn tell_slow_starts(m: &Arc<Manager>, session: &str) {
         "These child threads you spawned have"
     };
     let text = format!(
-        "[Cloudroom] {what} not started after 10 minutes:\n{}\n\nCloudroom keeps trying, and each starts by itself once that clears, so don't spawn duplicates. If the work can't wait, tell the user.",
+        "[Cloudroom] {what} not started after 10 minutes:\n{}\n\nZendo keeps trying, and each starts by itself once that clears, so don't spawn duplicates. If the work can't wait, tell the user.",
         lines.join("\n")
     );
     let id = format!("slow_{}", late[0].0.chars().take(40).collect::<String>());
@@ -1615,6 +1615,7 @@ mod tests {
             rpc_timeout: Duration::from_secs(30),
             diagnostic_upload: Duration::from_secs(1),
             previous_exit_wait: Duration::ZERO,
+            boundary: None,
         };
         let m = Manager::open(config).unwrap();
         for (id, input) in [

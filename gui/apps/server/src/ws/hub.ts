@@ -33,6 +33,52 @@ const TERMINAL_SOCKET_HIGH_WATER_BYTES = 1024 * 1024;
 const TERMINAL_SOCKET_MAX_QUEUE_BYTES = 32 * 1024 * 1024;
 const TERMINAL_SOCKET_DRAIN_POLL_MS = 10;
 const THREAD_LIST_EVENTS_APPENDED_COALESCE_MS = 1_000;
+// Build 56: system, host, environment, plugin-signal and per-thread status
+// broadcasts go through a leading-edge coalescer. The first message in a
+// quiet period still goes out at once, so an ordinary change feels exactly
+// as prompt as it did before; anything else for the same target inside the
+// next 400 ms merges into one trailing message. The window is fixed from
+// the last send rather than sliding with each new message, which is also
+// the max wait: no change can be held longer than this, however hard its
+// emitter is spinning. Before this, one stuck plugin reconcile or stream
+// could hand the renderer thousands of invalidation broadcasts a minute,
+// and every one of them fanned out into refetches.
+export const CLIENT_BROADCAST_COALESCE_MS = 400;
+// The 56 audit caught the first version of this treating every plugin
+// signal as current state. A push notification isn't state: three threads
+// finishing inside one window meant the middle notification was overwritten
+// before it was ever sent, and a loop's "needs you" wouldn't re-alert
+// because the plugin had already recorded it as alerted. Only the channels
+// below may keep just their latest payload, because each one carries a
+// whole snapshot (or a bare "refetch this one thing" with nothing for a
+// consumer to filter on). Everything else — notifications, automations
+// {projectId, kind}, director moved, connect session-connected, tasks,
+// workflows, and any channel this build doesn't know — is discrete by
+// default. Getting an unknown channel wrong that way costs some socket
+// messages; the other way loses events silently.
+const STATE_PLUGIN_SIGNAL_CHANNELS: ReadonlySet<string> = new Set([
+  "accounts:accounts-changed",
+  "auto-compact:config.changed",
+  "computer-use:active-changed",
+  "connect:connect",
+  "director:changed",
+  "github:data-changed",
+  "organization:state",
+  "provider-usage:usage-updated",
+  "shared-projects:state",
+  "skill-cleanup:state.changed",
+  "theme-preview:theme-preview:changed",
+  "wallpaper:changed",
+]);
+/** Discrete signals go out in order at this rate per plugin+channel. An
+ *  ordinary burst fits inside one window and isn't delayed at all; a
+ *  spinning emitter gets 80 messages a second, not thousands. */
+export const DISCRETE_PLUGIN_SIGNALS_PER_WINDOW = 32;
+/** The queue behind that rate. Past this, something is emitting far faster
+ *  than any consumer could use, so the oldest queued signal drops and the
+ *  drop is counted — bounding a flood and never losing an event can't both
+ *  hold for a sustained flood, and a counted drop beats a silent overwrite. */
+export const DISCRETE_PLUGIN_SIGNAL_QUEUE_MAX = 512;
 const LIST_RELEVANT_THREAD_EVENT_TYPES: ReadonlySet<ThreadEventType> =
   new Set<ThreadEventType>(["client/turn/requested", "turn/completed"]);
 
@@ -56,6 +102,28 @@ export type ServerChangedMessage =
   | Extract<ChangedMessage, { entity: "system" }>;
 
 type ChangedMessageListener = (message: ServerChangedMessage) => void;
+
+interface CoalesceSlot<T> {
+  pending: T | null;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface HubBroadcastCount {
+  /** Messages handed to the hub, before coalescing. */
+  received: number;
+  /** Messages actually written to client sockets. */
+  sent: number;
+  /** Discrete signals dropped because a channel's queue was full. */
+  dropped?: number;
+}
+
+interface DiscretePluginSignalSlot {
+  queue: string[];
+  queued: Set<string>;
+  sentThisWindow: Set<string>;
+  sentCount: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 interface PendingThreadListEventsAppended {
   eventTypes: Set<ThreadEventType>;
@@ -114,6 +182,35 @@ function subscriptionKeysForMessage(message: ServerChangedMessage): string[] {
     case "system":
       return [subscriptionKey({ kind: "system" })];
   }
+}
+
+/** The telemetry key for one changed message: one key per message, with its
+ *  changes joined, so the per-type counts always sum to the message total. */
+export function changedBroadcastKey(message: ServerChangedMessage): string {
+  return `changed:${message.entity}:${[...message.changes].sort().join(",")}`;
+}
+
+function mergeChangedMessages(
+  pending: ServerChangedMessage,
+  next: ServerChangedMessage,
+): ServerChangedMessage {
+  // Same entity and id by construction (the coalesce key carries both).
+  // Changes union; the newest metadata wins field by field, because a
+  // status patch describes the thread as it stands now, not as it stood
+  // when the window opened.
+  const changes = [...new Set([...pending.changes, ...next.changes])];
+  const pendingMetadata =
+    "metadata" in pending ? pending.metadata : undefined;
+  const nextMetadata = "metadata" in next ? next.metadata : undefined;
+  const metadata =
+    pendingMetadata || nextMetadata
+      ? { ...pendingMetadata, ...nextMetadata }
+      : undefined;
+  return {
+    ...next,
+    changes,
+    ...(metadata ? { metadata } : {}),
+  } as ServerChangedMessage;
 }
 
 function serializeServerMessage(message: ServerChangedMessage): string | null {
@@ -291,6 +388,39 @@ export class NotificationHub implements DbNotifier {
     string,
     PendingThreadListEventsAppended
   >();
+  private readonly coalescedChangedByKey = new Map<
+    string,
+    CoalesceSlot<ServerChangedMessage>
+  >();
+  private readonly coalescedPluginSignalByKey = new Map<
+    string,
+    CoalesceSlot<string>
+  >();
+  private readonly discretePluginSignalByKey = new Map<
+    string,
+    DiscretePluginSignalSlot
+  >();
+  private readonly broadcastCounts = new Map<string, HubBroadcastCount>();
+
+  /** Build 56: per-type broadcast counts since the last take, so the perf
+   *  log can name which emitter was loud instead of reporting one total. */
+  takeBroadcastCounts(): Record<string, HubBroadcastCount> {
+    const counts = Object.fromEntries(this.broadcastCounts);
+    this.broadcastCounts.clear();
+    return counts;
+  }
+
+  private countBroadcast(key: string, field: keyof HubBroadcastCount): void {
+    // Plugin ids and channels come from plugins, so the key space gets a
+    // ceiling; anything past it folds into one overflow bucket.
+    const bounded =
+      this.broadcastCounts.has(key) || this.broadcastCounts.size < 128
+        ? key.slice(0, 160)
+        : "other";
+    const entry = this.broadcastCounts.get(bounded) ?? { received: 0, sent: 0 };
+    entry[field] = (entry[field] ?? 0) + 1;
+    this.broadcastCounts.set(bounded, entry);
+  }
 
   registerClient(socket: HubSocket): void {
     if (!this.clientKeysBySocket.has(socket)) {
@@ -974,7 +1104,19 @@ export class NotificationHub implements DbNotifier {
       changes,
     };
     if (isThreadListRelevantChange(message)) {
-      this.notifyClients(message);
+      // A pure status/queue patch describes the thread as it stands, so
+      // the newest one inside a window is the only one worth sending.
+      // Anything carrying events or metadata changes goes at once, after
+      // flushing an older held status so the renderer never applies a
+      // stale patch on top of fresher news.
+      const statusOnly = changes.every(
+        (change) => change === "status-changed" || change === "queue-changed",
+      );
+      if (!statusOnly) this.flushCoalescedChanged(`thread-status:${threadId}`);
+      this.notifyClients(
+        message,
+        statusOnly ? `thread-status:${threadId}` : undefined,
+      );
     } else {
       this.notifyThreadEventsAppendedCoalesced(threadId, message);
     }
@@ -993,6 +1135,8 @@ export class NotificationHub implements DbNotifier {
     thread: { projectId: string; threadId: string },
     action: ThreadPaneAction,
   ): number {
+    this.countBroadcast("thread-pane-action", "received");
+    this.countBroadcast("thread-pane-action", "sent");
     return this.broadcastToAllClients(
       JSON.stringify(
         threadPaneActionSignalSchema.parse({
@@ -1010,16 +1154,121 @@ export class NotificationHub implements DbNotifier {
     channel: string,
     payload: unknown,
   ): number {
-    return this.broadcastToAllClients(
-      JSON.stringify(
-        pluginSignalSchema.parse({
-          type: "plugin-signal",
-          pluginId,
-          channel,
-          payload,
-        }),
-      ),
+    const key = `plugin-signal:${pluginId}:${channel}`;
+    this.countBroadcast(key, "received");
+    const payloadText = JSON.stringify(
+      pluginSignalSchema.parse({
+        type: "plugin-signal",
+        pluginId,
+        channel,
+        payload,
+      }),
     );
+    if (!STATE_PLUGIN_SIGNAL_CHANNELS.has(`${pluginId}:${channel}`)) {
+      return this.notifyDiscretePluginSignal(key, payloadText);
+    }
+    // A state channel carries the plugin's current state (the computer-use
+    // active list is the busy one), so inside a window only the latest
+    // survives. The first signal in a quiet period still goes at once and
+    // reports its real delivery count; a held one reports 0, because
+    // nothing was written for it yet.
+    const slot = this.coalescedPluginSignalByKey.get(key);
+    if (slot) {
+      slot.pending = payloadText;
+      return 0;
+    }
+    this.openCoalesceWindow(this.coalescedPluginSignalByKey, key, (held) => {
+      this.countBroadcast(key, "sent");
+      this.broadcastToAllClients(held);
+    });
+    this.countBroadcast(key, "sent");
+    return this.broadcastToAllClients(payloadText);
+  }
+
+  /** Discrete plugin events: every distinct payload is delivered, in
+   *  order, at a bounded rate. An exact repeat inside the same window is
+   *  the one thing that collapses — {projectId, kind} said twice asks for
+   *  the same refetch, while a notification carries its own UUID and a
+   *  different project, thread or device is a different payload. */
+  private notifyDiscretePluginSignal(key: string, payloadText: string): number {
+    let slot = this.discretePluginSignalByKey.get(key);
+    if (!slot) {
+      slot = { queue: [], queued: new Set(), sentThisWindow: new Set(), sentCount: 0, timer: null };
+      this.discretePluginSignalByKey.set(key, slot);
+      this.scheduleDiscretePluginSignalWindow(key, slot);
+    }
+    if (slot.sentThisWindow.has(payloadText) || slot.queued.has(payloadText)) return 0;
+    if (slot.queue.length === 0 && slot.sentCount < DISCRETE_PLUGIN_SIGNALS_PER_WINDOW) {
+      slot.sentThisWindow.add(payloadText);
+      slot.sentCount += 1;
+      this.countBroadcast(key, "sent");
+      return this.broadcastToAllClients(payloadText);
+    }
+    if (slot.queue.length >= DISCRETE_PLUGIN_SIGNAL_QUEUE_MAX) {
+      const dropped = slot.queue.shift();
+      if (dropped !== undefined) slot.queued.delete(dropped);
+      this.countBroadcast(key, "dropped");
+    }
+    slot.queue.push(payloadText);
+    slot.queued.add(payloadText);
+    return 0;
+  }
+
+  private scheduleDiscretePluginSignalWindow(
+    key: string,
+    slot: DiscretePluginSignalSlot,
+  ): void {
+    slot.timer = setTimeout(() => {
+      slot.timer = null;
+      slot.sentThisWindow.clear();
+      slot.sentCount = 0;
+      while (slot.queue.length > 0 && slot.sentCount < DISCRETE_PLUGIN_SIGNALS_PER_WINDOW) {
+        const payloadText = slot.queue.shift()!;
+        slot.queued.delete(payloadText);
+        slot.sentThisWindow.add(payloadText);
+        slot.sentCount += 1;
+        this.countBroadcast(key, "sent");
+        this.broadcastToAllClients(payloadText);
+      }
+      // A window that sent nothing ends the episode. One that sent keeps
+      // its budget, so a drain can't be followed by a fresh burst at the seam.
+      if (slot.sentCount === 0 && slot.queue.length === 0) {
+        this.discretePluginSignalByKey.delete(key);
+        return;
+      }
+      this.scheduleDiscretePluginSignalWindow(key, slot);
+    }, CLIENT_BROADCAST_COALESCE_MS);
+    slot.timer.unref?.();
+  }
+
+  /** Opens the fixed trailing window after a send. When it closes, a held
+   *  message goes out and opens the next window, so a continuous emitter
+   *  produces one message per window and never a burst at the seam. */
+  private openCoalesceWindow<T>(
+    slots: Map<string, CoalesceSlot<T>>,
+    key: string,
+    send: (held: T) => void,
+  ): void {
+    const slot: CoalesceSlot<T> = {
+      pending: null,
+      timer: setTimeout(() => {
+        slots.delete(key);
+        if (slot.pending === null) return;
+        const held = slot.pending;
+        this.openCoalesceWindow(slots, key, send);
+        send(held);
+      }, CLIENT_BROADCAST_COALESCE_MS),
+    };
+    slot.timer.unref?.();
+    slots.set(key, slot);
+  }
+
+  private flushCoalescedChanged(key: string): void {
+    const slot = this.coalescedChangedByKey.get(key);
+    if (!slot || slot.pending === null) return;
+    const held = slot.pending;
+    slot.pending = null;
+    this.sendChangedToClients(held);
   }
 
   private broadcastToAllClients(payload: string): number {
@@ -1044,21 +1293,22 @@ export class NotificationHub implements DbNotifier {
     environmentId: string,
     changes: EnvironmentChangeKind[],
   ): void {
-    this.notifyClients({
-      type: "changed",
-      entity: "environment",
-      id: environmentId,
-      changes,
-    });
+    this.notifyClients(
+      {
+        type: "changed",
+        entity: "environment",
+        id: environmentId,
+        changes,
+      },
+      `environment:${environmentId}`,
+    );
   }
 
   notifyHost(hostId: string, changes: HostChangeKind[]): void {
-    this.notifyClients({
-      type: "changed",
-      entity: "host",
-      id: hostId,
-      changes,
-    });
+    this.notifyClients(
+      { type: "changed", entity: "host", id: hostId, changes },
+      `host:${hostId}`,
+    );
   }
 
   requestHostProtocolUpdateRetry(hostId: string): void {
@@ -1074,11 +1324,7 @@ export class NotificationHub implements DbNotifier {
   }
 
   notifySystem(changes: SystemChangeKind[]): void {
-    this.notifyClients({
-      type: "changed",
-      entity: "system",
-      changes,
-    });
+    this.notifyClients({ type: "changed", entity: "system", changes }, "system");
   }
 
   private deleteThreadEventWaiter(
@@ -1149,10 +1395,12 @@ export class NotificationHub implements DbNotifier {
     threadId: string,
     message: ThreadChangedMessage,
   ): void {
+    this.countBroadcast(changedBroadcastKey(message), "received");
     const payload = serializeServerMessage(message);
     if (payload === null) {
       return;
     }
+    this.countBroadcast(changedBroadcastKey(message), "sent");
     const detailSockets = this.clientSocketsByKey.get(
       subscriptionKey({ kind: "thread-detail", threadId }),
     );
@@ -1224,7 +1472,32 @@ export class NotificationHub implements DbNotifier {
     }
   }
 
-  private notifyClients(message: ServerChangedMessage): void {
+  private notifyClients(
+    message: ServerChangedMessage,
+    coalesceKey?: string,
+  ): void {
+    this.countBroadcast(changedBroadcastKey(message), "received");
+    // Server-side listeners hear every message at once, coalesced or not:
+    // they invalidate read caches and drive sync, and a cache that stays
+    // stale for a window could answer the renderer's refetch with the very
+    // data the broadcast was about. Only the socket write is coalesced.
+    this.notifyChangedMessageListeners(message);
+    if (coalesceKey !== undefined) {
+      const slot = this.coalescedChangedByKey.get(coalesceKey);
+      if (slot) {
+        slot.pending = slot.pending
+          ? mergeChangedMessages(slot.pending, message)
+          : message;
+        return;
+      }
+      this.openCoalesceWindow(this.coalescedChangedByKey, coalesceKey, (held) =>
+        this.sendChangedToClients(held),
+      );
+    }
+    this.sendChangedToClients(message);
+  }
+
+  private sendChangedToClients(message: ServerChangedMessage): void {
     const sockets = new Set<HubSocket>();
     for (const key of subscriptionKeysForMessage(message)) {
       const specificSockets = this.clientSocketsByKey.get(key);
@@ -1240,8 +1513,8 @@ export class NotificationHub implements DbNotifier {
     if (payload === null) {
       return;
     }
+    this.countBroadcast(changedBroadcastKey(message), "sent");
     this.notifyClientsByKeySet(sockets, payload);
-    this.notifyChangedMessageListeners(message);
   }
 
   private notifyClientsByKeySet(

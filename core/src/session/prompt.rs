@@ -154,7 +154,7 @@ const LATE_MS: u64 = 10 * 60_000;
 const NOTED_TEXT: usize = 64 * 1024;
 
 /// Why a restart didn't send a message from another thread (`stale_tell`). One text for all.
-pub const STALE_TELL: &str = "Cloudroom restarted while messages from other threads had waited over an hour, so they were not sent.";
+pub const STALE_TELL: &str = "Zendo restarted while messages from other threads had waited over an hour, so they were not sent.";
 
 /// How long a message from another thread may wait before a restart drops it: an hour. Unprotected tests shorten it,
 /// as `CLOUDROOM_TEST_RPC_TIMEOUT_MS` does deadlines.

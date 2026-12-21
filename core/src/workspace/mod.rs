@@ -1,3 +1,5 @@
+pub mod delete;
+pub mod folder;
 pub mod files;
 pub mod repo_sync;
 pub mod storage;
@@ -14,8 +16,44 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::Command};
 use tokio_stream::StreamExt;
 
-/// Reserved workspace ID for sessions that start in the workspace root itself.
+/// Reserved workspace ID a client sends for "a chat with no project". It used to mean
+/// the workspace root itself, which handed every folderless thread the same `/code`
+/// as its workspace — and, through the edit boundary, write access to every project
+/// and grant under a pill that said "Project only". Build 70 keeps the spelling so an
+/// older Mac can't mint another root thread, but a plain start now allocates the
+/// thread its own directory under `CHATS`. Nothing registers the root any more;
+/// sessions that already live there keep their unregistered legacy record, because
+/// silently moving them would strand files nobody can attribute.
 pub const ROOT: &str = "root";
+
+/// The same request, spelled for what it now is. New clients send this.
+pub const CHAT: &str = "chat";
+
+/// Where folderless chats live: `<root>/.chats/<session-id>`. Hidden on purpose.
+/// Project creation refuses names starting with a dot, so no project can claim the
+/// parent or collide with a chat; the loose-file list skips hidden entries, so chats
+/// never show up as somebody's stray files; project delete already refuses hidden
+/// and nested folders, so a chat can't be taken as a project; and the disk guard
+/// checks every registered workspace, chats included, because a chat is a real
+/// registered workspace rather than a special case. The [Zendo] Samba share vetoes
+/// `grants`, `.env*`, `.cloudroom`, `.warroom` and the copy-status files — `.chats`
+/// isn't vetoed, so Paul can still reach a chat's files from Finder if he shows
+/// hidden files, which is the honest behaviour for files that are his.
+pub const CHATS: &str = ".chats";
+
+/// A chat workspace's ID prefix. The session ID itself can run to 67 characters and
+/// workspace IDs stop at 64, so the ID is a digest of the session; the path keeps
+/// the readable session ID, which is what support and fixtures actually need.
+const CHAT_ID: &str = "chat_";
+
+/// Every spelling a client has used for "no project": the old root shortcut, the
+/// new word for it, and the personal project's workspace ID, which an older app's
+/// Teleport to Cloud sent and which put every personal thread in one shared
+/// `/code/Personal`. All three allocate the thread's own folder now, so an older
+/// Mac can't recreate either shared shape.
+pub fn folderless(id: &str) -> bool {
+    id == ROOT || id == CHAT || id == "bb_proj_personal"
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Workspace {
@@ -130,6 +168,23 @@ impl Workspaces {
         }) {
             return Err(io::Error::other("Invalid workspace path"));
         }
+        if workspace.parent.is_none() && workspace.path.parent() == Some(self.root.join(CHATS).as_path()) {
+            // One narrow shape, not a general nesting rule: a chat ID, directly
+            // under the hidden chat parent, named like a session.
+            let named = workspace
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
+                    !n.is_empty()
+                        && n.len() <= 80
+                        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                });
+            if !workspace.id.starts_with(CHAT_ID) || !named {
+                return Err(io::Error::other("Invalid chat workspace"));
+            }
+            return Ok(());
+        }
         if let Some(parent) = &workspace.parent {
             valid_id(parent)?;
             if parent == &workspace.id {
@@ -197,13 +252,81 @@ impl Workspaces {
         Ok(result.into_values().collect())
     }
 
-    pub fn resolve(&self, id: &str, name: Option<&str>) -> io::Result<Workspace> {
+    /// What shape a workspace is, for anything that has to tell the user the truth
+    /// about it: an old thread still rooted in the whole workspace root, a chat with
+    /// its own directory, or an ordinary project folder (the configured default
+    /// repository counts as the last — it is a real folder, not the root).
+    pub fn shape(&self, workspace: &Workspace) -> &'static str {
+        if workspace.path == self.root {
+            "root"
+        } else if workspace.path.parent() == Some(self.root.join(CHATS).as_path()) {
+            "chat"
+        } else {
+            "project"
+        }
+    }
+
+    pub fn is_chat(&self, workspace: &Workspace) -> bool {
+        self.shape(workspace) == "chat"
+    }
+
+    /// The directory a folderless cloud chat gets, registered like any other
+    /// workspace so the disk guard, attachments and the edit boundary all treat it
+    /// as one. Deterministic in the session ID: a retried start finds the same
+    /// directory, and a registry record that disagrees is refused rather than
+    /// quietly adopted.
+    pub fn chat(&self, session: &str) -> io::Result<Workspace> {
+        if session.is_empty()
+            || session.len() > 80
+            || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(io::Error::other("Invalid session for a chat workspace"));
+        }
+        let id = format!("{CHAT_ID}{}", &crate::fs::sha256_hex(session.as_bytes())[..32]);
+        let workspace = Workspace {
+            id: id.clone(),
+            path: self.root.join(CHATS).join(session),
+            parent: None,
+        };
+        let _guard = self.allocation.lock().unwrap();
+        if let Some(registered) = self.get(&id)? {
+            if registered.path != workspace.path {
+                return Err(io::Error::other("Chat workspace identity mismatch"));
+            }
+            return Ok(registered);
+        }
+        self.validate(&workspace)?;
+        self.register(&workspace)?;
+        Ok(workspace)
+    }
+
+    fn register(&self, workspace: &Workspace) -> io::Result<()> {
+        let id = &workspace.id;
+        let temporary = self.registry.join(format!("{id}.tmp"));
+        fs::write(&temporary, serde_json::to_vec(workspace)?)?;
+        fs::File::open(&temporary)?.sync_all()?;
+        fs::rename(temporary, self.registry.join(format!("{id}.json")))?;
+        fs::File::open(&self.registry)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Where `resolve` would put this workspace, without registering or creating
+    /// anything. The Add a folder dialog shows the real path as the name is typed,
+    /// collision suffix included, and a preview that guessed differently from the
+    /// allocation would be worse than no preview at all.
+    pub fn plan(&self, id: &str, name: Option<&str>) -> io::Result<Workspace> {
         valid_id(id)?;
         let name = name.unwrap_or(id);
         valid_name(name)?;
-        let _guard = self.allocation.lock().unwrap();
         if let Some(workspace) = self.get(id)? {
             return Ok(workspace);
+        }
+        if folderless(id) || id == "legacy" || id.starts_with(CHAT_ID) {
+            // The root, the legacy record and chat IDs aren't projects anybody may
+            // register by naming them. A chat comes from `chat()`, the root comes
+            // from nowhere any more, and an unregistered chat ID is a forgery or a
+            // stale record rather than a folder waiting to be made.
+            return Err(io::Error::other("That workspace ID isn't a project"));
         }
         let occupied = self.list()?;
         let unavailable = |path: &PathBuf| {
@@ -216,16 +339,18 @@ impl Workspaces {
         if unavailable(&path) {
             return Err(io::Error::other("Workspace destination is occupied"));
         }
-        let workspace = Workspace {
-            id: id.to_owned(),
-            path,
-            parent: None,
-        };
-        let temporary = self.registry.join(format!("{id}.tmp"));
-        fs::write(&temporary, serde_json::to_vec(&workspace)?)?;
-        fs::File::open(&temporary)?.sync_all()?;
-        fs::rename(temporary, self.registry.join(format!("{id}.json")))?;
-        fs::File::open(&self.registry)?.sync_all()?;
+        Ok(Workspace { id: id.to_owned(), path, parent: None })
+    }
+
+    pub fn resolve(&self, id: &str, name: Option<&str>) -> io::Result<Workspace> {
+        valid_id(id)?;
+        valid_name(name.unwrap_or(id))?;
+        let _guard = self.allocation.lock().unwrap();
+        if let Some(workspace) = self.get(id)? {
+            return Ok(workspace);
+        }
+        let workspace = self.plan(id, name)?;
+        self.register(&workspace)?;
         Ok(workspace)
     }
 
@@ -244,6 +369,27 @@ impl Workspaces {
             self.renamed(&workspace.path)
                 .unwrap_or_else(|| workspace.path.clone())
         };
+        // Build 70 broke starting a new chat without a line of this
+        // code being wrong: the deploy fixture ran as root, raced the
+        // Core's own provisioning, and its `os.makedirs` created
+        // `/code/.chats` as root 0755. The fixture's chat then "worked"
+        // because the folder already existed, while the agent — who
+        // makes every chat folder, since `/code` is its — couldn't
+        // create a sibling in a directory it didn't own. Paul got a
+        // bare "Permission denied". The service now hands `.chats` to
+        // the agent before every start; this check is so the next
+        // root-made parent names itself instead of looking like a disk
+        // or symlink problem.
+        if self.is_chat(workspace) {
+            if let (Some(policy), Ok(info)) = (&self.policy, fs::symlink_metadata(self.root.join(CHATS))) {
+                if info.uid() != policy.agent_uid {
+                    return Err(io::Error::other(format!(
+                        "{} belongs to uid {} rather than the agent (uid {}), so the agent can't make chat folders in it; something running as another account created it, and restarting the Core service hands it back",
+                        self.root.join(CHATS).display(), info.uid(), policy.agent_uid
+                    )));
+                }
+            }
+        }
         let mut command = Command::new("python3");
         command
             .env_clear()
@@ -311,36 +457,14 @@ impl Workspaces {
     }
 
     pub async fn checkout(&self, workspace: &Workspace) -> io::Result<serde_json::Value> {
-        let git = async |args: &[&str]| -> io::Result<Option<String>> {
-            let mut command = Command::new("git");
-            command
-                .env_clear()
-                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-                .current_dir(&workspace.path)
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            if let Some(policy) = &self.policy {
-                crate::runtime::linux::as_agent(
-                    &mut command,
-                    policy.agent_uid,
-                    policy.agent_gid,
-                    None,
-                    true,
-                )?;
-            }
-            let output =
-                tokio::time::timeout(std::time::Duration::from_secs(2), command.output()).await??;
-            Ok(output
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .filter(|v| !v.is_empty()))
-        };
-        let branch = git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
-        let head = git(&["rev-parse", "--verify", "HEAD"]).await?;
-        Ok(serde_json::json!({"path":workspace.path,"branch":branch,"head":head}))
+        // Build 72 removed Zendo's git feature, so this report never
+        // runs git at all. That also closes the whole failure class
+        // build 71 patched: a checker's deleted copy, a folder with no
+        // repo, and a repo a bot cloned all report the same identity,
+        // because identity was always the question and branch never
+        // was. Branch and head stay in the shape, null, so an older
+        // Mac app still parses the answer.
+        Ok(serde_json::json!({"path":workspace.path,"branch":null,"head":null,"shape":self.shape(workspace),"workspace_id":workspace.id}))
     }
 
     pub async fn install_transfer(
@@ -604,10 +728,10 @@ pub fn valid_id(id: &str) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fixture(name: &str) -> (PathBuf, Workspaces) {
+    pub(crate) fn fixture(name: &str) -> (PathBuf, Workspaces) {
         let base = std::env::temp_dir().join(format!("cloudroom-{name}-{}", std::process::id()));
         let (root, registry) = (base.join("code"), base.join("workspaces"));
         fs::create_dir_all(&root).unwrap();
@@ -679,6 +803,7 @@ mod tests {
             rpc_timeout: std::time::Duration::from_secs(30),
             diagnostic_upload: std::time::Duration::from_secs(1),
             previous_exit_wait: std::time::Duration::ZERO,
+            boundary: None,
         };
         let guard = storage::Guard::new(&config).unwrap();
         let body = Body::from("attachment");
@@ -690,6 +815,112 @@ mod tests {
                 .exists()
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+
+    #[test]
+    fn chats_get_their_own_registered_folder_and_the_root_is_not_registrable() {
+        let (base, workspaces) = fixture("chats");
+        let root = workspaces.root().to_path_buf();
+        let chat = workspaces.chat("cr_session_123").unwrap();
+        assert_eq!(chat.path, root.join(".chats/cr_session_123"));
+        assert!(chat.id.starts_with("chat_") && chat.id.len() <= 64);
+        assert_eq!(workspaces.chat("cr_session_123").unwrap().id, chat.id, "a retried start finds the same folder");
+        assert_eq!(workspaces.shape(&chat), "chat");
+        assert!(workspaces.project_folder(&chat.id).is_err(), "project delete can't take a chat");
+        // Every spelling that used to mean a shared folder, plus the legacy
+        // record and an invented chat ID, is refused by both project paths.
+        for id in ["root", "chat", "bb_proj_personal", "legacy", "chat_forged"] {
+            assert!(workspaces.plan(id, Some("Personal")).is_err(), "plan {id}");
+            assert!(workspaces.resolve(id, Some("Personal")).is_err(), "resolve {id}");
+        }
+        // A hand-written registry record can't smuggle the root back in either.
+        fs::write(
+            base.join("workspaces/bb_root.json"),
+            serde_json::to_vec(&Workspace { id: "bb_root".into(), path: root.clone(), parent: None }).unwrap(),
+        ).unwrap();
+        assert!(workspaces.get("bb_root").is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn the_core_makes_the_chats_parent_itself_and_names_a_foreign_one() {
+        let (base, mut workspaces) = fixture("chats-parent");
+        let root = workspaces.root().to_path_buf();
+        // Nothing pre-creates anything here. That's the whole point:
+        // build 70's warroom fixture created the chat folder as root
+        // before the Core got there, which both caused the outage and
+        // hid it.
+        let chat = workspaces.chat("cr_first").unwrap();
+        workspaces.ensure_directory(&chat).await.unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [root.join(".chats"), chat.path.clone()] {
+            assert!(dir.is_dir(), "{dir:?}");
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "{dir:?}");
+        }
+        // A parent belonging to somebody else — root, in production —
+        // fails with the folder and both accounts named, not a bare
+        // permission error from the mkdir helper.
+        workspaces.policy = Some(storage::Policy {
+            agent_uid: 999_999,
+            agent_gid: 999_999,
+            cache_dir: base.clone(),
+            cgroup_root: None,
+            agent_sudo: false,
+            warning_bytes: 5_000_000_000,
+            pause_bytes: 2_000_000_000,
+            resume_bytes: 2_500_000_000,
+        });
+        let second = workspaces.chat("cr_second").unwrap();
+        let error = workspaces.ensure_directory(&second).await.unwrap_err().to_string();
+        assert!(error.contains(".chats belongs to uid"), "{error}");
+        assert!(error.contains("999999"), "{error}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn a_gone_folder_still_reports_its_identity() {
+        let (base, workspaces) = fixture("gone-checkout");
+        // A check copy's shape: registered, filed under nothing the
+        // Mac knows, and deleted when the run ended. The report has
+        // to name it anyway, or the Mac can't tell it from the
+        // project's own folder and offers it sync.
+        let gone = Workspace {
+            id: "at-check-deadbeef".into(),
+            path: workspaces.root().join("at-check-deadbeef"),
+            parent: None,
+        };
+        let report = workspaces.checkout(&gone).await.unwrap();
+        assert_eq!(report["workspace_id"], "at-check-deadbeef");
+        assert_eq!(report["shape"], "project");
+        assert!(report["branch"].is_null() && report["head"].is_null());
+        // Build 72: a live folder reports the same way, git or no git.
+        // A broken .git is the sharp case -- anything that still ran
+        // git here would fail or hang on it.
+        let live = Workspace {
+            id: "bb_live".into(),
+            path: workspaces.root().join("Live"),
+            parent: None,
+        };
+        fs::create_dir_all(live.path.join(".git")).unwrap();
+        fs::write(live.path.join(".git/HEAD"), "not a real head").unwrap();
+        let report = workspaces.checkout(&live).await.unwrap();
+        assert_eq!(report["workspace_id"], "bb_live");
+        assert!(report["branch"].is_null() && report["head"].is_null());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_collision_plan_shows_the_folder_allocation_will_make() {
+        let (base, workspaces) = fixture("collision");
+        let root = workspaces.root().to_path_buf();
+        fs::create_dir_all(root.join("Shop")).unwrap();
+        let plan = workspaces.plan("bb_proj_new", Some("Shop")).unwrap();
+        assert_eq!(plan.path, root.join("Shop-bb_proj_new"));
+        assert!(!plan.path.exists(), "planning registers and creates nothing");
+        assert!(workspaces.get("bb_proj_new").unwrap().is_none());
+        assert_eq!(workspaces.resolve("bb_proj_new", Some("Shop")).unwrap().path, plan.path);
+        let _ = fs::remove_dir_all(base);
     }
 
     #[tokio::test]

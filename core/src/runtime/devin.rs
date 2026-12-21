@@ -54,7 +54,7 @@ pub(super) async fn start(handle: &Handle) -> io::Result<String> {
     if !handle.profile.home.join("credentials.toml").is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Devin is signed out in Cloud. Sign in with `devin auth login` on your Mac; Cloudroom copies that login to Cloud.",
+            "Devin is signed out in Cloud. Sign in with `devin auth login` on your Mac; Zendo copies that login to Cloud.",
         ));
     }
     let (id, session) = cursor::open(handle, "Devin").await?;

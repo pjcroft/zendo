@@ -110,7 +110,10 @@ export async function importPiLogin(deps: Deps): Promise<void> {
 export async function macPiSetup(deps: Deps): Promise<{ providers: Record<string, unknown>; packages: unknown[] } | null> {
   const { stdout } = await promisify(execFile)(CLOUDROOM_PYTHON_PATH, ["-B", "-E", "-s", script, "pi-setup", folder(deps)], { timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true });
   const setup = z.object({ providers: z.record(z.string(), z.unknown()), packages: z.array(z.unknown()) }).parse(JSON.parse(stdout));
-  delete setup.providers.uncensored; // The sandbox writes its own (ADR 20261206-131201).
+  // Build 65 deleted that provider, but an older build may have left its
+  // Pi config -- upstream base URL and all -- in this Mac's Pi setup.
+  // Copying it to a sandbox would put the endpoint back to work.
+  delete setup.providers.uncensored;
   return Object.keys(setup.providers).length || setup.packages.length ? setup : null;
 }
 

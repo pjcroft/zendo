@@ -457,9 +457,9 @@ function PluginSearchResults({
     <>
       <div className="space-y-5" data-testid="plugin-list">
         {results.cloudroom.length > 0 ? (
-          <section aria-label="Cloudroom" className="space-y-1">
+          <section aria-label="Zendo" className="space-y-1">
             <h2 className="px-3 pb-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Cloudroom{" "}
+              Zendo{" "}
               <span className="font-normal text-subtle-foreground">
                 {results.cloudroom.length}
               </span>
@@ -487,7 +487,7 @@ function PluginSearchResults({
             <FoldButton
               label="Third-party compatible"
               count={results.thirdParty.length}
-              note="Not tested with Cloudroom"
+              note="Not tested with Zendo"
               open={thirdPartyOpen}
               onToggle={() =>
                 setThirdPartyToggle({ key: resetKey, open: !thirdPartyOpen })
@@ -687,15 +687,15 @@ function CloudroomPlugins({
   const [setUpdateTargetId, updateDialog] = useUpdateDialog(rows);
   if (rows.length === 0) return null;
   return (
-    <section aria-label="Cloudroom plugins" className="@container space-y-2">
+    <section aria-label="Zendo plugins" className="@container space-y-2">
       <div className="px-1">
         <h2 className="text-sm font-medium text-foreground">
-          Cloudroom plugins{" "}
+          Zendo plugins{" "}
           <span className="font-normal text-subtle-foreground">
             {rows.length}
           </span>
         </h2>
-        <p className="text-xs text-muted-foreground">Built for Cloudroom.</p>
+        <p className="text-xs text-muted-foreground">Built for Zendo.</p>
       </div>
       <PluginsFeatured
         rows={rows}
@@ -760,7 +760,7 @@ function ThirdPartyPlugins({
       <FoldButton
         label="Third-party compatible"
         count={groups.reduce((sum, group) => sum + group.rows.length, 0)}
-        note="Not tested with Cloudroom"
+        note="Not tested with Zendo"
         open={open}
         onToggle={() => onOpenChange(!open)}
       />
@@ -983,11 +983,11 @@ function BuiltInPluginsSection({
   const [setUpdateTargetId, updateDialog] = useUpdateDialog(rows);
   return (
     <section
-      aria-label="Built into Cloudroom"
+      aria-label="Built into Zendo"
       className="@container border-t border-border/60 pt-4"
     >
       <FoldButton
-        label="Built into Cloudroom"
+        label="Built into Zendo"
         count={rows.length}
         note="Always on"
         open={open}

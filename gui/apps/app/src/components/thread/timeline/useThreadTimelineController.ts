@@ -64,6 +64,7 @@ export interface UseThreadTimelineControllerResult {
   loadOlderTimelineRows: () => Promise<void>;
   pendingTodos: ThreadTimelineResponse["pendingTodos"];
   timelineError: Error | null;
+  retryTimeline: () => void;
   timelineLoading: boolean;
   timelineRows: TimelineRow[];
 }
@@ -266,14 +267,22 @@ export function useThreadTimelineController({
     isLoadingError: latestTimelineQuery.isLoadingError,
     isRecoverableLoadingError: isTransientReadError(latestTimelineQuery.error),
   });
+  // Build 56: "unavailable" outranks fetching. The old order let a fetch
+  // that never settled hold the skeleton forever, because isFetching
+  // stayed true and the error was suppressed while loading.
   const timelineLoading =
-    latestTimelineQuery.isLoading ||
-    (timelineQueryState.status === "loading" && timelineRows.length === 0) ||
-    (latestTimelineQuery.isFetching && timelineRows.length === 0);
+    timelineQueryState.status !== "unavailable" &&
+    (latestTimelineQuery.isLoading ||
+      (timelineQueryState.status === "loading" && timelineRows.length === 0) ||
+      (latestTimelineQuery.isFetching && timelineRows.length === 0));
   const timelineError =
-    timelineLoading || timelineQueryState.status !== "unavailable"
+    timelineQueryState.status !== "unavailable"
       ? null
-      : latestTimelineQuery.error;
+      : (latestTimelineQuery.error ??
+        new Error("The timeline didn't load in time."));
+  const retryTimeline = useCallback(() => {
+    void refetchLatestTimeline();
+  }, [refetchLatestTimeline]);
 
   return {
     activePromptMode: latestTimeline?.activePromptMode ?? null,
@@ -289,6 +298,7 @@ export function useThreadTimelineController({
     loadOlderTimelineRows,
     pendingTodos: latestTimeline?.pendingTodos ?? null,
     timelineError,
+    retryTimeline,
     timelineLoading,
     timelineRows,
   };

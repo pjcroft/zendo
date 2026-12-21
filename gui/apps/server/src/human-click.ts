@@ -476,11 +476,13 @@ export function installHumanClick(
         deps.callerProofs.isInternal(context.req.header(CALLER_TOKEN_HEADER)));
     context.set(HUMAN_CLICK_CONTEXT_KEY, human);
     // Mac and Thread access and interaction responses check for themselves: only raising either access or answering an app-only card needs a click.
+    // A boundary change checks for itself too, and isn't offered as an approval card: the pill is where a person decides it.
     if (
       human ||
       action === null ||
       action === "mac-access" ||
       action === "thread-access" ||
+      action === "thread-boundary" ||
       action === "interaction-respond"
     )
       return next();

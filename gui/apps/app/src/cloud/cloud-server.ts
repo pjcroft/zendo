@@ -91,7 +91,7 @@ const BUSY_RECHECK_MS = 10_000;
 const RETRY_HISTORY_MS = 10_000;
 const AUTO_RETRIES = 3;
 const REQUEST_ID = /^[a-zA-Z0-9_-]{1,64}$/;
-const NEEDS_MAC = `This needs your ${COMPUTER} for now. Open Cloudroom on your ${COMPUTER} and try again.`;
+const NEEDS_MAC = `This needs your ${COMPUTER} for now. Open Zendo on your ${COMPUTER} and try again.`;
 
 const FALLBACK_CLOUD_PROVIDERS = [
   ["claude-code", "Claude Code"], ["codex", "Codex"], ["acp-antigravity", "Antigravity"],
@@ -751,7 +751,7 @@ class CloudServer {
               message:
                 failure instanceof Error
                   ? failure.message
-                  : "Cloudroom is unreachable.",
+                  : "Zendo is unreachable.",
             },
             503,
           );
@@ -1311,13 +1311,19 @@ class CloudServer {
   }
 
   private async systemProviders(url: URL): Promise<unknown[]> {
+    // A saved snapshot from an older build can still name providers this
+    // build doesn't have (build 65 deleted upstream's paid one). Never
+    // serve one back: the picker would offer a tab with nothing behind it.
+    const current = (list: unknown[]) =>
+      list.filter((p) => object(p).id !== "uncensored");
     const exact = await this.savedArray(url.pathname + url.search);
-    if (exact) return exact;
+    if (exact) return current(exact);
     if (url.searchParams.get("capability") === "usage") return [];
     const providerId = url.searchParams.get("providerId");
-    const list =
+    const list = current(
       (url.search ? await this.savedArray(url.pathname) : null) ??
-      FALLBACK_CLOUD_PROVIDERS;
+        FALLBACK_CLOUD_PROVIDERS,
+    );
     return providerId
       ? list.filter((p) => object(p).id === providerId)
       : list;
@@ -1326,17 +1332,24 @@ class CloudServer {
   private catalog?: { at: number; value: Promise<CloudModels> };
 
   private async systemExecutionOptions(url: URL): Promise<Json> {
-    const providerId = url.searchParams.get("providerId");
-    const saved = await this.saved(url.pathname + url.search) ??
-      (providerId && url.searchParams.has("projectId")
-        ? await this.saved(`${url.pathname}?providerId=${encodeURIComponent(providerId)}`)
-        : null);
-    const providers = Array.isArray(saved?.providers) ? saved.providers :
-      (await this.savedArray("/api/v1/system/providers")) ?? FALLBACK_CLOUD_PROVIDERS;
-    const defaultProvider = object(providers.find(p => object(p).id !== "uncensored")).id;
+    const requested = url.searchParams.get("providerId");
+    // A stale saved pick for the provider build 65 deleted isn't a
+    // request this build can answer, and its saved models must not be
+    // served under another provider's name. It reads as no pick at all.
+    const providerId = requested === "uncensored" ? null : requested;
+    const saved = providerId === requested
+      ? await this.saved(url.pathname + url.search) ??
+        (providerId && url.searchParams.has("projectId")
+          ? await this.saved(`${url.pathname}?providerId=${encodeURIComponent(providerId)}`)
+          : null)
+      : null;
+    const providers = (Array.isArray(saved?.providers) ? saved.providers :
+      (await this.savedArray("/api/v1/system/providers")) ?? FALLBACK_CLOUD_PROVIDERS)
+      .filter((p: unknown) => object(p).id !== "uncensored");
+    const defaultProvider = object(providers[0]).id;
     const provider = providerId || (typeof defaultProvider === "string" ? defaultProvider : "claude-code");
     const harness = provider === "acp-antigravity" ? "antigravity" : provider;
-    const options = saved ?? { providers, permissionCeiling: "full", selectedOnlyModels: [], modelLoadError: null };
+    const options = saved ? { ...saved, providers } : { providers, permissionCeiling: "full", selectedOnlyModels: [], modelLoadError: null };
     if (!["codex", "claude-code", "antigravity"].includes(harness)) return { models: [], ...options };
     if (!this.catalog || Date.now() - this.catalog.at >= 60_000) {
       this.catalog = { at: Date.now(), value: cloudApi.models().catch(() => ({})) };

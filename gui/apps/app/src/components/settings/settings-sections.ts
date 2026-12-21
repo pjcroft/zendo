@@ -9,8 +9,6 @@ import type { PluginSettingsEntry } from "./plugin-settings-entries";
 export const SETTINGS_NAV_SECTIONS = [
   { icon: "UserRound", id: "account", label: "Account" },
   { icon: "ChartColumn", id: "analytics", label: "Analytics" },
-  { icon: "Star", id: "leaderboard", label: "Leaderboard" },
-  { icon: "Link", id: "referrals", label: "Referrals" },
   { icon: "Settings", id: "general", label: "General" },
   { icon: "Star", id: "defaults", label: "Defaults" },
   { icon: "SlidersHorizontal", id: "limits", label: "Limits" },
@@ -18,6 +16,7 @@ export const SETTINGS_NAV_SECTIONS = [
   { icon: "Clock", id: "auto-delete", label: "Auto-delete" },
   { icon: "MessageSquare", id: "thread-access", label: "Thread access" },
   { icon: "Bot", id: "providers", label: "Harness" },
+  { icon: "Bot", id: "openrouter-models", label: "OpenRouter models" },
   { icon: "Download", id: "import", label: "Import chats" },
   { icon: "FolderOpen", id: "export", label: "Export chats" },
   { icon: "Palette", id: "appearance", label: "Appearance" },
@@ -85,11 +84,20 @@ const plugin = (id: string, label: string): SettingsGroupMember =>
   ({ kind: "plugin", id, label });
 
 export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
+  // War Room tweak #13: this group is just Analytics now. Paul (2026-12-13):
+  // of the old Account / Analytics / Leaderboard / Referrals tabs, only
+  // Analytics earns its keep, and the left-nav entry is renamed to match.
+  // Build 65 went further: the leaderboard and referrals pages are deleted
+  // outright, ids and all, so even a direct route can't reach them. The
+  // "account" id stays for the signed-in menu's link. The load-bearing piece of
+  // the old Account tab — the "Connect your own Core" form — moved to the
+  // bottom of the Analytics page (CoreConnectionSettingsSection).
+  // Restore by putting the group back to icon "UserRound", id "account",
   {
-    icon: "UserRound",
-    id: "account",
-    label: "Account",
-    members: [section("account"), section("analytics"), section("leaderboard"), section("referrals")],
+    icon: "ChartColumn",
+    id: "analytics",
+    label: "Analytics",
+    members: [section("analytics")],
   },
   {
     icon: "Settings",
@@ -111,6 +119,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     members: [
       plugin("accounts", "Accounts"),
       section("providers"),
+      section("openrouter-models"),
       section("defaults"),
       section("limits"),
     ],
@@ -123,21 +132,28 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
       plugin("custom-instructions", "Custom instructions"),
       section("system-prompt"),
       section("feature-prompts"),
-      plugin("cloudroom-guide", "Cloudroom guide"),
+      plugin("cloudroom-guide", "Zendo guide"),
     ],
   },
   {
     icon: "Cloud",
     id: "cloud",
     label: "Cloud",
-    members: [section("cloud-environment"), plugin("repo-sync", "RepoSync"), section("auto-delete"), section("thread-access")],
+    // War Room tweak #3: the "cloud-environment" page (Cloudroom's hosted
+    // cloud environment) is hidden — Paul runs only his own core. Restore
+    // by adding section("cloud-environment") back at the head of members.
+    // Build 72 removed Zendo's git feature, RepoSync included.
+    members: [section("auto-delete"), section("thread-access")],
   },
-  {
-    icon: "Laptop",
-    id: "machines",
-    label: "Machines",
-    members: [section("machines"), plugin("connect", "Cloudroom Connect")],
-  },
+  // War Room tweak #11: the whole "Machines" nav group is gone. Tweak #3
+  // removed only section("machines") and left this group alive with the
+  // Cloudroom Connect plugin as its sole member — so the group kept
+  // rendering and opened the Connect page (Paul's 2026-12-12 screenshot).
+  // The connect plugin is retired in Tweak #11 (builtin-registry.ts), and
+  // the group goes with it. The "machines" section id stays in
+  // SETTINGS_NAV_SECTIONS: its page remains reachable by direct route
+  // only, as since Tweak #3. Restore by re-adding the group here with
+  // members [section("machines"), plugin("connect", "Cloudroom Connect")].
   {
     icon: "FolderGit",
     id: "projects",

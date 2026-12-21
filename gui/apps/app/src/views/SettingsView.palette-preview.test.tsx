@@ -42,6 +42,7 @@ function renderSection({ compact = false } = {}) {
       onAppearanceThemePreview={onAppearanceThemePreview}
       onCreatePalette={vi.fn()}
       onFaviconColorChange={vi.fn()}
+      onFontChange={vi.fn()}
       onThemePreferenceChange={vi.fn()}
       themePreference="system"
     />,
@@ -74,6 +75,10 @@ describe("palette hover preview", () => {
       "solarized",
       "gruvbox",
       "catppuccin",
+      "tokyo-neon",
+      "catppuccin-macchiato",
+      "gothic-noir",
+      "oxblood",
       "mine",
       "plugin:pack:ocean",
     ]);

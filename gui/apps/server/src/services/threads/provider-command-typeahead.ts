@@ -23,13 +23,6 @@ const BUILT_IN_PROVIDER_COMMANDS: ProviderCommand[] = [
     argumentHint: null,
   },
   {
-    name: "teleport",
-    source: "command",
-    origin: "builtin",
-    description: "Move this thread between Local and Cloud",
-    argumentHint: null,
-  },
-  {
     name: "context",
     source: "command",
     origin: "builtin",
@@ -141,7 +134,6 @@ export function buildCommandListResponse(
     ...BUILT_IN_PROVIDER_COMMANDS.filter(
       (command) =>
         (command.name !== "compact" || args.includeBuiltinCompact) &&
-        (command.name !== "teleport" || args.includeBuiltinTeleport === true) &&
         (command.name !== "context" || args.includeBuiltinContext === true),
     ),
     ...sandbox.map(toProviderCommand),

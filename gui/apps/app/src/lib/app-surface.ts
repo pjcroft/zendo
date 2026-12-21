@@ -7,6 +7,7 @@ import {
 } from "@cloudroom/config/app-surface";
 import { COMPACT_VIEWPORT_QUERY } from "@cloudroom/shared-ui/hooks/use-compact-viewport";
 import { POINTER_COARSE_QUERY } from "@cloudroom/shared-ui/hooks/use-pointer-coarse";
+import { fetchWithRequestPolicy } from "./request-policy";
 
 export function getAppSurface(): RequestAppSurface {
   if (
@@ -40,5 +41,8 @@ export function fetchWithAppSurface(
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
 ): ReturnType<typeof fetch> {
-  return fetch(input, appSurfaceRequestInit(init));
+  // Build 56: every SDK and app-surface request carries its class's
+  // deadline and priority (lib/request-policy.ts). This is the one funnel
+  // both go through, which is why the policy lives here and not per query.
+  return fetchWithRequestPolicy(fetch, input, appSurfaceRequestInit(init));
 }

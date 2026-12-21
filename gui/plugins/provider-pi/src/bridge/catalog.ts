@@ -163,7 +163,7 @@ function piModelsFilePath(cwd: string, env: NodeJS.ProcessEnv): string {
   }
 }
 
-/** Optional sibling metadata file (`model-meta.json`) written by wrappers like provider-uncensored. */
+/** Optional sibling metadata file (`model-meta.json`) written by Pi-based wrappers. */
 function readModelMeta(modelsPath: string): PiModelMeta | undefined {
   try {
     const raw = JSON.parse(readFileSync(join(modelsPath, "..", "model-meta.json"), "utf8")) as {

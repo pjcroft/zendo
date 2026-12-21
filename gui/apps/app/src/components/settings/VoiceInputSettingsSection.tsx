@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Button } from "@cloudroom/shared-ui/button";
+import { Input } from "@cloudroom/shared-ui/input";
 import { COARSE_POINTER_ICON_SIZE_CLASS } from "@cloudroom/shared-ui/coarse-pointer-sizing";
 import {
   DropdownMenu,
@@ -22,6 +24,14 @@ import {
   useAudioInputDevicePreference,
   type PreferredAudioInputDeviceId,
 } from "@/lib/audio-input-device-preference";
+import {
+  DEFAULT_VOICE_TRANSCRIPTION_MODEL,
+  useVoiceTranscriptionEndpoint,
+  type VoiceTranscriptionEngine,
+} from "@/lib/voice-transcription-endpoint";
+import {
+  useGpuBoxWakeConfig,
+} from "@/lib/gpu-box-wake";
 import {
   SETTINGS_DROPDOWN_CONTENT_CLASS,
   SETTINGS_DROPDOWN_TRIGGER_CLASS,
@@ -219,16 +229,233 @@ export function VoiceInputSettingsSection() {
     useAudioInputDevices();
 
   return (
-    <VoiceInputSettingsSectionContent
-      devices={devices}
-      errorMessage={errorMessage}
-      isLoading={isLoading}
-      isSupported={isSupported}
-      onDeviceChange={setPreferredDeviceId}
-      onRefresh={(requestPermission) => {
-        void refresh({ requestPermission });
-      }}
-      preferredDeviceId={preferredDeviceId}
-    />
+    <>
+      <VoiceInputSettingsSectionContent
+        devices={devices}
+        errorMessage={errorMessage}
+        isLoading={isLoading}
+        isSupported={isSupported}
+        onDeviceChange={setPreferredDeviceId}
+        onRefresh={(requestPermission) => {
+          void refresh({ requestPermission });
+        }}
+        preferredDeviceId={preferredDeviceId}
+      />
+      <TranscriptionServiceSection />
+      <GpuBoxWakeServiceSection />
+    </>
+  );
+}
+
+// War Room tweaks #4 + #10: the transcription engine choice. "This Mac"
+// is the bundled on-device Whisper engine (tweak #10); "Custom endpoint"
+// is Paul's own OpenAI-compatible server (Speaches on gpu-box, tweak #4);
+// "Built-in (account)" is the upstream Core path, account-gated. See
+// lib/voice-transcription-endpoint.ts.
+const TRANSCRIPTION_ENGINE_OPTIONS: readonly {
+  engine: VoiceTranscriptionEngine;
+  label: string;
+  description: string;
+}[] = [
+  {
+    engine: "local",
+    label: "This Mac (built-in)",
+    description:
+      "Recordings are transcribed on this Mac by the bundled Whisper engine. Nothing leaves the machine and it works offline — gpu-box can stay asleep.",
+  },
+  {
+    engine: "endpoint",
+    label: "Custom endpoint",
+    description:
+      "Recordings are sent to your own transcription server and the text is put in the composer. The server lives on gpu-box, which sleeps when idle — when it has dozed off, Zendo wakes it via the wake service below and retries the recording.",
+  },
+  {
+    engine: "core",
+    label: "Built-in (account)",
+    description:
+      "Uses the built-in transcription, which needs a Cloudroom account or a Codex connection.",
+  },
+];
+
+export function TranscriptionServiceSection() {
+  const [config, setConfig] = useVoiceTranscriptionEndpoint();
+  const [engine, setEngine] = useState(config.engine);
+  const [endpoint, setEndpoint] = useState(config.endpoint);
+  const [model, setModel] = useState(config.model);
+  const dirty =
+    engine !== config.engine ||
+    endpoint !== config.endpoint ||
+    model !== config.model;
+  const selectedEngine =
+    TRANSCRIPTION_ENGINE_OPTIONS.find((option) => option.engine === engine) ??
+    TRANSCRIPTION_ENGINE_OPTIONS[0];
+
+  return (
+    <SettingsSection
+      title="Transcription service"
+      description="Choose how voice recordings are turned into text."
+    >
+      <div className="space-y-4">
+        <SettingsWithControl
+          label="Engine"
+          description={selectedEngine.description}
+        >
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                className={SETTINGS_DROPDOWN_TRIGGER_CLASS}
+                aria-label="Transcription engine"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon name="Mic" className="size-3.5 shrink-0" />
+                  <span className="min-w-0 truncate">
+                    {selectedEngine.label}
+                  </span>
+                </span>
+                <Icon
+                  name="ChevronDown"
+                  className="size-3.5 text-muted-foreground"
+                />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className={SETTINGS_DROPDOWN_CONTENT_CLASS}
+              mobileTitle="Transcription engine"
+            >
+              {TRANSCRIPTION_ENGINE_OPTIONS.map((option) => (
+                <DropdownMenuItem
+                  key={option.engine}
+                  onSelect={() => setEngine(option.engine)}
+                >
+                  <span className="min-w-0 truncate">{option.label}</span>
+                  <Icon
+                    name="Check"
+                    className={cn(
+                      "ml-auto",
+                      engine !== option.engine && "opacity-0",
+                      COARSE_POINTER_ICON_SIZE_CLASS,
+                    )}
+                  />
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </SettingsWithControl>
+        {engine === "endpoint" ? (
+          <>
+            <SettingsWithControl
+              label="Endpoint"
+              description="Base URL of an OpenAI-compatible speech API. Recordings are POSTed to its /audio/transcriptions."
+            >
+              <Input
+                aria-label="Transcription endpoint"
+                value={endpoint}
+                onChange={(event) => setEndpoint(event.target.value)}
+                placeholder="http://gpu-box.local:8000/v1"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-72"
+              />
+            </SettingsWithControl>
+            <SettingsWithControl
+              label="Model"
+              description="The Whisper model the server should run, in the server's own naming."
+            >
+              <Input
+                aria-label="Transcription model"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                placeholder={DEFAULT_VOICE_TRANSCRIPTION_MODEL}
+                autoComplete="off"
+                spellCheck={false}
+                className="w-72"
+              />
+            </SettingsWithControl>
+          </>
+        ) : null}
+        <div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!dirty}
+            onClick={() =>
+              setConfig({
+                engine,
+                endpoint: endpoint.trim(),
+                model: model.trim(),
+              })
+            }
+          >
+            Save
+          </Button>
+        </div>
+      </div>
+    </SettingsSection>
+  );
+}
+
+// War Room tweak #7: the wake service on the War Room server wakes
+// gpu-box (Wake-on-LAN) when Paul picks one of its models or dictates
+// while it sleeps. See lib/gpu-box-wake.ts. Clearing the service URL
+// disables wake-on-pick and the voice auto-wake.
+function GpuBoxWakeServiceSection() {
+  const [config, setConfig] = useGpuBoxWakeConfig();
+  const [serviceUrl, setServiceUrl] = useState(config.serviceUrl);
+  const [token, setToken] = useState(config.token);
+  const dirty = serviceUrl !== config.serviceUrl || token !== config.token;
+
+  return (
+    <SettingsSection
+      title="gpu-box wake service"
+      description="gpu-box sleeps when idle, but its models (Qwen in OpenCode, and the transcription server above) should just work when picked. This service runs on your Zendo server: Zendo asks it to send gpu-box's Wake-on-LAN packet and waits until the model servers answer before letting a message send. Clear the service URL to switch wake-on-pick off. For voice, the wake applies only when the transcription engine above is Custom endpoint — the built-in engine runs on this Mac and never wakes anything."
+    >
+      <div className="space-y-4">
+        <SettingsWithControl
+          label="Service URL"
+          description="Base URL of the wake service on the Zendo server."
+        >
+          <Input
+            aria-label="Wake service URL"
+            value={serviceUrl}
+            onChange={(event) => setServiceUrl(event.target.value)}
+            placeholder="http://your-server:9860"
+            autoComplete="off"
+            spellCheck={false}
+            className="w-72"
+          />
+        </SettingsWithControl>
+        <SettingsWithControl
+          label="Token"
+          description="Bearer token your wake service checks. Leave the URL blank and wake-on-pick stays off."
+        >
+          <Input
+            aria-label="Wake service token"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            className="w-72"
+          />
+        </SettingsWithControl>
+        <div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!dirty}
+            onClick={() =>
+              setConfig({
+                serviceUrl: serviceUrl.trim(),
+                token: token.trim(),
+              })
+            }
+          >
+            Save
+          </Button>
+        </div>
+      </div>
+    </SettingsSection>
   );
 }

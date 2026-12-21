@@ -8,13 +8,10 @@ import { expect, it, vi } from "vitest";
 import * as sync from "../../src/services/cloudroom/sync.js";
 import {
   listQueuedCommands,
-  reportQueuedCommandError,
-  reportQueuedCommandSuccess,
-  waitForQueuedCommand,
 } from "../helpers/commands.js";
 import { cloudroom } from "../../src/services/cloudroom/commands.js";
 import { appRequestId, installTag, readInstallTag } from "../../src/services/cloudroom/cloud-threads.js";
-import { binding, command, coreStates, saveBinding, saveCommandState, saveStatus, saveTeleportProgress, teleportProgress } from "../../src/services/cloudroom/store.js";
+import { binding, command, coreStates, saveBinding, saveCommandState, saveStatus } from "../../src/services/cloudroom/store.js";
 import {
   appendStartProgress,
   normalizeCloudProvider,
@@ -23,7 +20,6 @@ import {
 import { CloudroomClient, type SessionRecord } from "../../src/services/cloudroom/client.js";
 import { CloudRuntime } from "../../src/services/cloudroom/runtime.js";
 import { getLastThreadOutput, getOpenTurnWarning } from "../../src/services/threads/thread-data.js";
-import { teleports } from "../../src/services/cloudroom/teleport.js";
 import { readWrapped } from "../../src/services/system/wrapped.js";
 import { SandboxDirectory } from "../../src/services/cloudroom/sandboxes.js";
 import { createTestAppHarness } from "../helpers/test-app.js";
@@ -1465,6 +1461,51 @@ it("starts Cloud Claude with no level at the Mac catalog default, after a retry'
   }
 });
 
+it("a Cloud create retried after its response was lost returns the thread the first attempt made, with one session start (F1)", async () => {
+  const harness = await createTestAppHarness();
+  const { host } = seedHostSession(harness.deps);
+  const { project } = seedProjectWithSource(harness.deps, { hostId: host.id });
+  const service = cloudroom(harness.deps);
+  const starts: string[] = [];
+  const core = createServer(async (req, res) => {
+    let text = ""; for await (const chunk of req) text += chunk;
+    const body = text ? JSON.parse(text) : {};
+    const requestId = body.request_id as string | undefined;
+    if (req.url === "/v1/sessions" && requestId) starts.push(requestId);
+    res.writeHead(requestId ? 202 : 200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(req.url === "/v1/capabilities" ? { version: 1, repository: "/code/test", stop: true, resume: true, launch_settings: true, direct_workspaces: true, command_guard: true, harnesses: [{ id: "claude-code", model: "test-model", set_model: true, idle_set_model: true, models: [{ model: "test-model", reasoning_levels: ["low", "medium", "xhigh"] }] }] }
+      : requestId ? { session_id: "cr_retry_once", receipt: { request_id: requestId, command: req.url === "/v1/sessions" ? "start" : req.url?.endsWith("/model") ? "model" : "prompt", state: "accepted", input: {} }, saving: {} } : {}));
+  });
+  core.listen(0, "127.0.0.1"); await once(core, "listening");
+  const address = core.address();
+  if (!address || typeof address === "string") throw new Error("fixture did not listen");
+  try {
+    await service.configure({ url: `http://127.0.0.1:${address.port}`, token: "x".repeat(40), projectId: project.id });
+    const create = () => harness.app.request("/api/v1/threads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ executionTarget: "cloud", requestId: "lost-response", projectId: project.id, providerId: "claude-code", origin: "cli", model: "test-model", reasoningLevel: "medium", environment: { type: "project-default" }, input: [{ type: "text", text: "start", mentions: [] }] }) });
+    const first = await create();
+    expect(first.status).toBe(201);
+    const made = (await first.json()) as { id: string };
+    // The first attempt fully landed: its session start reached the Core and the binding saved it.
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    await vi.waitFor(() => expect(binding(harness.db, made.id)?.sessionId).toBe("cr_retry_once"));
+    // The response never reached the client, so the client retries the identical create (#37).
+    // The retry must come back with the thread the first attempt made — never a second one.
+    const retry = await create();
+    expect(retry.status).toBe(201);
+    expect(((await retry.json()) as { id: string }).id).toBe(made.id);
+    expect(harness.db.select().from(cloudroomThreads).where(eq(cloudroomThreads.startRequestId, "lost-response")).all()).toHaveLength(1);
+    expect(harness.db.select().from(threads).where(eq(threads.projectId, project.id)).all().filter((row) => row.executionTarget === "cloud")).toHaveLength(1);
+    // Give a second start every chance to appear; it must not.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(starts).toHaveLength(1);
+  } finally {
+    service.stop();
+    core.closeAllConnections();
+    await new Promise<void>((resolve) => core.close(() => resolve()));
+    await harness.cleanup();
+  }
+});
+
 it("skips live capabilities on cached Cloud model picks and rolls back via ?models=false on an older Core 404", async () => {
   const harness = await createTestAppHarness();
   const { host } = seedHostSession(harness.deps);
@@ -1694,8 +1735,11 @@ it("switches an older Cloud thread to the folder Core saved on its session, and 
 
 it.each([
   ["pi", "openrouter/test-model", "pi"],
-  ["pi", "uncensored/test-model", "uncensored"],
-  ["uncensored", undefined, "uncensored"],
+  // Build 65: a Pi session's model can't rename its harness, and the
+  // deleted provider's id normalizes to nothing so callers refuse it.
+  ["pi", "uncensored/test-model", "pi"],
+  ["uncensored", undefined, undefined],
+  ["something-new", undefined, undefined],
 ])(
   "normalizes Cloud provider %s with model %s to %s",
   (providerId, model, expected) => {
@@ -2027,137 +2071,6 @@ it.each(["codex", "pi"])("edits and cancels queued Cloud %s prompts, then steers
       expect(payload.attachments.map(part => part.kind)).toEqual(["image", "file"]);
       expect(payload.attachments.every(part => part.path.startsWith("/code/test/.cloudroom/attachments/"))).toBe(true);
     }
-  } finally {
-    service.stop(); core.closeAllConnections(); await new Promise<void>((resolve) => core.close(() => resolve())); await harness.cleanup();
-  }
-});
-
-it("shows Teleport the moment it starts, and never leaves a failed or interrupted check stuck", async () => {
-  const harness = await createTestAppHarness();
-  const { host } = seedHostSession(harness.deps);
-  const { project } = seedProjectWithSource(harness.deps, { hostId: host.id });
-  const environment = seedEnvironment(harness.deps, { hostId: host.id, projectId: project.id });
-  const thread = seedThread(harness.deps, { projectId: project.id, environmentId: environment.id });
-  seedThreadRuntimeState(harness.deps, { threadId: thread.id, environmentId: environment.id, providerThreadId: "native-1", model: "test-model" });
-  const service = cloudroom(harness.deps);
-  const heldChecks: ((body: unknown) => void)[] = [];
-  let passChecks = false;
-  const core = createServer(async (req, res) => {
-    const json = (body: unknown) => { res.writeHead(req.method === "POST" ? 202 : 200, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
-    if (req.url === "/v1/health") return json({});
-    if (req.url === "/v1/ready") return json({ ready: true });
-    if (req.url === "/v1/capabilities") return json({ version: 1, repository: "/test", stop: true, resume: true, launch_settings: true, teleport: true, harnesses: [{ id: "codex", model: "test-model" }] });
-    if (req.url === "/v1/teleports/check")
-      return passChecks ? json({ ok: true }) : void heldChecks.push(json);
-    res.writeHead(404); res.end();
-  });
-  core.listen(0, "127.0.0.1"); await once(core, "listening");
-  const address = core.address(); if (!address || typeof address === "string") throw new Error("fixture did not listen");
-  const api = (path: string, body?: unknown) => harness.app.request(`/api/v1${path}`, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const phase = async () => ((await (await api(`/threads/${thread.id}`)).json()) as { teleport?: { phase: string } }).teleport?.phase;
-  const hostCommand = (type: string) =>
-    waitForQueuedCommand(harness, ({ command }) => command.type === type);
-  // The host's answer to the saved-conversation size query.
-  const sizes = async (size = 1) =>
-    reportQueuedCommandSuccess(harness, await hostCommand("thread.teleport"), {
-      files: [
-        {
-          path: thread.id,
-          size,
-          sha256: "",
-          kind: "native",
-          executable: false,
-        },
-      ],
-    });
-  try {
-    await service.configure({ url: `http://127.0.0.1:${address.port}`, token: "x".repeat(40) });
-    const started = api(`/cloudroom/threads/${thread.id}/teleport`, { action: "start" });
-    await sizes();
-    await vi.waitFor(() => expect(heldChecks).toHaveLength(1));
-    expect(await phase()).toBe("checking");
-    teleports(harness.deps).recover();
-    expect(await phase()).toBe("checking");
-    expect((await api(`/cloudroom/threads/${thread.id}/teleport`, { action: "start" })).status).toBe(409);
-    heldChecks[0]!({ ok: false, code: "model_unavailable", error: "Cloud cannot run test-model." });
-    expect((await started).status).toBe(409);
-    expect(await phase()).toBe("cancelled");
-    expect(getThread(harness.db, thread.id)?.executionTarget).not.toBe("cloud");
-
-    saveTeleportProgress(harness.db, thread.id, { id: "interrupted", owner: thread.id, phase: "checking", completed: 0, total: 0 });
-    teleports(harness.deps).recover();
-    expect(await phase()).toBe("cancelled");
-
-    // Saved state that is gone pauses the transfer for good instead of crashing the server (#2046).
-    const gone = { id: "missing", owner: thread.id, completed: 0, total: 0 };
-    saveTeleportProgress(harness.db, thread.id, { ...gone, phase: "stopping" });
-    teleports(harness.deps).recover();
-    await vi.waitFor(async () => expect(await phase()).toBe("error"));
-    teleports(harness.deps).abandon(thread.id);
-    expect(await phase()).toBe("cancelled");
-
-    const stopped = api(`/cloudroom/threads/${thread.id}/teleport`, { action: "start" });
-    await sizes();
-    await vi.waitFor(() => expect(heldChecks).toHaveLength(2));
-    teleports(harness.deps).abandon(thread.id);
-    heldChecks[1]!({ ok: true });
-    const response = await stopped;
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ code: "teleport_interrupted", message: expect.stringContaining("stopped or archived") });
-
-    // A saved conversation over the host's limit is refused before anything stops (#2280).
-    for (const action of ["check", "start"]) {
-      const big = api(`/cloudroom/threads/${thread.id}/teleport`, { action });
-      await sizes(300 * 1024 * 1024);
-      expect(await (await big).json()).toMatchObject({
-        code: "teleport_history_size",
-        message: expect.stringContaining("at most 256 MB"),
-      });
-    }
-    // One the host still refuses after the stop ends like a Cancel: the thread works locally again and says why.
-    passChecks = true;
-    const late = api(`/cloudroom/threads/${thread.id}/teleport`, {
-      action: "start",
-    });
-    await sizes();
-    expect((await late).status).toBe(202);
-    const stop = await hostCommand("thread.stop");
-    await reportQueuedCommandSuccess(harness, stop, {
-      providerCheckpointId: null,
-    });
-    const capture = await hostCommand("thread.teleport");
-    await reportQueuedCommandError(harness, capture, {
-      errorCode: "command_failed",
-      errorMessage: "Native history exceeds the bounded capture size",
-    });
-    await vi.waitFor(() =>
-      expect(teleportProgress(harness.db, thread.id)).toMatchObject({
-        phase: "cancelled",
-        error: expect.stringContaining("stays local"),
-      }),
-    );
-    expect(harness.db.select().from(cloudroomThreads).all()).toHaveLength(0);
-
-    harness.db
-      .insert(events)
-      .values({
-        id: "big",
-        threadId: thread.id,
-        scopeKind: "thread",
-        sequence: 99,
-        type: "item/completed",
-        data: JSON.stringify({ text: "x".repeat(64 * 1024 * 1024) }),
-        createdAt: 0,
-      })
-      .run();
-    for (const action of ["check", "start"])
-      expect(
-        await (
-          await api(`/cloudroom/threads/${thread.id}/teleport`, { action })
-        ).json(),
-      ).toMatchObject({ code: "teleport_history_size" });
-    // Refused sizes never reach Cloud.
-    expect(heldChecks).toHaveLength(2);
   } finally {
     service.stop(); core.closeAllConnections(); await new Promise<void>((resolve) => core.close(() => resolve())); await harness.cleanup();
   }
@@ -2926,5 +2839,7 @@ it("works out a finished month's Wrapped once per app run, so asking again after
     const year = () => readWrapped(harness.deps, { month: "2020", utcOffsetMinutes: 0, monthEnd: Date.UTC(2021, 0, 1) }, Date.UTC(2021, 0, 2));
     expect((await year()).agents).toBe(5);
     expect((await agents(), await year()).agents).toBe(5);
+    // Build 65: every number is local, and the upstream "Top N%" rank is gone.
+    expect((await year()).top).toBeNull();
   } finally { await harness.cleanup(); }
 });

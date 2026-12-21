@@ -52,7 +52,6 @@ import {
 } from "./overview-view";
 import { PERSONAL_PROJECT_ID } from "./lib/format-schedule";
 import { loopsChanged, PausedLoopsLabel, usePlanLoopsChanged } from "./paused-notice";
-import { ScanCard } from "./scan-card";
 import { buildFixLoopPrompt, failurePause } from "./lib/paused.js";
 import {
   BUNDLED_LOOP_TEMPLATES_CATALOG,
@@ -689,8 +688,7 @@ function useTemplates(onAdded: () => void): LoopTemplatesState {
       }
       if (failed[0]?.status === "rejected") {
         showLoopError(
-          `Couldn't add ${template.name} to ${failed.length} repo${failed.length === 1 ? "" : "s"}: ${errorText(failed[0].reason)}`,
-          () => navigate.openUrl("https://www.cloudroom.dev/billing?from=loops"),
+          `Couldn't add ${template.name} to ${failed.length} repo${failed.length === 1 ? "" : "s"}: ${errorText(failed[0].reason)}`
         );
       }
       onAdded();
@@ -718,8 +716,7 @@ function useTemplates(onAdded: () => void): LoopTemplatesState {
       }
       if (failed[0]?.status === "rejected") {
         showLoopError(
-          `Couldn't add ${failed.length} ${failed.length === 1 ? "loop" : "loops"}: ${errorText(failed[0].reason)}`,
-          () => navigate.openUrl("https://www.cloudroom.dev/billing?from=loops"),
+          `Couldn't add ${failed.length} ${failed.length === 1 ? "loop" : "loops"}: ${errorText(failed[0].reason)}`
         );
       }
       onAdded();
@@ -1303,5 +1300,4 @@ export default definePluginApp((app) => {
     component: AutomationsPanel,
     experimental_sidebarLabel: PausedLoopsLabel,
   });
-  app.slots.experimental_appOverlay({ id: "scan-card", component: ScanCard });
 });

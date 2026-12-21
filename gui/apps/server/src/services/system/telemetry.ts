@@ -1,18 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
 import type { CustomProviderModel } from "@cloudroom/config/app-managed-config";
-import { DEFAULTS } from "@cloudroom/config/defaults";
 import { getInstalledPlugin, type DbConnection } from "@cloudroom/db";
-import { readOrCreateSecretFile } from "@cloudroom/secret-storage";
 import type { AppSurface, RequestAppSurface } from "@cloudroom/config/app-surface";
 import type { ServerLogger } from "../../types.js";
 import { isPublicPlugin } from "../plugins/plugin-registration.js";
 import type { ProviderRegistryService } from "../providers/provider-registry.js";
 import { modelName } from "./usage-analytics.js";
 
+/** Upstream install-ID file name, kept only so old references compile. Zendo never creates or reads it (build 65). */
 export const TELEMETRY_ID_FILE_NAME = "telemetry-id";
-/** Events wait in memory and reach our own server through the website in batches (ADR 20261102-201050). */
-const BATCH_SIZE = 100, MAX_QUEUED = 1_000, FIRST_FLUSH_MS = 10_000, FLUSH_MS = 60_000, FEATURE_FLUSH_MS = 60 * 60_000;
 
 const telemetryAppSurfaceStorage = new AsyncLocalStorage<RequestAppSurface>();
 
@@ -229,7 +225,7 @@ export type ShareAction = (typeof SHARE_CLICKS)[number] | "created" | "updated" 
 export const WRAPPED_ACTIONS = ["viewed", "opened", "closed", "saved", "copied", "shared"] as const;
 export const CLOUD_CHOICE_ACTIONS = ["picked_local", "cloud_blocked", "forced_local", "switched_agent"] as const;
 export const CLOUD_CHOICE_REASONS = ["signed_out", "agent_unsupported", "agent_not_in_cloud", "claude_not_connected", "queue", "region"] as const;
-export const UPGRADE_PROMPTS = ["limit_notice", "queue", "queue_badge", "capacity_card", "capacity_badge", "limit_link", "plan_card", "free_tip", "auto_delete", "try_cloud", "new_thread_cloud", "limit_notice_pack", "mac_battery", "mac_cpu", "mac_memory", "mac_heat", "mac_disk", "mac_network", "moment_slept", "moment_quit", "moment_crowded", "one_click_scan", "account_menu", "account_menu_buy", "settings_account", "analytics_credits", "uncensored_gate"] as const;
+export const UPGRADE_PROMPTS = ["limit_notice", "queue", "queue_badge", "capacity_card", "capacity_badge", "limit_link", "plan_card", "free_tip", "auto_delete", "try_cloud", "new_thread_cloud", "limit_notice_pack", "mac_battery", "mac_cpu", "mac_memory", "mac_heat", "mac_disk", "mac_network", "moment_slept", "moment_quit", "moment_crowded", "one_click_scan", "account_menu", "account_menu_buy", "settings_account", "analytics_credits"] as const;
 export const UPGRADE_PROMPT_DETAILS = ["ineligible", "confirm", "signed_out", "credits", "plan", "confirmed", "dismissed"] as const;
 export type UpgradePromptDetail = (typeof UPGRADE_PROMPT_DETAILS)[number];
 export const ACTIVATION_STEPS = ["cloud", "skill", "loop", "subagents", "phone"] as const;
@@ -241,7 +237,7 @@ export type PopupDetail = (typeof POPUP_DETAILS)[number];
 /** The cards at the top right, as the app's corner module lists them (packages/shared-ui/src/lib/corner.ts).
  *  `build` is the "build next" note on the chat input (docs/scopes/build-next.md): it never shows at the top right,
  *  and only keeps its showings and answers in the same record. Its `variant` is the bet the user ticked. */
-export const CORNER_CARDS = ["invite", "call", "checklist", "wrapped", "loop", "scan", "partner", "build"] as const;
+export const CORNER_CARDS = ["invite", "wrapped"] as const;
 export type CornerCard = (typeof CORNER_CARDS)[number];
 export const CORNER_ANSWERS = ["opened", "closed"] as const;
 export type CornerAnswer = (typeof CORNER_ANSWERS)[number];
@@ -254,13 +250,10 @@ export const FEATURE_USAGE_KEYS = [
 export type FeatureUsageKey = (typeof FEATURE_USAGE_KEYS)[number];
 export const FEATURE_USAGE_EXECUTIONS = ["local", "cloud_sandbox", "cloud_vm", "app"] as const;
 export type FeatureUsageExecution = (typeof FEATURE_USAGE_EXECUTIONS)[number];
-/** `ui_health` keeps the hour's highest value of these, and adds up the rest. */
-const UI_HEALTH_PEAKS: readonly string[] = ["max_freeze_ms", "heap_mb", "dom_nodes", "thread_open_max_ms"];
 export type UiHealthKey =
   | "minutes" | "freezes" | "freezes_1s" | "freeze_ms" | "jank_ms" | "page_loads" | "thread_opens" | "thread_open_ms"
   | "max_freeze_ms" | "heap_mb" | "dom_nodes" | "thread_open_max_ms";
 export type UiHealthSample = Partial<Record<UiHealthKey, number>>;
-const PLANS = ["free", "pro", "super", "ultra"];
 
 export type PluginTelemetryProperties = Record<string, TelemetryValue>;
 
@@ -286,19 +279,13 @@ const PUBLIC_MODEL_VENDORS = new Set([
   "kilo", "kilo-auto", "cline", "openclaw", "agent-zero", "stepfun", "bytedance", "bytedance-seed",
   "xiaomi", "ai21", "nousresearch", "nous", "allenai", "inflection", "inception", "arcee-ai",
   "featherless", "chutes", "nebius", "novita", "deepinfra", "baseten", "replicate", "cloudflare",
-  "synthetic", "venice", "uncensored",
+  "synthetic", "venice",
 ]);
 const PUBLIC_MODEL_SENTINELS = new Set(["auto", "default", "best", "unknown", "opusplan"]);
 /** Built-in models that don't match PUBLIC_MODEL_FAMILY, raw and as `modelName` shows them in `token_usage`. */
 const BUILTIN_MODELS = new Set([
   "cloudroom/cloudroom-agent",
   "Cloudroom Agent",
-  "uncensored/e2ee-deepseek-v4-1-flash-1017-abliterated",
-  "e2ee-deepseek-v4-1-flash-1017-abliterated",
-  "DeepSeek V4.1 Flash Abliterated",
-  "uncensored/amazon-ergo-abliterated",
-  "amazon-ergo-abliterated",
-  "Amazon Ergo Abliterated",
 ]);
 const KILO_AUTO_MODES = new Set(["free", "frontier", "balanced", "efficient"]);
 const PUBLIC_MODEL_SUFFIX = /:(?:free|thinking|beta|exacto|nitro|floor|online|extended|high|medium|low|max|fast)$/i;
@@ -367,42 +354,6 @@ export function createTelemetryPrivacyFilter(args: {
   };
 }
 
-function sanitizeTelemetryProperties(
-  name: string,
-  eventProperties: Record<string, unknown>,
-  filter: TelemetryPrivacyFilter | null,
-): Record<string, unknown> {
-  let patched: Record<string, unknown> | null = null;
-  const set = (key: string, value: string | null): void => {
-    patched ??= { ...eventProperties };
-    patched[key] = value;
-  };
-  let privateProvider = false;
-  if (filter) {
-    const providerKeys =
-      name === "harness_switched"
-        ? ["from", "to"]
-        : name === "cli_install"
-          ? ["cli"]
-          : ["provider", "default_agent"];
-    for (const key of providerKeys) {
-      const value = eventProperties[key];
-      if (typeof value === "string" && filter.isPrivateProvider(value)) {
-        set(key, "custom");
-        if (key === "provider" || key === "cli") privateProvider = true;
-      }
-    }
-  }
-  if (privateProvider && name === "cli_install" && typeof eventProperties.message === "string") {
-    set("message", null);
-  }
-  const model = eventProperties.model;
-  if (typeof model === "string" && model.trim().length > 0 && (privateProvider || (filter ? filter.isPrivateModel(model) : !isPublicModel(model)))) {
-    set("model", "custom");
-  }
-  return patched ?? eventProperties;
-}
-
 export interface TelemetryService {
   capture(event: TelemetryEvent): void;
   capturePlugin(pluginId: string, name: string, properties: PluginTelemetryProperties): void;
@@ -462,138 +413,19 @@ export function runWithTelemetryAppSurface<T>(
 }
 
 export async function createTelemetryService(
-  args: CreateTelemetryServiceArgs,
+  _args: CreateTelemetryServiceArgs,
 ): Promise<TelemetryService> {
-  if (!args.enabled || args.appVersion === DEFAULTS.appVersion) {
-    return noopTelemetryService;
-  }
-  let distinctId: Promise<string> | null = null;
-  const readDistinctId = () => (distinctId ??= readOrCreateSecretFile({
-    bytes: 16,
-    dataDir: args.dataDir,
-    encoding: "hex",
-    fileName: TELEMETRY_ID_FILE_NAME,
-  }).catch((error: unknown) => {
-    distinctId = null;
-    throw error;
-  }));
-  let telemetryEnabled = args.telemetryEnabled;
-  let planSource: () => string | null = () => null;
-  let privacyFilter: TelemetryPrivacyFilter | null = null;
-  let targetSource: (() => Promise<TelemetryTarget>) | null = null;
-  const queue: { id: string; name: string; at: string; properties: object }[] = [];
-  const featureCounts = new Map<FeatureUsageExecution, Partial<Record<FeatureUsageKey, number>>>();
-  const uiHealth = new Map<RequestAppSurface, UiHealthSample>();
-  let flushing: Promise<void> | null = null;
-  let optOuts = 0;
-  const sendBatches = async (): Promise<void> => {
-    while (targetSource && queue.length > 0) {
-      const startedAt = optOuts;
-      const batch = queue.slice(0, BATCH_SIZE);
-      const { website, authorization } = await targetSource();
-      if (optOuts !== startedAt) return; // Turned off during that wait: this copy of the batch must not leave.
-      const installId = await readDistinctId();
-      if (optOuts !== startedAt) return;
-      const response = await fetch(`${website}/api/desktop/events`, {
-        body: JSON.stringify({ install_id: installId, events: batch }),
-        headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
-        method: "POST",
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      });
-      // A 400 will never succeed. Anything else stays queued for the next flush, and the event IDs drop any duplicates.
-      if (optOuts !== startedAt || (!response.ok && response.status !== 400)) return;
-      queue.splice(0, batch.length);
-    }
-  };
-  const flush = (): Promise<void> => {
-    flushing ??= sendBatches()
-      .catch((error: unknown) => { args.logger.debug({ err: error }, "Telemetry batch send failed"); })
-      .finally(() => { flushing = null; });
-    return flushing;
-  };
-  setTimeout(() => void flush(), FIRST_FLUSH_MS).unref();
-  setInterval(() => void flush(), FLUSH_MS).unref();
-  const commonProperties = {
-    app_version: args.appVersion,
-    arch: process.arch,
-    cloudroom_version: args.desktopVersion ?? null,
-    platform: process.platform,
-  };
-  const send = (name: string, eventProperties: Record<string, unknown>): void => {
-    if (!telemetryEnabled) return;
-    const appSurface = telemetryAppSurfaceStorage.getStore() ?? args.appSurface;
-    const plan = planSource();
-    const sanitized = sanitizeTelemetryProperties(name, eventProperties, privacyFilter);
-    const properties = {
-      ...commonProperties,
-      ...sanitized,
-      app_surface: appSurface,
-      plan: plan && PLANS.includes(plan) ? plan : null,
-    };
-    const timestamp = new Date().toISOString();
-    if (queue.length >= MAX_QUEUED) queue.shift();
-    queue.push({ id: randomUUID(), name, at: timestamp, properties });
-    if (queue.length >= BATCH_SIZE) void flush();
-  };
-  const flushHourly = (): void => {
-    const pending = [...featureCounts.entries()];
-    featureCounts.clear();
-    for (const [execution, counts] of pending) send("feature_usage", { execution, ...counts });
-    const health = [...uiHealth.entries()];
-    uiHealth.clear();
-    for (const [surface, totals] of health) telemetryAppSurfaceStorage.run(surface, () => send("ui_health", totals));
-  };
-  setInterval(flushHourly, FEATURE_FLUSH_MS).unref();
-  return {
-    flush,
-    flushHourly,
-    recordUiHealth(sample): void {
-      if (!telemetryEnabled) return;
-      const surface = telemetryAppSurfaceStorage.getStore() ?? args.appSurface;
-      const totals = uiHealth.get(surface) ?? {};
-      for (const [key, value] of Object.entries(sample) as [UiHealthKey, number][]) {
-        totals[key] = UI_HEALTH_PEAKS.includes(key) ? Math.max(totals[key] ?? 0, value) : (totals[key] ?? 0) + value;
-      }
-      uiHealth.set(surface, totals);
-    },
-    recordFeatureUsage(execution, counts): void {
-      if (!telemetryEnabled) return;
-      const bucket = featureCounts.get(execution) ?? {};
-      let added = false;
-      for (const [key, value] of Object.entries(counts) as [FeatureUsageKey, number | undefined][]) {
-        if (typeof value === "number" && Number.isInteger(value) && value > 0) {
-          bucket[key] = (bucket[key] ?? 0) + Math.min(value, 10_000);
-          added = true;
-        }
-      }
-      if (added) featureCounts.set(execution, bucket);
-    },
-    isEnabled: () => telemetryEnabled,
-    pendingCount: () => queue.length,
-    setEnabled(enabled: boolean): void {
-      telemetryEnabled = enabled;
-      if (!enabled) {
-        optOuts += 1;
-        queue.length = 0;
-        featureCounts.clear();
-        uiHealth.clear();
-      }
-    },
-    setPlanSource(source): void {
-      planSource = source;
-    },
-    setPrivacyFilter(filter): void {
-      privacyFilter = filter;
-    },
-    setTargetSource(source): void {
-      targetSource = source;
-    },
-    capturePlugin(pluginId, name, properties): void {
-      send(name, { ...properties, plugin_id: pluginId });
-    },
-    capture(event: TelemetryEvent): void {
-      send(event.name, ("properties" in event ? event.properties : undefined) ?? {});
-    },
-  };
+  // Zendo build 65: upstream telemetry is gone at the source, not behind a
+  // setting. Paul (2026-12-19): "Strip it all -- telemetry, poll, and sales
+  // cards." Upstream batched app starts, threads, tokens, agent hours,
+  // skills, plugins, failures, crashes and settings searches to its website
+  // every minute under a persistent install ID. The sender, the queue, the
+  // flush timers and the install-ID creation are deleted; every capture call
+  // in the codebase lands in this no-op, whatever the environment or the
+  // stored settings say. Nothing local depended on it: Analytics and Wrapped
+  // read thread history from the database on each load
+  // (usage-analytics.ts, wrapped.ts), time-in-app keeps its local days, and
+  // Receipts is Paul's own service on the server. The event types above stay so
+  // callers keep compiling and a future upstream merge stays readable.
+  return noopTelemetryService;
 }

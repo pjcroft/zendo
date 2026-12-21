@@ -93,9 +93,9 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
       paletteHiddenCommand(
         "palette.open",
         "Open quick palette",
-        "Search and run Cloudroom commands from the keyboard.",
+        "Search and run Zendo commands from the keyboard.",
       ),
-      command("window.new", "New window", "Open another Cloudroom desktop window."),
+      command("window.new", "New window", "Open another Zendo desktop window."),
       command(
         "app.back",
         "Back to app",
@@ -111,16 +111,16 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
         "Go forward",
         "Go forward to the screen you just left.",
       ),
-      command("settings.open", "Open settings", "Open Cloudroom settings."),
+      command("settings.open", "Open settings", "Open Zendo settings."),
       command(
         "settings.openServers",
         "Open server settings",
-        "Open settings to add or manage Cloudroom servers.",
+        "Open settings to add or manage Zendo servers.",
       ),
       command(
         "settings.checkForUpdates",
         "Check for updates",
-        "Check for Cloudroom updates now.",
+        "Check for Zendo updates now.",
       ),
       command(
         "sidebar.toggle",
@@ -177,7 +177,7 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
       command(
         "logs.openServerDaemon",
         "Open server and daemon logs",
-        "Open the desktop log viewer for the Cloudroom server and host daemon.",
+        "Open the desktop log viewer for the Zendo server and host daemon.",
       ),
       command(
         "notifications.open",
@@ -287,7 +287,7 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
       paletteHiddenCommand(
         id,
         `Choose answer ${index + 1}`,
-        `Choose visible answer ${index + 1} when Cloudroom asks a question.`,
+        `Choose visible answer ${index + 1} when Zendo asks a question.`,
       ),
     ),
   },

@@ -243,7 +243,7 @@ export class CloudAttachments {
             : requestId;
       const path = typeof input?.path === "string" ? input.path : "";
       if (!path) {
-        throw new Error(`Cloudroom did not return a saved path for ${item.name}.`);
+        throw new Error(`Zendo did not return a saved path for ${item.name}.`);
       }
       const ref: CloudAttachmentRef = { id, name: item.name, kind: item.kind, path };
       state.receipt = ref;

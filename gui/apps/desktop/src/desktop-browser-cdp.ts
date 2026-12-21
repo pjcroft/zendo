@@ -157,7 +157,7 @@ function createConnection(
   const browserInfo: CdpObject = {
     targetId: browserTargetId,
     type: "browser",
-    title: "Cloudroom",
+    title: "Zendo",
     url: "",
     attached: true,
     canAccessOpener: false,

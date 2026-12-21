@@ -256,7 +256,7 @@ function flattenRegistrations(
   ];
   for (const registration of unsupported) {
     console.warn(
-      `plugin ${pluginId}: ${registration} ignored — not supported in Cloudroom yet`,
+      `plugin ${pluginId}: ${registration} ignored — not supported in Zendo yet`,
     );
   }
   const sidebarFooterItems = getCollectedSidebarFooterItems(set) ?? [

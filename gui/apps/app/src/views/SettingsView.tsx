@@ -1,11 +1,11 @@
 import { AgentTip } from "@/components/settings/AgentTip";
 import { AutoDeleteSettingsSection } from "@/components/settings/AutoDeleteSettingsSection";
+import { OpenRouterModelsSettingsSection } from "@/components/settings/OpenRouterModelsSettingsSection";
 import { ThreadAccessSettingsSection } from "@/components/settings/ThreadAccessSettingsSection";
 import { CloudEnvironmentSettingsSection } from "@/components/settings/CloudEnvironmentSettingsSection";
 import { DefaultsSettingsSection } from "@/components/settings/DefaultsSettingsSection";
 import { MachineEnvironmentSettings } from "@/components/settings/MachineEnvironmentSettings";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { COMPUTER_TITLE } from "@cloudroom/domain";
 import {
   Link,
   Navigate,
@@ -19,6 +19,7 @@ import {
   defaultAppSettings,
   defaultAppTheme,
   managedBranchPrefixSchema,
+  type AppFontId,
   type AppTheme,
   type FaviconColorPreference,
   type PluginThemeMeta,
@@ -35,7 +36,9 @@ import { COARSE_POINTER_ICON_SIZE_CLASS } from "@cloudroom/shared-ui/coarse-poin
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@cloudroom/shared-ui/dropdown-menu";
@@ -78,7 +81,6 @@ import { SidebarThreadListSetting } from "@/components/settings/SidebarThreadLis
 import { SidebarFooterSettings } from "@/components/settings/SidebarFooterSettings";
 import { SidebarNavigationSetting } from "@/components/settings/SidebarNavigationSetting";
 import { SplitDimmingSetting } from "@/components/settings/SplitDimmingSetting";
-import { OneClickScansSetting } from "@/components/ActivationChecklist";
 import { HarnessIconsSetting } from "@/components/settings/HarnessIconsSetting";
 import { useSettingsNavState } from "@/components/settings/settings-nav";
 import { useRevealSettingsTarget } from "@/components/settings/settings-search";
@@ -94,6 +96,7 @@ import { PluginSettingsForm } from "@/components/plugin/PluginSettings";
 import { PluginSettingsSections } from "@/components/plugin/PluginSettingsSections";
 import { FileOpenersSettingsSection } from "@/components/settings/FileOpenersSettingsSection";
 import { VoiceInputSettingsSection } from "@/components/settings/VoiceInputSettingsSection";
+import { ReceiptsSettingsSection } from "@/components/settings/ReceiptsSettingsSection";
 import {
   FeaturePromptsSettingsSection,
   ProjectNudgeSettingsSection,
@@ -110,14 +113,13 @@ import { KeyboardSettingsSection } from "@/components/settings/KeyboardSettingsS
 import { BrowserSettingsSection } from "@/components/settings/BrowserSettingsSection";
 import { AdvancedMachineSettings, MachinesSettingsSection } from "@/components/settings/MachinesSettingsSection";
 import { CloudroomAccountSettings } from "@/components/settings/CloudroomAccountSettings";
-import { LeaderboardSettingsSection } from "@/components/settings/LeaderboardSection";
-import { ReferralsSettingsSection } from "@/components/settings/ReferralsSettingsSection";
 import { ProjectsSettingsSection } from "@/components/settings/ProjectsSettingsSection";
 import { ArchivedThreadsSettingsSection } from "@/components/settings/ArchivedThreadsSettingsSection";
 import { ImportChatsSettingsSection } from "@/components/settings/ImportChats";
 import { ExportChatsSettingsSection } from "@/components/settings/ExportChats";
 import { CliSkillsSettingsSection } from "@/components/settings/CliSkillsSettingsSection";
 import { AnalyticsTabs } from "@/components/settings/AnalyticsTabs";
+import { CoreConnectionSettingsSection } from "@/components/settings/CoreConnectionSettingsSection";
 import { MarketplacesSettingsSection } from "@/components/settings/MarketplacesSettingsSection";
 import {
   useUpdateGeneralSettings,
@@ -131,6 +133,11 @@ import {
   FAVICON_COLOR_VALUES,
   getFaviconGlyphHref,
 } from "@/lib/favicon-color-preference";
+import {
+  APP_FONT_OPTIONS,
+  appFontOption,
+  type AppFontGroup,
+} from "@/lib/app-font";
 import { useOpenLinksInAppBrowserPreference } from "@/lib/in-app-browser-link-preference";
 import { useRewriteLocalhostLinksPreference } from "@/lib/localhost-link-rewrite-preference";
 import { useRichTextEditingPreference } from "@/lib/rich-text-editing-preference";
@@ -205,6 +212,7 @@ interface AppearanceSettingsSectionProps {
   onAppearanceThemePreview: (themeId: string | null) => void;
   onCreatePalette: () => void;
   onFaviconColorChange: (faviconColor: FaviconColorPreference) => void;
+  onFontChange: (font: AppFontId) => void;
   onThemePreferenceChange: (themePreference: ThemePreference) => void;
   themePreference: ThemePreference;
 }
@@ -233,8 +241,6 @@ interface PrivacySettingsSectionProps {
   telemetryAllowed?: boolean;
   telemetryEnabled: boolean;
   onTelemetryEnabledChange: (enabled: boolean) => void;
-  bugReportsEnabled: boolean;
-  onBugReportsEnabledChange: (enabled: boolean) => void;
   macCommandReviewEnabled?: boolean;
   onMacCommandReviewEnabledChange?: (enabled: boolean) => void;
   disabled: boolean;
@@ -296,9 +302,9 @@ const SETTINGS_DROPDOWN_CONTENT_CLASS =
   "min-w-[var(--radix-dropdown-menu-trigger-width)]";
 
 const CREATE_CUSTOM_PALETTE_PROMPT =
-  "Create a custom Cloudroom palette. First run `room-cli theme dir` to find the custom theme directory. Ask me for the palette name and visual direction, then create `<theme-dir>/<name>/theme.css` with light and dark theme variables compatible with Cloudroom's theme tokens.";
+  "Create a custom Zendo palette. First run `room-cli theme dir` to find the custom theme directory. Ask me for the palette name and visual direction, then create `<theme-dir>/<name>/theme.css` with light and dark theme variables compatible with Zendo's theme tokens.";
 const PALETTE_SETTING_DESCRIPTION =
-  "Palettes change Cloudroom's colors, including syntax colors in diffs and file previews. Choose a built-in palette or create one from a prompt.";
+  "Palettes change Zendo's colors, including syntax colors in diffs and file previews. Choose a built-in palette or create one from a prompt.";
 
 interface PaletteMenuItemProps {
   active: boolean;
@@ -400,6 +406,92 @@ function FaviconColorSettingsControl({
                 )}
               />
             </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SettingsWithControl>
+  );
+}
+
+interface FontSettingsControlProps {
+  disabled: boolean;
+  font: AppFontId;
+  onFontChange: (font: AppFontId) => void;
+}
+
+const FONT_GROUPS: readonly AppFontGroup[] = ["Sans", "Serif"];
+
+// War Room tweak #31: UI font selector, directly below the palette selector
+// in Settings → Appearance. Each option's label previews in its own font.
+function FontSettingsControl({
+  disabled,
+  font,
+  onFontChange,
+}: FontSettingsControlProps) {
+  const active = appFontOption(font);
+  return (
+    <SettingsWithControl
+      label="Font"
+      description="The typeface for Zendo — the interface, your messages and the replies. Code stays monospace."
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            className={SETTINGS_DROPDOWN_TRIGGER_CLASS}
+            aria-label="Font"
+            disabled={disabled}
+          >
+            <span
+              className="min-w-0 truncate"
+              style={{ fontFamily: active.previewStack }}
+            >
+              {active.label}
+            </span>
+            <Icon
+              name="ChevronDown"
+              className="size-3.5 text-muted-foreground"
+            />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          className={SETTINGS_DROPDOWN_CONTENT_CLASS}
+        >
+          {FONT_GROUPS.map((group, groupIndex) => (
+            <DropdownMenuGroup key={group}>
+              {groupIndex > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuLabel className="font-normal text-subtle-foreground">
+                {group}
+              </DropdownMenuLabel>
+              {APP_FONT_OPTIONS.filter(
+                (option) => option.group === group,
+              ).map((option) => (
+                <DropdownMenuItem
+                  key={option.id}
+                  onSelect={() => onFontChange(option.id)}
+                >
+                  <span style={{ fontFamily: option.previewStack }}>
+                    {option.label}
+                    {option.id === "default" && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        (default)
+                      </span>
+                    )}
+                  </span>
+                  <Icon
+                    name="Check"
+                    className={cn(
+                      "ml-auto",
+                      font !== option.id && "opacity-0",
+                      COARSE_POINTER_ICON_SIZE_CLASS,
+                    )}
+                  />
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -541,13 +633,13 @@ function BrandMarkSetting() {
   const [showBrandMark, setShowBrandMark] = useBrandMark();
   return (
     <SettingsWithControl
-      label="Show Cloudroom name"
-      description="The Cloudroom logo and name at the top of the window."
+      label="Show Zendo name"
+      description="The Zendo logo and name at the top of the window."
     >
       <Switch
         checked={showBrandMark}
         onCheckedChange={setShowBrandMark}
-        aria-label="Show Cloudroom name"
+        aria-label="Show Zendo name"
       />
     </SettingsWithControl>
   );
@@ -575,7 +667,7 @@ function SlowBackgroundAnimationsSetting() {
   return (
     <SettingsWithControl
       label="Slow animations when unfocused"
-      description="Save CPU on slower devices by throttling spinners and pausing decorative animations when Cloudroom is not in focus."
+      description="Save CPU on slower devices by throttling spinners and pausing decorative animations when Zendo is not in focus."
     >
       <Switch
         checked={slowBackgroundAnimations}
@@ -724,10 +816,10 @@ export function LocalOpenTargetSettingsSection({
     const accessDenied = accessState === "denied";
     const accessAvailable = accessState === "available";
     const descriptionText = accessDenied
-      ? "Your browser blocked access to Cloudroom on this device. Allow local network access for this site in browser settings, then reload Cloudroom."
+      ? "Your browser blocked access to Zendo on this device. Allow local network access for this site in browser settings, then reload Zendo."
       : accessAvailable
-        ? "Cloudroom couldn’t connect to its local editor helper. Make sure the Cloudroom desktop app or CLI is running on this device, then retry. If it is already running, a remote browser origin may need to be configured."
-        : "Connect this browser to Cloudroom on this device so it can discover installed editors. Cloudroom only contacts the local helper after you choose Enable; your browser may ask for local network access.";
+        ? "Zendo couldn’t connect to its local editor helper. Make sure the Zendo desktop app or CLI is running on this device, then retry. If it is already running, a remote browser origin may need to be configured."
+        : "Connect this browser to Zendo on this device so it can discover installed editors. Zendo only contacts the local helper after you choose Enable; your browser may ask for local network access.";
     const buttonLabel = accessRequestPending
       ? accessAvailable
         ? "Retrying…"
@@ -837,7 +929,7 @@ function ManagedBranchPrefixSetting({
       label={MANAGED_BRANCH_PREFIX_SETTING_LABEL}
       description={
         valid ? (
-          `Cloudroom puts this in front of every branch it creates for a worktree, such as ${draft}${MANAGED_BRANCH_PREFIX_EXAMPLE_SLUG}. Leave it empty for no prefix.`
+          `Zendo puts this in front of every branch it creates for a worktree, such as ${draft}${MANAGED_BRANCH_PREFIX_EXAMPLE_SLUG}. Leave it empty for no prefix.`
         ) : (
           <span className="text-destructive" role="alert">
             This prefix cannot start a valid git branch name.
@@ -886,6 +978,7 @@ export function AppearanceSettingsSection({
   onAppearanceThemePrefetch,
   onAppearanceThemePreview,
   onFaviconColorChange,
+  onFontChange,
   onCreatePalette,
   onThemePreferenceChange,
   themePreference,
@@ -904,7 +997,7 @@ export function AppearanceSettingsSection({
       <div className="space-y-5">
         <AgentTip
           title="Your agent can change these too."
-          prompt="Switch Cloudroom to light mode"
+          prompt="Switch Zendo to light mode"
         />
         <SidebarThreadListSetting />
         <SidebarNavigationSetting />
@@ -1040,6 +1133,11 @@ export function AppearanceSettingsSection({
           </DropdownMenu>
         </SettingsWithControl>
 
+        <FontSettingsControl
+          disabled={appearanceDisabled}
+          font={appearance.font}
+          onFontChange={onFontChange}
+        />
         <FaviconColorSettingsControl
           disabled={appearanceDisabled}
           faviconColor={faviconColor}
@@ -1061,7 +1159,6 @@ export function AppearanceSettingsSection({
             aria-label="Question cards"
           />
         </SettingsWithControl>
-        <OneClickScansSetting />
         <PluginSettingsSections pluginId="wallpaper" />
       </div>
     </SettingsSection>
@@ -1075,8 +1172,8 @@ function OpenAtLoginSettingsSection() {
     <SettingsSection title="Startup">
       <div className="space-y-5">
         <SettingsWithControl
-          label="Open Cloudroom on login"
-          description="Start Cloudroom automatically when you sign in to this computer. Keeps phone access and local loops ready after a restart."
+          label="Open Zendo on login"
+          description="Start Zendo automatically when you sign in to this computer. Keeps phone access and local loops ready after a restart."
         >
           <Switch
             checked={enabled}
@@ -1084,7 +1181,7 @@ function OpenAtLoginSettingsSection() {
             onCheckedChange={(checked) => {
               void setEnabled(checked);
             }}
-            aria-label="Open Cloudroom on login"
+            aria-label="Open Zendo on login"
           />
         </SettingsWithControl>
       </div>
@@ -1195,7 +1292,7 @@ export function GeneralSettingsSection({
           {desktopBrowserAvailable ? (
             <SettingsWithControl
               label={IN_APP_BROWSER_LINK_SETTING_LABEL}
-              description="Open web links inside Cloudroom."
+              description="Open web links inside Zendo."
             >
               <Switch
                 checked={openLinksInAppBrowser}
@@ -1241,11 +1338,9 @@ export function PrivacySettingsSection({
   onEnabledChange,
   streamerMode,
   onStreamerModeChange,
-  telemetryAllowed = true,
-  telemetryEnabled,
-  onTelemetryEnabledChange,
-  bugReportsEnabled,
-  onBugReportsEnabledChange,
+  telemetryAllowed: _telemetryAllowed,
+  telemetryEnabled: _telemetryEnabled,
+  onTelemetryEnabledChange: _onTelemetryEnabledChange,
   macCommandReviewEnabled = true,
   onMacCommandReviewEnabledChange,
 }: PrivacySettingsSectionProps) {
@@ -1264,33 +1359,24 @@ export function PrivacySettingsSection({
           />
         </SettingsWithControl>
 
-        <SettingsWithControl
-          label="Share usage data and setup errors"
-          description={
-            telemetryAllowed
-              ? `Send app starts, visible thread, message (with public model, reasoning, fast/permission mode, and starter type), skill, and hourly composer/workspace feature category counts (slash/mention types, voice, attachments, command palette, panels, fork/rewind/stop — counts only, never names or text), hourly app responsiveness numbers (window freezes, memory use, thread open times), reply times, Local token totals, daily Local and Cloud agent hours, active days and minutes, plugin installs, Director counts (pings, actions by type, clicks, mode changes, and a daily settings summary — never lessons, prompts, or thread names), background browser control counts (browser name only, never URLs or page content), Computer Use driver setup, startup, crash, and call outcomes (bare app name, tool, route, fixed failure code, timing, and scrubbed setup errors — never screenshots, window titles, typed text, or private paths), agent CLI install and auto-update outcomes (public agent name, versions, exit/failure code, timing, and scrubbed error output — custom agents are masked with no error text), agent/model switch and Local/Cloud teleport outcomes (with timing, conflict count, and scrubbed errors on failure), scrubbed turn and Cloud command errors (with the Core command name, startup step times when a new Codex thread times out starting, or, when Cloudroom's background process is replaced during a Local turn, what restarted (computer, app, or that process), how long it was gone, its connection's close code, and, if it died, its exit code or signal, exit reason, uptime, and free and total memory) and crash logs (with recent renderer/GPU memory, renderer count, app uptime, and free and total memory when a window or helper crashes), setup summaries, fixed codes with the install ID and time since first launch (no error text) when the ${COMPUTER_TITLE} access helper can't start or connect, short letters-only settings searches that find nothing, and which upgrade offers, billing buttons, and Uncensored unlock/confirmation choices you see and click. Failures are saved with your account. Never your prompts, code, or other tools' auth files (shared thread links upload scrubbed messages separately, and new links auto-update after replies until turned off in Share). Custom models are masked. Takes effect immediately, or opt out via CLOUDROOM_TELEMETRY=false or DO_NOT_TRACK=1. Details: cloudroom.dev/privacy.`
-              : "Turned off by environment variable (CLOUDROOM_TELEMETRY, ROOM_TELEMETRY, or DO_NOT_TRACK). No usage data or setup errors are sent from this server. Details: cloudroom.dev/privacy."
-          }
-        >
-          <Switch
-            checked={telemetryAllowed && telemetryEnabled}
-            disabled={disabled || !telemetryAllowed}
-            onCheckedChange={onTelemetryEnabledChange}
-            aria-label="Share usage data and setup errors"
-          />
-        </SettingsWithControl>
+        {/* Zendo build 65: no toggle, because there's nothing to turn on.
+            The telemetry sender, its install ID and its collectors are
+            deleted from the source, so a switch here would be a lie. */}
+        <div className="space-y-1">
+          <p className="text-sm text-foreground">Usage data stays here</p>
+          <p className="text-xs leading-snug text-subtle-foreground/75">
+            Zendo sends no telemetry at all. The sender and its install ID
+            were removed from the source, not switched off, so no setting or
+            environment variable can bring them back. Your statistics,
+            Wrapped and Receipts still work, because they were always worked
+            out from your own thread history and your own server.
+          </p>
+        </div>
 
-        <SettingsWithControl
-          label="Send agent feedback"
-          description="Let your agents send Cloudroom bugs, friction, and ideas straight to our founder, so we can fix them fast. Never your code or secrets."
-        >
-          <Switch
-            checked={bugReportsEnabled}
-            disabled={disabled}
-            onCheckedChange={onBugReportsEnabledChange}
-            aria-label="Send agent feedback"
-          />
-        </SettingsWithControl>
+        {/* Zendo tweak #3: the "Send agent feedback" toggle is hidden —
+            it sends agent bug reports to the upstream maker. The domain
+            default for bugReportsEnabled is now false; a previously stored
+            true value can be flipped via the core's settings store. */}
 
         <SettingsWithControl
           label="Review cloud commands on this computer"
@@ -1513,6 +1599,8 @@ export function SettingsView() {
         }
       />
     );
+  } else if (activeSection === "openrouter-models") {
+    content = <OpenRouterModelsSettingsSection />;
   } else if (activeSection === "appearance") {
     content = (
       <AppearanceSettingsSection
@@ -1541,6 +1629,7 @@ export function SettingsView() {
             {
               themeId,
               faviconColor: appearance.faviconColor,
+              font: appearance.font,
             },
             { onError: () => appThemePreview.previewTheme(null) },
           )
@@ -1552,7 +1641,6 @@ export function SettingsView() {
             state: {
               focusPrompt: true,
               initialPrompt: CREATE_CUSTOM_PALETTE_PROMPT,
-              executionTarget: "local",
             },
           })
         }
@@ -1560,6 +1648,14 @@ export function SettingsView() {
           updateAppearanceMutation.mutate({
             themeId: appearance.themeId,
             faviconColor,
+            font: appearance.font,
+          })
+        }
+        onFontChange={(font) =>
+          updateAppearanceMutation.mutate({
+            themeId: appearance.themeId,
+            faviconColor: appearance.faviconColor,
+            font,
           })
         }
         onThemePreferenceChange={setPreferredTheme}
@@ -1592,11 +1688,14 @@ export function SettingsView() {
   } else if (activeSection === "account") {
     content = <CloudroomAccountSettings />;
   } else if (activeSection === "analytics") {
-    content = <AnalyticsTabs />;
-  } else if (activeSection === "leaderboard") {
-    content = <LeaderboardSettingsSection />;
-  } else if (activeSection === "referrals") {
-    content = <ReferralsSettingsSection />;
+    // War Room tweak #13: the "Connect your own Core" form rides at the
+    // bottom of this page now that the Account tab is gone from the nav.
+    content = (
+      <>
+        <AnalyticsTabs />
+        <CoreConnectionSettingsSection />
+      </>
+    );
   } else if (activeSection === "machines") {
     content = <MachinesSettingsPage />;
   } else if (activeSection === "system-prompt") {
@@ -1663,6 +1762,7 @@ export function SettingsView() {
         <SmartSearchSettingsSection />
         <DeepapiSettingsSection />
         <VoiceInputSettingsSection />
+        <ReceiptsSettingsSection />
         <PrivacySettingsSection
           telemetryAllowed={systemConfigQuery.data?.telemetryAllowed !== false}
           telemetryEnabled={generalSettings.telemetryEnabled}
@@ -1670,13 +1770,6 @@ export function SettingsView() {
             updateGeneralSettingsMutation.mutate({
               ...generalSettings,
               telemetryEnabled: enabled,
-            })
-          }
-          bugReportsEnabled={generalSettings.bugReportsEnabled}
-          onBugReportsEnabledChange={(enabled) =>
-            updateGeneralSettingsMutation.mutate({
-              ...generalSettings,
-              bugReportsEnabled: enabled,
             })
           }
           macCommandReviewEnabled={generalSettings.macCommandReviewEnabled}

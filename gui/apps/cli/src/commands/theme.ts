@@ -1,11 +1,14 @@
 import { Command } from "commander";
 import {
+  appFontIdSchema,
   builtInThemes,
+  defaultAppFont,
   defaultAppTheme,
   defaultFaviconColor,
   FAVICON_COLORS,
   faviconColorPreferenceSchema,
   isBuiltInThemeId,
+  type AppFontId,
   type AppTheme,
   type FaviconColorPreference,
 } from "@cloudroom/domain";
@@ -18,6 +21,14 @@ function parseFaviconPref(raw: string): FaviconColorPreference {
   if (res.success) return res.data;
   throw new Error(
     `Invalid favicon color '${raw}'. Expected one of: default, ${FAVICON_COLORS.join(", ")}.`,
+  );
+}
+
+function parseFontId(raw: string): AppFontId {
+  const res = appFontIdSchema.safeParse(raw);
+  if (res.success) return res.data;
+  throw new Error(
+    `Invalid font '${raw}'. Expected one of: ${appFontIdSchema.options.join(", ")}.`,
   );
 }
 
@@ -94,6 +105,7 @@ export function registerThemeCommands(
         console.log("");
         console.log(`Active: ${labelTheme(cat.active)}`);
         console.log(`Favicon color: ${cat.active.faviconColor}`);
+        console.log(`Font: ${cat.active.font}`);
         console.log(`Code theme: ${labelCodeTheme(cat.active)}`);
       }),
     );
@@ -120,6 +132,7 @@ export function registerThemeCommands(
               ? await sdk.theme.set({
                   themeId: id,
                   faviconColor: parseFaviconPref(opts.faviconColor),
+                  font: (await sdk.theme.get()).font,
                 })
               : await sdk.theme.set(id);
           if (outputJson(opts, updated)) return;
@@ -157,6 +170,7 @@ export function registerThemeCommands(
         const updated = await sdk.theme.set({
           themeId: current.themeId,
           faviconColor: parseFaviconPref(color),
+          font: current.font,
         });
         if (outputJson(opts, updated)) return;
         console.log(`Favicon color set to ${updated.faviconColor}`);
@@ -174,9 +188,52 @@ export function registerThemeCommands(
         const updated = await sdk.theme.set({
           themeId: current.themeId,
           faviconColor: defaultFaviconColor,
+          font: current.font,
         });
         if (outputJson(opts, updated)) return;
         console.log(`Favicon color reset to ${updated.faviconColor}`);
+      }),
+    );
+
+  const font = theme
+    .command("font")
+    .description("Manage the app UI font without changing the theme");
+
+  font
+    .command("set <font>")
+    .description(
+      `Set the UI font (${appFontIdSchema.options.join(", ")})`,
+    )
+    .option("--json", "Print machine-readable JSON output")
+    .action(
+      action(async (fontId: string, opts: JsonOutputOptions) => {
+        const sdk = createCliRoomSdk(getUrl());
+        const current = await sdk.theme.get();
+        const updated = await sdk.theme.set({
+          themeId: current.themeId,
+          faviconColor: current.faviconColor,
+          font: parseFontId(fontId),
+        });
+        if (outputJson(opts, updated)) return;
+        console.log(`Font set to ${updated.font}`);
+      }),
+    );
+
+  font
+    .command("reset")
+    .description("Reset the UI font without changing the theme")
+    .option("--json", "Print machine-readable JSON output")
+    .action(
+      action(async (opts: JsonOutputOptions) => {
+        const sdk = createCliRoomSdk(getUrl());
+        const current = await sdk.theme.get();
+        const updated = await sdk.theme.set({
+          themeId: current.themeId,
+          faviconColor: current.faviconColor,
+          font: defaultAppFont,
+        });
+        if (outputJson(opts, updated)) return;
+        console.log(`Font reset to ${updated.font}`);
       }),
     );
 
@@ -209,6 +266,7 @@ export function registerThemeCommands(
           if (id === undefined) {
             console.log(`Active: ${labelTheme(found)}`);
             console.log(`Favicon color: ${found.faviconColor}`);
+            console.log(`Font: ${found.font}`);
           } else {
             console.log(`Theme: ${labelTheme(found)}`);
           }

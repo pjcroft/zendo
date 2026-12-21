@@ -4,8 +4,9 @@ import { cloudroomCommands, cloudroomThreads, deleteThreadEventSuffixInTransacti
 import { and, desc, eq, gt } from "drizzle-orm";
 import { appendThreadEventsInTransaction, appendThreadProvisioningEventInTransaction, materializeBufferedLiveDeltasInTransaction } from "../threads/thread-events.js";
 import { markCustomInstructionsLost } from "../threads/custom-instructions.js";
+import { markModeInstructionsLost } from "../threads/thread-modes.js";
 import { noteCloudReceiptError } from "../system/auth-failure-telemetry.js";
-import { CORE_PLAN_LIMIT, LIMIT_RESUME } from "../system/plan-limit-telemetry.js";
+import { includesCorePlanLimit, LIMIT_RESUME } from "../system/plan-limit-telemetry.js";
 import { cloudTurnsElsewhere, emitPluginTurnFailed } from "../plugins/plugin-thread-events.js";
 import { LEGACY_CODEX_GOAL_EXTENSION_KIND, CLOUD_AGENT_GONE_STATES, THREAD_ACCOUNT_SWITCH_OPERATION, THREAD_CONTEXT_CLEAR_OPERATION, cloudBackgroundCommandEnd, cloudBackgroundCommandEvent, cloudDeltaEvent, cloudItemEvent, codexItemEvent, isStreamDeltaEvent, joinStreamDeltas, reasoningLevelSchema, serviceTierSchema, threadEventSchema, threadScope, turnScope, encodeClientTurnRequestIdNumber, type ProvisioningTranscriptEntry, type SystemThreadProvisioningStatus, type ThreadEvent, type ThreadEventTurnStatus, type CloudBackgroundCommand } from "@cloudroom/domain";
 import { z } from "zod";
@@ -18,21 +19,24 @@ import { binding, command, coreFailure, queuedPrompts, saveBinding, saveCommandS
 const object = z.record(z.string(), z.unknown());
 const nativeFrame = z.object({ method: z.string(), params: object.optional() });
 // GUI provider ID → cloud core harness ID.
-export const CLOUD_HARNESSES = { codex: "codex", pi: "pi", uncensored: "pi", "claude-code": "claude-code", "acp-cursor": "cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "hermes", "acp-devin": "devin", "acp-droid": "droid", "acp-kimi": "kimi", "acp-antigravity": "antigravity", "acp-openclaw": "openclaw", "acp-agent-zero": "agent-zero" } as const;
+export const CLOUD_HARNESSES = { codex: "codex", pi: "pi", "claude-code": "claude-code", "acp-cursor": "cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "hermes", "acp-devin": "devin", "acp-droid": "droid", "acp-kimi": "kimi", "acp-antigravity": "antigravity", "acp-openclaw": "openclaw", "acp-agent-zero": "agent-zero" } as const;
 export type CloudProvider = keyof typeof CLOUD_HARNESSES;
 export const isCloudProvider = (id: string | undefined): id is CloudProvider => id !== undefined && Object.hasOwn(CLOUD_HARNESSES, id);
-export const HARNESS_NAMES: Record<CloudProvider, string> = { codex: "Codex", pi: "Pi", uncensored: "Uncensored", "claude-code": "Claude Code", "acp-cursor": "Cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "Hermes Agent", "acp-devin": "Devin", "acp-droid": "Droid", "acp-kimi": "Kimi Code", "acp-antigravity": "Antigravity", "acp-openclaw": "OpenClaw", "acp-agent-zero": "Agent Zero" };
-/** Uncensored runs on Core's Pi with its own provider (ADR 20261206-131201), so Pi's rules cover both. */
-export const isPi = (id: string | null | undefined): id is "pi" | "uncensored" => id === "pi" || id === "uncensored";
-/** The app's agent for one of Core's harnesses. */
-export const appProvider = (harness: unknown, model?: string | null): CloudProvider | undefined =>
-  harness === "pi" && model?.startsWith("uncensored/") ? "uncensored" : (Object.keys(CLOUD_HARNESSES) as CloudProvider[]).find((id) => CLOUD_HARNESSES[id] === harness);
-/** Accept a GUI provider ID or Core's harness ID. Pi models can identify Uncensored. */
+export const HARNESS_NAMES: Record<CloudProvider, string> = { codex: "Codex", pi: "Pi", "claude-code": "Claude Code", "acp-cursor": "Cursor", "acp-fx": "fx", "acp-opencode": "opencode", "acp-hermes-agent": "Hermes Agent", "acp-devin": "Devin", "acp-droid": "Droid", "acp-kimi": "Kimi Code", "acp-antigravity": "Antigravity", "acp-openclaw": "OpenClaw", "acp-agent-zero": "Agent Zero" };
+export const isPi = (id: string | null | undefined): id is "pi" => id === "pi";
+/** The app's agent for one of Core's harnesses. A Pi session's model can't
+ *  rename its harness: a model under the deleted provider's prefix is
+ *  still just a Pi session, and Pi will refuse a provider it doesn't have. */
+export const appProvider = (harness: unknown, _model?: string | null): CloudProvider | undefined =>
+  (Object.keys(CLOUD_HARNESSES) as CloudProvider[]).find((id) => CLOUD_HARNESSES[id] === harness);
+/** Accept a GUI provider ID or Core's harness ID. An id this build doesn't
+ *  have -- a stale saved pick, say -- normalizes to nothing, and callers
+ *  already refuse that cleanly instead of crashing. */
 export const normalizeCloudProvider = (
   id: string,
   model?: string | null,
 ): CloudProvider | undefined =>
-  id !== "pi" && isCloudProvider(id) ? id : appProvider(id, model);
+  isCloudProvider(id) ? id : appProvider(id, model);
 export function unsupportedCloudProvider(providerId: string): ApiError {
   const valid = Object.keys(CLOUD_HARNESSES).join(", ");
   return new ApiError(
@@ -45,7 +49,9 @@ export const isAcpProvider = (id: string | undefined): id is Extract<CloudProvid
 const FINISHED = ["completed", "failed", "interrupted", "unknown", "unknown_after_restart"];
 /** A message that failed or was cancelled may never have reached the agent. If it carried the custom instructions, the next one must. */
 function lostInstructions(tx: DbTransaction, threadId: string, message: Command | null): void {
-  if (message && (JSON.parse(message.input) as { customInstructions?: string }).customInstructions) markCustomInstructionsLost(tx, threadId);
+  const carried = message ? (JSON.parse(message.input) as { customInstructions?: string; modeInstructions?: string }) : null;
+  if (carried?.customInstructions) markCustomInstructionsLost(tx, threadId);
+  if (carried?.modeInstructions) markModeInstructionsLost(tx, threadId);
 }
 const turnStatus = (state: string): ThreadEventTurnStatus => state === "completed" ? "completed" : state === "interrupted" ? "interrupted" : "failed";
 export function endedTurn(record: SessionRecord): ThreadEventTurnStatus | null {
@@ -60,7 +66,7 @@ const exitDetail = (data: Record<string, unknown>) => {
   const detail = [typeof data.stderr === "string" && `Harness stderr (last lines):\n${data.stderr.trimEnd()}`, typeof data.diagnostic_id === "string" && `Cloudroom diagnostic ID: ${data.diagnostic_id}`].filter(Boolean).join("\n\n");
   return detail ? { detail } : {};
 };
-const roomRequestId = (id: string) => encodeClientTurnRequestIdNumber({ value: createHash("sha256").update(id).digest().readUIntBE(0, 6) });
+export const roomRequestId = (id: string) => encodeClientTurnRequestIdNumber({ value: createHash("sha256").update(id).digest().readUIntBE(0, 6) });
 
 function messageReasoning(input: string, fallback: string): string {
   try {
@@ -118,7 +124,7 @@ function switchContinuation(db: DbQueryConnection, threadId: string, provider: s
   const switched = cloudAccountSwitch(provider);
   const limit = db.select({ data: events.data, createdAt: events.createdAt }).from(events)
     .where(and(eq(events.threadId, threadId), eq(events.type, "system/error"))).orderBy(desc(events.sequence)).limit(1).get();
-  if (!switched || !limit?.data.includes(CORE_PLAN_LIMIT) || (!core && limit.createdAt > switched.at)) return null;
+  if (!switched || !limit || !includesCorePlanLimit(limit.data) || (!core && limit.createdAt > switched.at)) return null;
   return { provider, from: switched.from, to: switched.to };
 }
 
@@ -239,7 +245,7 @@ export const STREAM_BATCH_MAX_RECORDS = 500;
 const PLAIN_RECORD_KINDS = ["item_started", "item_completed", "native_event"];
 // Plain records nobody waits to see: a line of the harness's own chat file (no event, only the cursor), token
 // counts, and tool progress.
-const QUIET_RECORD_KINDS = ["native_record", "usage", "tool_snapshot"];
+const QUIET_RECORD_KINDS = ["native_record", "usage", "tool_snapshot", "thread_meta"];
 
 /**
  * How the stream loop saves a record. Every save is a disk write of about the same size, however little it holds
@@ -374,7 +380,7 @@ export function projectRecords(
         return tx.select({ data: events.data }).from(events).where(and(eq(events.threadId, threadId), eq(events.type, "system/error"), gt(events.sequence, turn))).orderBy(desc(events.sequence)).limit(1).get();
       };
       const error = receipt.error ? codexErrorFields(receipt.error, codexOutage) : null;
-      if (["failed", "unknown", "unknown_after_restart"].includes(receipt.state) && error?.message.includes(CORE_PLAN_LIMIT)) {
+      if (["failed", "unknown", "unknown_after_restart"].includes(receipt.state) && includesCorePlanLimit(error?.message)) {
         receiptPlanLimit = true;
       }
       if (["failed", "unknown", "unknown_after_restart"].includes(receipt.state) && error && !projected.some((event) => event.type === "system/error" && event.message === error.message) && !sameError(JSON.parse(lastError()?.data ?? "{}"), error.message)) {
@@ -414,6 +420,7 @@ export function projectRecords(
       saveBinding(tx, threadId, { nativeId: null, turnId: null, queuePaused: false, error: null });
       saveStatus(tx, threadId, "idle");
       markCustomInstructionsLost(tx, threadId);
+      markModeInstructionsLost(tx, threadId);
       if (typeof data.request_id === "string") saveCommandState(tx, threadId, data.request_id, "completed");
       emit({
         type: "system/operation",
@@ -514,7 +521,7 @@ export function projectRecords(
         const quietStart = (state === "resuming" || state === "starting" || state === "pending") && !waiting && getThread(tx, threadId)?.status === "idle";
         const entered = !quietStart && saveStatus(tx, threadId, waiting ? "active" : status, status === "error" ? coreFailure(state, data) : undefined, record.timestamp_ms);
         if (entered && status === "error") turnedError = true;
-        if (entered && status === "error" && !cloudTurnsElsewhere.has(threadId) && ((typeof data.reason === "string" && data.reason.includes(CORE_PLAN_LIMIT)) || receiptPlanLimit)) {
+        if (entered && status === "error" && !cloudTurnsElsewhere.has(threadId) && ((typeof data.reason === "string" && includesCorePlanLimit(data.reason)) || receiptPlanLimit)) {
           cloudPlanLimit = true;
         }
       }

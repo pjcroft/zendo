@@ -12,12 +12,15 @@ mod guard;
 pub(crate) mod history;
 pub mod info;
 pub(crate) mod prompt;
+pub mod project_delete;
+pub mod purge;
 pub(crate) mod relay;
 pub mod report;
 mod sleep;
 pub mod snippets;
 mod state;
 mod tokens;
+pub(crate) use state::META_FIELDS;
 pub use state::SessionState;
 pub(crate) use tokens::Tokens;
 pub mod thread;
@@ -87,8 +90,12 @@ pub struct Receipt {
     pub error: Option<String>,
 }
 
-/// A start's provider, command guard, co-author stripping, system prompt, parent thread in another sandbox, and the
-/// app's thread and project IDs.
+/// A start's provider, command guard, co-author stripping, system prompt, parent thread in another sandbox, the
+/// app's thread and project IDs, what created it (`origin` and its label: `"test"` for our own probes,
+/// which never appear in a GUI and purge themselves after a week, purge.rs), and an edit boundary. That last
+/// one is either carried over from another session or supplied on a plain start over the authenticated API
+/// (a grant project bounding its first thread from its first process), already resolved to real folders by the
+/// caller in api/mod.rs. The agent socket reaches neither, so an agent still can't grant itself a folder.
 type StartOptions = (
     Option<String>,
     Option<bool>,
@@ -96,6 +103,8 @@ type StartOptions = (
     Option<String>,
     Option<String>,
     (Option<String>, Option<String>),
+    (Option<String>, Option<String>),
+    Option<crate::boundary::Boundary>,
 );
 
 /// A child start the website drives (ADR 20261104-015709): the request it
@@ -236,6 +245,21 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Value>,
     pub reasoning: Option<String>,
+    /// Zendo cross-Mac sync: the Core's per-field thread metadata (title, pin,
+    /// archive, parent, section, visibility, identity, project, reasoning,
+    /// and the terminal `gone`). Each entry is
+    /// `{"value":…, "changed_at":ms, "request_id":…}`; an absent field was
+    /// never set, which the GUI's one-time backfill depends on. Journaled as
+    /// `thread_meta` records, with legacy title/pin/archive records folded in
+    /// (state.rs), so this is the one source of truth every GUI reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thread_meta: BTreeMap<String, Value>,
+    /// First record's time, and the last turn ending or failure: the dates
+    /// every GUI orders by, instead of its own replay clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_at: Option<u64>,
     pub workspace: Option<crate::workspace::Workspace>,
     #[serde(skip)]
     last_activity: Option<u64>,
@@ -316,6 +340,10 @@ pub struct Session {
     // after a restart, or when a copied-in history's totals were not counted yet.
     #[serde(skip)]
     turn_tokens: Option<tokens::Tokens>,
+    // The last segment an Antigravity `usage` reading counted on its own, and its counts then, so the
+    // next reading of that segment folds in only its change (tokens.rs `folded`).
+    #[serde(skip)]
+    usage_anchor: Option<(String, tokens::Tokens)>,
     // The effort a turn was sent to the harness with, by request: `thread show` reports it while that turn runs, even
     // after the thread's effort changes (#2028). Memory only: after a restart it says the prompt's or the thread's.
     #[serde(skip)]
@@ -340,6 +368,48 @@ pub struct Session {
     // Last explicit Claude auto-compact window (>= 100k), kept across wakes, loops, and resumes.
     #[serde(skip)]
     pub(crate) auto_compact_window: Option<u64>,
+}
+
+/// Why a harness's tools sit outside any per-thread ruleset, when they do: OpenClaw always
+/// runs them in a gateway the Core shares across threads, and so does a Hermes new enough to
+/// have one. A ruleset on the ACP client would bound nothing that matters, so the pill says so
+/// instead of looking reassuring, the agent is told the same thing, and a bounded thread can't
+/// spawn either one as a child (children.rs).
+fn gateway_reason(config: &Config, kind: runtime::Kind) -> Option<String> {
+    if kind == runtime::Kind::OpenClaw {
+        Some("OpenClaw runs its tools in a shared gateway, so the boundary can't reach them. The command guard still watches what it asks permission for.".to_owned())
+    } else if kind == runtime::Kind::Hermes
+        && config.harnesses.get(&runtime::Kind::Hermes).is_some_and(runtime::hermes::uses_gateway)
+    {
+        Some("This Hermes runs its tools under a shared gateway, so the boundary can't reach them. The command guard still watches what it asks permission for.".to_owned())
+    } else {
+        None
+    }
+}
+
+/// The one enforcement decision, for the pill and the agent's note alike. They used to decide
+/// separately, which is how the pill could say nothing enforces a boundary while the agent was
+/// told the kernel did.
+fn boundary_enforcement(config: &Config, kind: runtime::Kind) -> crate::boundary::Enforcement {
+    use crate::boundary::Enforcement;
+    if let Some(why) = gateway_reason(config, kind) {
+        return Enforcement::None(why);
+    }
+    match (&config.storage, crate::boundary::landlock_abi()) {
+        (None, _) => Enforcement::None("This Core runs without disk protection, so nothing enforces the boundary.".to_owned()),
+        (Some(policy), _) if policy.agent_sudo => Enforcement::None("Agents here have sudo and the sandbox is the boundary, so a per-thread one can't be applied.".to_owned()),
+        (Some(_), Err(why)) => Enforcement::None(format!("Nothing enforces the boundary here: {why}.")),
+        (Some(_), Ok(_)) => Enforcement::Kernel,
+    }
+}
+
+/// The system prompt with the boundary told to the agent up front, for the harnesses that take
+/// one. The rest learn from the refusal itself and from $TMPDIR.
+fn boundary_prompt(prompt: Option<String>, plan: &crate::boundary::Plan, workspace: &std::path::Path, enforcement: &crate::boundary::Enforcement) -> Option<String> {
+    match (prompt, plan.prompt_note(workspace, enforcement)) {
+        (Some(prompt), Some(note)) => Some(format!("{prompt}\n\n{note}")),
+        (prompt, note) => prompt.or(note),
+    }
 }
 
 impl Session {
@@ -398,6 +468,22 @@ impl Session {
             .unwrap_or(true)
     }
 
+    /// This thread's edit boundary: what the user last set with the pill, else what its start
+    /// recorded, else full — a session with neither predates boundaries, and narrowing it
+    /// without being asked would look like its folders breaking.
+    pub(super) fn boundary(&self) -> crate::boundary::Boundary {
+        self.thread_meta
+            .get("boundary")
+            .and_then(|entry| crate::boundary::Boundary::from_json(&entry["value"]))
+            .or_else(|| {
+                self.receipts
+                    .values()
+                    .find(|r| r.command == "start")
+                    .and_then(|r| crate::boundary::Boundary::from_json(&r.input["boundary"]))
+            })
+            .unwrap_or_else(crate::boundary::Boundary::full)
+    }
+
     fn strip_ai_co_authors(&self) -> bool {
         self.receipts
             .values()
@@ -428,6 +514,34 @@ impl Session {
             .values()
             .find(|r| r.command == "start")
             .and_then(|r| r.input["thread_id"].as_str())
+    }
+
+    /// Zendo cross-Mac sync: the thread ID every GUI gives this session. The
+    /// identity a GUI recorded wins, then the start's own `thread_id` (an
+    /// agent switch or project move keeps it); a session no GUI named — an
+    /// agent's child, an API start — gets one derived from its session ID
+    /// alone, so the address a Mac reached the Core by can't change it.
+    fn canonical_thread_id(&self) -> String {
+        if let Some(id) = self
+            .thread_meta
+            .get("identity")
+            .and_then(|e| e["value"]["thread_id"].as_str())
+            .or_else(|| self.thread_id())
+        {
+            return id.to_owned();
+        }
+        let alphabet = b"23456789abcdefghijkmnpqrstuvwxyz";
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            format!("core:{}", self.session_id).as_bytes(),
+        );
+        format!(
+            "thr_{}",
+            digest.as_ref()[..10]
+                .iter()
+                .map(|b| alphabet[*b as usize % 32] as char)
+                .collect::<String>()
+        )
     }
 
     /// `ROOM_THREAD_ID` and `ROOM_PROJECT_ID` for the agent's shells, from the app's IDs at start (#199).
@@ -578,6 +692,9 @@ pub(crate) const PLAN_ONLY_REFUSED: &str = "extra credits are off for loops";
 pub(crate) const PLAN_ONLY_STOPPED: &str =
     "Stopped: this loop run would spend extra credits, and Stop at plan limit is on.";
 const JOURNAL_UNWRITABLE: &str = "session journal is not writable";
+/// A deleted thread's ID, asked for again. The tombstone is what lets Core say this instead of treating
+/// the ID as new, which is how an offline Mac's copy used to come back (purge.rs).
+pub(crate) const DELETED: &str = "this thread was deleted permanently";
 type Result<T> = std::result::Result<T, Error>;
 
 struct Local {
@@ -596,6 +713,11 @@ struct Local {
     draining: bool,
     // The journal position of the latest replay snapshot (or failed attempt).
     snapshot_at: u64,
+    /// Real delete (purge.rs): which rewrite of the journal this is, the dead IDs kept so a Mac that was
+    /// offline can't offer a deleted thread back, and a cached journal size for the session list.
+    generation: String,
+    tombstones: BTreeMap<String, purge::Tombstone>,
+    journal_bytes: Option<(Instant, u64)>,
     // The shared browser, paused by the idle sleeper while nothing may use it (#610).
     browser: sleep::Browser,
     // The agent account that owns that browser; None when agents run as Core's own account.
@@ -640,6 +762,11 @@ pub struct Manager {
     codex_login: Mutex<Option<String>>,
     /// When plan reports may be sent again after an outage, and the last wait (ms).
     report_retry: Mutex<(u64, u64)>,
+    /// War Room fork: the core-side UI-preferences store (warroom.rs).
+    pub(crate) preferences: crate::warroom::Preferences,
+    pub(crate) openrouter_catalog: crate::warroom::OpenRouterCatalog,
+    /// One journal rewrite at a time, whoever asked: the purge loop or Settings' "compact now".
+    purging: tokio::sync::Mutex<()>,
 }
 
 /// Fails the queued messages from other threads that waited over `max` ms (`prompt::stale_tell`), which a restart
@@ -693,12 +820,24 @@ fn restart_reason(status: Option<u32>) -> String {
         Some(n @ 1..=128) => format!(" after exit status {n}"),
         _ => String::new(),
     };
-    format!("Cloudroom restarted{how} while this ran; its result is unknown.")
+    format!("Zendo restarted{how} while this ran; its result is unknown.")
 }
 
 impl Manager {
     pub fn open(config: Config) -> io::Result<Arc<Self>> {
         let mut local = Local::open(&config.state_dir)?;
+        // Deletes an older core recorded only as tombstones, and any a crash caught between the journal
+        // and the ledger: cascade them and ledger them now, so the purge loop can make them real and no
+        // child shows up live under a deleted parent meanwhile (purge.rs).
+        let deleted: Vec<_> = local
+            .sessions
+            .values()
+            .filter(|s| s.gone())
+            .map(|s| s.session_id.clone())
+            .collect();
+        for id in deleted {
+            local.gone_cascade(&id)?;
+        }
         local.browser_owner = config.storage.as_ref().map(|p| p.agent_uid);
         // A turn still open here was cut off by an exit without cleanup. The supervisor passes that exit (#1763).
         let previous_exit = std::env::var("CLOUDROOM_PREVIOUS_EXIT")
@@ -881,6 +1020,8 @@ impl Manager {
         let repo_sync = crate::workspace::repo_sync::RepoSync::new(&config);
         let previews = crate::preview::Previews::open(&config)?;
         let history = history::History::new(&config)?;
+        let preferences = crate::warroom::Preferences::open(&config.state_dir)?;
+        let openrouter_catalog = crate::warroom::OpenRouterCatalog::open(&config.state_dir);
         let plan = accounts::PlanState::load(&config.state_dir);
         let local = Arc::new(Mutex::new(local));
         let (registry, served) = (local.clone(), previews.clone());
@@ -938,6 +1079,9 @@ impl Manager {
             plan: Mutex::new(plan),
             codex_login: Mutex::new(None),
             report_retry: Mutex::new((0, 0)),
+            preferences,
+            openrouter_catalog,
+            purging: tokio::sync::Mutex::new(()),
             // Bound cold-start CPU contention, not the number of running sessions.
             startups: Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1)),
@@ -1026,6 +1170,9 @@ impl Manager {
     pub fn freeze(&self, id: &str, request: &str, release: bool) -> Result<Value> {
         let mut local = self.local.lock().unwrap();
         let session = local.sessions.get_mut(id).ok_or(Error::NotFound)?;
+        if session.gone() {
+            return Err(Error::Conflict(DELETED));
+        }
         let now = now_ms();
         if session
             .frozen
@@ -1056,20 +1203,28 @@ impl Manager {
             .is_some_and(|(held, until)| held == request && *until > now_ms())
     }
 
+    /// A session new work may touch: present, and not deleted.
+    pub(crate) fn live(&self, id: &str) -> Result<()> {
+        let local = self.local.lock().unwrap();
+        match local.sessions.get(id) {
+            Some(s) if s.gone() => Err(Error::Conflict(DELETED)),
+            Some(_) => Ok(()),
+            None if local.tombstones.contains_key(id) => Err(Error::Conflict(DELETED)),
+            None => Err(Error::NotFound),
+        }
+    }
+
     /// The user renames session `id` in an app (#237). Never reported: the app sends a thread's own rename to the website.
     pub fn set_title(&self, id: &str, title: &str) -> Result<()> {
-        if !self.local.lock().unwrap().sessions.contains_key(id) {
-            return Err(Error::NotFound);
-        }
+        self.live(id)?;
         Ok(self.note(id, "title", json!({"title":title,"user":true}))?)
     }
 
     /// The user archives or restores session `id` in an app (#237): a thread sharing another's sandbox, which has no
     /// website row, or a thread its agent archived while a child kept the sandbox, restored before the website heard.
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
-        if !self.local.lock().unwrap().sessions.contains_key(id) {
-            return Err(Error::NotFound);
-        }
+        // Deleted included: an unarchive must never bring a deleted thread back.
+        self.live(id)?;
         // A restore gets its own record kind: apps before #237 archive the thread on any `archive` record.
         let (kind, data) = if archived {
             ("archive", json!({"archived":true,"user":true}))
@@ -1077,6 +1232,165 @@ impl Manager {
             ("unarchive", json!({"user":true}))
         };
         Ok(self.note(id, kind, data)?)
+    }
+
+    /// Zendo cross-Mac sync: applies GUI thread-metadata patches, last writer
+    /// wins per field by (`changed_at`, `request_id`). A patch that loses, or
+    /// repeats one already held, appends nothing, so a retry after a lost
+    /// answer is a no-op and an edit pushed late never clobbers a newer one
+    /// from another Mac. `gone` is terminal (state.rs `meta_applies`), and a
+    /// set identity's thread ID never changes. Answers each patch's outcome
+    /// with the session's current metadata either way.
+    /// A thread's boundary as the pill should show it, including whether anything is actually
+    /// enforcing it. OpenClaw is the honest exception: its tools run in a gateway the Core
+    /// shares across threads, so a per-thread ruleset on the ACP client would bound nothing
+    /// that matters, and the pill says so instead of looking reassuring.
+    pub fn boundary_report(&self, id: &str) -> Result<Value> {
+        let local = self.local.lock().unwrap();
+        let session = local.sessions.get(id).ok_or(Error::NotFound)?;
+        let boundary = session.boundary();
+        let plan = crate::boundary::Plan::new(boundary.clone(), &self.config.account_home, id);
+        let enforcement = boundary_enforcement(&self.config, session.harness);
+        let (enforced, why) = if boundary.bounded() {
+            (enforcement.enforced(), enforcement.reason())
+        } else {
+            (false, None)
+        };
+        // A running agent's own skipped list, not a fresh look at the disk: a NAS that came
+        // back after launch still isn't in that process's ruleset, and the pill shouldn't
+        // quietly start claiming it is. With no agent, the next launch is what matters.
+        let skipped: Vec<_> = match &session.handle {
+            Some(handle) if enforced && !session.boundary_sleep_pending() => {
+                handle.boundary_skipped()
+            }
+            _ => plan.missing_folders(),
+        }
+        .into_iter()
+        .filter(|folder| boundary.folders.contains(folder))
+        .collect();
+        Ok(json!({
+            "boundary": boundary.to_json(),
+            "workspace": session.workspace.as_ref().map(|w| w.path.to_string_lossy().into_owned()),
+            // The pill can't tell the truth from a path string: an old thread in the
+            // whole root, a chat in its own folder and a project all need different
+            // words, and only the core knows which one this is.
+            "workspace_shape": session.workspace.as_ref().map(|w| self.workspaces.shape(w)),
+            "workspace_id": session.workspace.as_ref().map(|w| w.id.clone()),
+            "scratch": plan.scratch.to_string_lossy(),
+            "enforced": enforced,
+            "unenforced_reason": why,
+            "landlock_abi": crate::boundary::landlock_abi().ok(),
+            "running": session.handle.is_some(),
+            "busy": session.busy(),
+            // What a change actually did, so the pill never has to guess from "was it running
+            // before I clicked": a restart already under way, one due before anything else
+            // runs, and whether a turn is still finishing under the old ruleset.
+            "pending": session.boundary_sleep_pending(),
+            "releasing": session.releasing,
+            "resumable": session.can_resume(),
+            "turn_running": session.current_request.is_some()
+                && matches!(session.state, SessionState::StartingTurn | SessionState::Running | SessionState::Interrupting),
+            "skipped_folders": skipped.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>(),
+            "harness": session.harness,
+        }))
+    }
+
+    /// What Add a folder may offer this session (workspace/folder.rs). A project
+    /// thread gets `files: null`; the dialog only exists for the other two shapes,
+    /// and asking anyway shouldn't invent a list.
+    pub fn folder_files_report(&self, id: &str) -> Result<Value> {
+        let (workspace, created, last) = {
+            let local = self.local.lock().unwrap();
+            let session = local.sessions.get(id).ok_or(Error::NotFound)?;
+            let workspace = session.workspace.clone().ok_or(Error::NotFound)?;
+            // A busy thread's life runs to now, whatever its last finished record says.
+            let last = if session.busy() || !session.queue.is_empty() {
+                Some(now_ms())
+            } else {
+                session.last_activity.or(session.attention_at)
+            };
+            (workspace, session.created_at, last)
+        };
+        let files = self.workspaces.folder_files(&workspace, created, last)?;
+        Ok(json!({
+            "shape": self.workspaces.shape(&workspace),
+            "workspace": workspace.path,
+            "workspace_id": workspace.id,
+            "attributable": self.workspaces.shape(&workspace) == "chat",
+            "files": files.map(|files| files.iter().map(|f| f.json()).collect::<Vec<_>>()),
+        }))
+    }
+
+    /// Copies ticked files from the session a thread came from into the project
+    /// folder it moved to. Both ends are sessions, never paths, and the workspace
+    /// layer re-checks every name against what it would offer right now.
+    pub async fn copy_folder_files(&self, from: &str, to: &str, names: &[String]) -> Result<Value> {
+        let (source, destination) = {
+            let local = self.local.lock().unwrap();
+            let workspace = |id: &str| {
+                local
+                    .sessions
+                    .get(id)
+                    .and_then(|s| s.workspace.clone())
+                    .ok_or(Error::NotFound)
+            };
+            (workspace(from)?, workspace(to)?)
+        };
+        if self.storage.blocks() {
+            return Err(Error::Conflict("storage unsafe; the file copy is blocked"));
+        }
+        Ok(self.workspaces.copy_folder_files(&source, &destination, names).await?)
+    }
+
+    pub fn set_thread_meta(&self, id: &str, patches: &[Value]) -> Result<Value> {
+        let mut local = self.local.lock().unwrap();
+        if !local.sessions.contains_key(id) {
+            // A Mac that was offline through the purge pushes its queued edits for a dead ID. They're
+            // dropped, not refused: a refusal would sit in its outbox retrying forever, and the tombstone
+            // in its next session list is what actually tells it the thread is gone.
+            if local.tombstones.contains_key(id) {
+                let results: Vec<_> = patches
+                    .iter()
+                    .map(|p| json!({"field":p["field"],"applied":false}))
+                    .collect();
+                return Ok(json!({"id":id,"results":results,"meta":{},"gone":true,
+                    "generation":local.generation}));
+            }
+            return Err(Error::NotFound);
+        }
+        let mut results = Vec::new();
+        for patch in patches {
+            let field = patch["field"].as_str().unwrap_or_default().to_owned();
+            // No edit counts from later than the Core received it, so a Mac whose clock runs a year fast
+            // can't lock a field against every honest edit that follows. The clamped time is what the
+            // journal keeps (state.rs clamps again against the record's own time, for any record that
+            // reaches replay another way), so a restart reaches the same winner.
+            let changed_at = patch["changed_at"].as_u64().unwrap_or_default().min(now_ms());
+            let request_id = patch["request_id"].as_str().unwrap_or_default().to_owned();
+            let session = &local.sessions[id];
+            // The canonical thread ID is set once: a different one is another
+            // thread, whatever its clock says.
+            let identity_kept = field != "identity"
+                || session
+                    .thread_meta
+                    .get("identity")
+                    .and_then(|e| e["value"]["thread_id"].as_str())
+                    .is_none_or(|held| Some(held) == patch["value"]["thread_id"].as_str());
+            let applied = identity_kept
+                && state::meta_applies(session, &field, &patch["value"], changed_at, &request_id);
+            if applied {
+                let mut patch = patch.clone();
+                patch["changed_at"] = json!(changed_at);
+                local.append(id, "thread_meta", patch, None)?;
+            }
+            results.push(json!({"field":field,"applied":applied}));
+        }
+        // A delete takes the whole thread with it here too, not just in the GUI that sent it: children,
+        // and the sessions an agent switch continued it into or from. The ledger entry lands now; the
+        // bytes follow on the purge loop's short timer (purge.rs).
+        let gone_sessions = local.gone_cascade(id)?;
+        Ok(json!({"id":id,"results":results,"meta":local.sessions[id].thread_meta,
+            "gone_sessions":gone_sessions,"generation":local.generation}))
     }
 
     /// Names this Core's start for the website: every wake starts Core with a new token (#237, web `coreThread`).
@@ -1226,6 +1540,9 @@ impl Manager {
                 "waiting",
                 "sent",
                 "quiet",
+                // The Core assigns it, so a retry of a start recorded before boundaries existed
+                // isn't a different request.
+                "boundary",
             ] {
                 fields.remove(key);
             }
@@ -1325,27 +1642,27 @@ impl Manager {
                 "connected" => {}
                 "missing" if status.message == Some(runtime::auth::LOGIN_REJECTED) => {
                     return Err(Error::Conflict(
-                        "connect Codex before starting cloud work: OpenAI rejected this sandbox's Codex login. Sign in to Codex again in Cloudroom's Agents settings, then retry",
+                        "connect Codex before starting cloud work: OpenAI rejected this sandbox's Codex login. Sign in to Codex again in Zendo's Agents settings, then retry",
                     ));
                 }
                 "missing" => {
                     return Err(Error::Conflict(
-                        "connect Codex before starting cloud work: this sandbox has no Codex login. Sign in to Codex in Cloudroom's Agents settings, then retry",
+                        "connect Codex before starting cloud work: this sandbox has no Codex login. Sign in to Codex in Zendo's Agents settings, then retry",
                     ));
                 }
                 "waiting" => {
                     return Err(Error::Conflict(
-                        "connect Codex before starting cloud work: a Codex sign-in here is not finished. Finish it or sign in again in Cloudroom's Agents settings, then retry",
+                        "connect Codex before starting cloud work: a Codex sign-in here is not finished. Finish it or sign in again in Zendo's Agents settings, then retry",
                     ));
                 }
                 "expired" => {
                     return Err(Error::Conflict(
-                        "connect Codex before starting cloud work: a Codex sign-in here expired before it was finished. Sign in again in Cloudroom's Agents settings, then retry",
+                        "connect Codex before starting cloud work: a Codex sign-in here expired before it was finished. Sign in again in Zendo's Agents settings, then retry",
                     ));
                 }
                 "error" => {
                     return Err(Error::Conflict(
-                        "connect Codex before starting cloud work: a Codex sign-in here failed, or its saved login is invalid. Sign in again in Cloudroom's Agents settings, then retry",
+                        "connect Codex before starting cloud work: a Codex sign-in here failed, or its saved login is invalid. Sign in again in Zendo's Agents settings, then retry",
                     ));
                 }
                 "limited" => return Err(Error::Conflict("Codex usage limit reached")),
@@ -1390,6 +1707,24 @@ impl Manager {
         harness: Option<runtime::Kind>,
         model: Option<String>,
         reasoning: Option<String>,
+        workspace: (Option<String>, Option<String>),
+        options: StartOptions,
+    ) -> Result<(String, Receipt)> {
+        self.start_inner(request, harness, model, reasoning, workspace, options, None)
+            .await
+    }
+
+    /// `preserved` is a workspace a continuation keeps exactly as it was. It never
+    /// arrives over the API: an old thread rooted in `/code` has to survive a model
+    /// switch without being silently moved into an empty chat folder, but no caller
+    /// outside the core may ask for the root and get it.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_inner(
+        self: &Arc<Self>,
+        request: String,
+        harness: Option<runtime::Kind>,
+        model: Option<String>,
+        reasoning: Option<String>,
         (workspace, workspace_name): (Option<String>, Option<String>),
         (
             provider,
@@ -1398,9 +1733,22 @@ impl Manager {
             system_prompt,
             parent_thread,
             (thread_id, project_id),
+            (origin, origin_label),
+            boundary,
         ): StartOptions,
+        preserved: Option<crate::workspace::Workspace>,
     ) -> Result<(String, Receipt)> {
         let id = format!("cr_{request}");
+        // A dead ID never starts again, whether its bytes are already purged or the compaction hasn't
+        // run yet. Scripts that reuse a fixed probe name get told plainly and can pick a fresh one.
+        {
+            let local = self.local.lock().unwrap();
+            if local.tombstones.contains_key(&id)
+                || local.sessions.get(&id).is_some_and(Session::gone)
+            {
+                return Err(Error::Conflict(DELETED));
+            }
+        }
         let kind = harness
             .or_else(|| {
                 self.local
@@ -1419,6 +1767,11 @@ impl Manager {
         if command_guard_enabled == Some(false) {
             input["command_guard_enabled"] = json!(false);
         }
+        // Recorded in the start so a session from before boundaries existed is recognisable by
+        // its absence, and keeps the full access it was mid-job with.
+        input["boundary"] = boundary
+            .unwrap_or_else(crate::boundary::Boundary::project)
+            .to_json();
         if strip_ai_co_authors == Some(false) {
             input["strip_ai_co_authors"] = json!(false);
         }
@@ -1441,6 +1794,14 @@ impl Manager {
             crate::workspace::valid_id(project)
                 .map_err(|_| Error::Conflict("invalid project_id"))?;
             input["project_id"] = json!(project);
+        }
+        // What created it, durable in the start receipt. Core refuses nothing here; it just records
+        // what a session is, and `test` is the one value that changes how it's treated (purge.rs).
+        if let Some(origin) = &origin {
+            input["origin"] = json!(origin);
+            if let Some(label) = &origin_label {
+                input["origin_label"] = json!(label);
+            }
         }
         if let Some(model) = &model {
             input["model"] = json!(model);
@@ -1519,18 +1880,23 @@ impl Manager {
         }
         ready?;
         supported?;
-        let workspace = match workspace {
-            // Unregistered like legacy sessions, so no project folder is created.
-            Some(id) if id == crate::workspace::ROOT => crate::workspace::Workspace {
-                id: "legacy".into(),
-                path: self.workspaces.root().to_path_buf(),
-                parent: None,
-            },
-            Some(id) => self
+        let workspace = match (preserved, workspace) {
+            (Some(workspace), _) => workspace,
+            // No project means this thread's own chat folder. `root` is the older
+            // spelling of the same request, kept so an older Mac allocates a chat
+            // folder too instead of minting another thread in `/code` itself.
+            (None, Some(name)) if crate::workspace::folderless(&name) => {
+                self.workspaces
+                    .chat(&id)
+                    .map_err(|_| Error::Conflict("workspace mapping unavailable"))?
+            }
+            (None, Some(name)) => self
                 .workspaces
-                .resolve(&id, workspace_name.as_deref())
+                .resolve(&name, workspace_name.as_deref())
                 .map_err(|_| Error::Conflict("workspace mapping unavailable"))?,
-            None => crate::workspace::Workspace {
+            // No workspace named at all is the configured default repository
+            // (`/code/example` on the server), which must keep working exactly as it did.
+            (None, None) => crate::workspace::Workspace {
                 id: "legacy".into(),
                 path: self.config.repository.clone(),
                 parent: None,
@@ -1659,6 +2025,9 @@ impl Manager {
         let (old, options) = {
             let mut local = self.local.lock().unwrap();
             let s = local.sessions.get(&from).ok_or(Error::NotFound)?;
+            if s.gone() {
+                return Err(Error::Conflict(DELETED));
+            }
             if s.parent_session.is_some() {
                 return Err(Error::Conflict(
                     "a thread sharing its parent's sandbox keeps its agent",
@@ -1702,6 +2071,13 @@ impl Manager {
                     thread_id.or_else(|| s.thread_id().map(str::to_owned)),
                     project_id.or_else(|| s.project_id().filter(|_| !moved).map(str::to_owned)),
                 ),
+                // A probe that switches agents is still a probe.
+                (
+                    s.origin().map(str::to_owned),
+                    s.origin_label().map(str::to_owned),
+                ),
+                // The same thread, so the same boundary — including full, for one that predates them.
+                Some(s.boundary()),
             );
             let old = (
                 s.harness,
@@ -1717,12 +2093,23 @@ impl Manager {
         let (old_harness, old_model, old_reasoning, old_workspace, last_app_prompt, earlier) = old;
         let harness = harness.unwrap_or(old_harness);
         let model = model.or_else(|| (harness == old_harness).then_some(old_model).flatten());
-        // Same folder as before, unless a project move names another (the app's rule before #237).
-        let workspace = workspace.or_else(|| match &old_workspace {
-            Some(w) if w.id != "legacy" => Some(w.id.clone()),
-            Some(w) if w.path != self.config.repository => Some(crate::workspace::ROOT.to_owned()),
-            _ => None,
-        });
+        // Same folder as before, unless a project move names another (the app's rule
+        // before #237). The cases matter now that "no project" allocates a folder:
+        // a model switch must keep the exact workspace, old shared root included,
+        // because moving that thread into an empty chat folder would strand the
+        // files it made next to everyone else's. Only a move out of a real project
+        // into Personal earns a fresh chat folder, and that's the one case where
+        // the caller names `root`/`chat` from somewhere that isn't already either.
+        let folderless = workspace
+            .as_deref()
+            .is_some_and(crate::workspace::folderless);
+        let (workspace, preserved) = match (&workspace, &old_workspace) {
+            (None, Some(old)) => (None, Some(old.clone())),
+            (Some(_), Some(old)) if folderless && self.workspaces.shape(old) != "project" => {
+                (None, Some(old.clone()))
+            }
+            _ => (workspace, None),
+        };
         let release = |manager: &Self| {
             let _ = manager.note(&from, "continuing", json!({"session":null}));
         };
@@ -1730,13 +2117,14 @@ impl Manager {
         let history = self.history_markdown(&from, earlier.as_ref()).await;
         *step = "start";
         let started = self
-            .start(
+            .start_inner(
                 request.clone(),
                 Some(harness),
                 model,
                 reasoning.or(old_reasoning),
                 (workspace, workspace_name),
                 options,
+                preserved,
             )
             .await;
         let (id, receipt) = match started {
@@ -1778,7 +2166,16 @@ impl Manager {
         if let Some((full, _)) = &history {
             prompt::save_history(&self.config.state_dir, &id, full);
         }
-        let continued = json!({"from":from,"history":path,"last_app_prompt":last_app_prompt});
+        // Zendo cross-Mac sync: a switched or moved thread keeps its title,
+        // pin, placement and dates, instead of landing as a fresh session.
+        let (inherited, created_at, attention_at) = {
+            let local = self.local.lock().unwrap();
+            local.sessions.get(&from).map_or((json!({}), None, None), |s| {
+                (json!(s.thread_meta), s.created_at, s.attention_at)
+            })
+        };
+        let continued = json!({"from":from,"history":path,"last_app_prompt":last_app_prompt,
+            "thread_meta":inherited,"created_at":created_at,"attention_at":attention_at});
         self.note(&id, "continued", continued)?;
         if let (Some(path), Some((_, tail))) = (&path, &history) {
             let what = if harness == old_harness {
@@ -2323,9 +2720,18 @@ impl Manager {
         };
         let workspace = loop {
             let workspace = {
-                let local = self.local.lock().unwrap();
-                let session = &local.sessions[&id];
+                let mut local = self.local.lock().unwrap();
+                let Some(session) = local.sessions.get(&id) else {
+                    return;
+                };
                 if self.is_stopping() || session.close_request.is_some() {
+                    return;
+                }
+                // Deleted before its agent ever existed. Close it here, or it would sit pending forever
+                // and the purge, which only takes settled sessions, could never reach it.
+                if session.gone() {
+                    let _ = local.append(&id, "state", json!({"state":SessionState::Closed}), None);
+                    let _ = local.fail_pending(&id);
                     return;
                 }
                 session.workspace.clone()
@@ -2365,7 +2771,13 @@ impl Manager {
                 let (kind, reasoning) = (session.harness, session.reasoning.clone());
                 let command_guard_enabled = session.command_guard_enabled();
                 let strip_ai_co_authors = session.strip_ai_co_authors();
-                let system_prompt = crate::workspace::repo_sync::RepoSync::prompt(&config.repository, session.system_prompt());
+                config.boundary = Some(crate::boundary::Plan::new(session.boundary(), &config.account_home, &id));
+                let system_prompt = boundary_prompt(
+                    crate::workspace::repo_sync::RepoSync::prompt(&config.repository, session.system_prompt()),
+                    config.boundary.as_ref().unwrap(),
+                    &config.repository,
+                    &boundary_enforcement(&config, kind),
+                );
                 let room_env = session.room_env();
                 failure_reason = "The side chat's source conversation could not be copied";
                 fork = children::fork_history(&local, &id, &request)?;
@@ -2572,6 +2984,14 @@ impl Manager {
         let (receipt, next) = {
             let mut local = self.local.lock().unwrap();
             let session = local.sessions.get(id).ok_or(Error::NotFound)?;
+            // A deleted thread takes no new work while its bytes wait for the compaction. Stopping,
+            // sleeping and closing still work, since that's how the delete itself settles the agent.
+            // Once purged it's simply not found, and the tombstone in the session list says why.
+            if session.gone()
+                && !matches!(command, "stop" | "sleep" | "close" | "interrupt" | "cancel")
+            {
+                return Err(Error::Conflict(DELETED));
+            }
             if let Some(receipt) = Self::retry(session, &request, command, &input)? {
                 return Ok(receipt);
             }
@@ -2634,6 +3054,16 @@ impl Manager {
                 }
                 return Err(Error::Conflict(
                     "this thread was asleep and is waking up; try again in a few seconds",
+                ));
+            }
+            // A rewind's replacement is a real turn and a goal call talks to the live agent,
+            // so neither may slip past a pending boundary restart the way a prompt no longer
+            // can. There's no queue for either one, so the restart starts now and the caller
+            // tries again against the new agent. A compaction can wait, and does: it runs no
+            // tools, and its end advances the session into the restart.
+            if matches!(command, "goal" | "rewind") && self.sleep_for_boundary(&mut local, id) {
+                return Err(Error::Conflict(
+                    "the agent is restarting under this thread's new edit boundary; try again in a few seconds",
                 ));
             }
             let session = &local.sessions[id];
@@ -2937,7 +3367,9 @@ impl Manager {
                 ));
             }
             let target = session.current_request.clone();
-            let deliver_now = deliver_now && !self.sleep_for_login(&mut local, id);
+            let deliver_now = deliver_now
+                && !self.sleep_for_boundary(&mut local, id)
+                && !self.sleep_for_login(&mut local, id);
             let receipt = Receipt {
                 request_id: request.clone(),
                 command: command.into(),
@@ -3430,6 +3862,7 @@ impl Manager {
             let workspace = session.workspace.clone().ok_or_else(|| {
                 RewindError::Failed(io::Error::other("session workspace missing"))
             })?;
+            config.boundary = Some(crate::boundary::Plan::new(session.boundary(), &config.account_home, id));
             (workspace, session.continued.clone(), session.harness)
         };
         config.repository = workspace.path.canonicalize().map_err(RewindError::Failed)?;
@@ -3599,6 +4032,18 @@ impl Manager {
             self.release(local, id);
             return;
         }
+        // A boundary change restarts the agent before anything else runs, the same shape as
+        // Agent Zero's freeing above. The ordinary sleep this used to ride only ever landed on
+        // an idle agent with no queue and no background jobs (`can_sleep`), so narrowing a
+        // thread mid-turn with a message queued kept the old access for every turn after it,
+        // indefinitely, while the pill said the next message would restart it. The turn in
+        // flight when Paul clicked still finishes — this runs once it settles — and then the
+        // agent goes, queued work and all: `slept` wakes it straight back up under the new
+        // ruleset, and its background tasks get the usual ended-tasks note.
+        if session.boundary_release_due() {
+            self.release(local, id);
+            return;
+        }
         // A waiting compaction runs now, before queued messages. A stop cancels it, and so does a loop run's guard
         // once extra credits pay (ADR 0292).
         let waiting = (session.compact_request.clone()).filter(|request| {
@@ -3729,24 +4174,41 @@ impl Manager {
 
     /// Saves a `usage` reading and records the tokens spent since the last one (`tokens` diagnostics).
     fn append_usage(&self, local: &mut Local, id: &str, usage: Value) {
-        let spent = local
+        let _ = self.append_usage_record(local, id, usage, None);
+    }
+
+    /// The same, for a reading the harness streamed itself, whose native frame belongs in the journal.
+    /// What's spent is the change in the session's totals across the append, not a number read out of
+    /// the reading beforehand: an Antigravity segment only becomes session totals inside `append`, and
+    /// measuring it before that would leave every streamed reading — which is to say, all of
+    /// Antigravity's work — out of the diagnostics, since the turn-end snapshot that follows changes
+    /// nothing. A restored base still reports nothing, as before.
+    fn append_usage_record(
+        &self,
+        local: &mut Local,
+        id: &str,
+        usage: Value,
+        native: Option<String>,
+    ) -> io::Result<()> {
+        let before = local
             .sessions
             .get(id)
             .filter(|session| !session.tokens_restored)
-            .and_then(|session| {
-                let spent = tokens::Tokens::of(&usage, session.harness)?.since(session.tokens);
-                (spent != tokens::Tokens::default()).then(|| Signal::Tokens {
-                    harness: session.harness,
-                    model: crate::observability::public_model(session.model.as_deref()),
-                    child: session.parent_session.is_some(),
-                    tokens: spent,
-                })
-            });
-        if local.append(id, "usage", usage, None).is_ok()
-            && let Some(spent) = spent
-        {
+            .map(|session| session.tokens);
+        local.append(id, "usage", usage, native)?;
+        if let Some(spent) = before.and_then(|before| {
+            let session = local.sessions.get(id)?;
+            let spent = session.tokens.since(before);
+            (spent != tokens::Tokens::default()).then(|| Signal::Tokens {
+                harness: session.harness,
+                model: crate::observability::public_model(session.model.as_deref()),
+                child: session.parent_session.is_some(),
+                tokens: spent,
+            })
+        }) {
             self.observability.record(spent);
         }
+        Ok(())
     }
 
     /// Forward one native event into the record path, shutting the harness on the first recording failure.
@@ -3757,6 +4219,10 @@ impl Manager {
         failed: &mut bool,
         event: runtime::Event,
     ) {
+        // A purged session's harness can still have a final event in flight. It settles nothing now.
+        if !self.local.lock().unwrap().sessions.contains_key(id) {
+            return;
+        }
         // After a failed record, only the harness exit still matters: it settles the turn (core #55).
         if *failed && !matches!(event, runtime::Event::Exited { .. }) {
             return;
@@ -3865,6 +4331,10 @@ impl Manager {
         id: &str,
         recovery: bool,
     ) -> Result<()> {
+        // A deleted thread never wakes, whatever work its queue still names.
+        if local.sessions.get(id).is_none_or(Session::gone) {
+            return Ok(());
+        }
         // Claim a crash recovery durably before spawning; a failed or interrupted attempt
         // cannot trigger an endless restart loop. Completed turns rearm recovery.
         // Planned resumes (wake, restart, teleport) leave the one crash recovery unused.
@@ -3890,7 +4360,21 @@ impl Manager {
             loop {
                 {
                     let mut local = self.local.lock().unwrap();
-                    if local.sessions[&id].close_request.is_some() {
+                    let Some(session) = local.sessions.get(&id) else {
+                        return Ok(());
+                    };
+                    if session.close_request.is_some() {
+                        return Ok(());
+                    }
+                    // Deleted while its wake was queued. Sleep it rather than resuming an agent nobody
+                    // wants, so the purge can take it.
+                    if session.gone() {
+                        local.append(
+                            &id,
+                            "state",
+                            json!({"state":SessionState::Sleeping}),
+                            None,
+                        )?;
                         return Ok(());
                     }
                     if self.is_stopping() {
@@ -4003,15 +4487,25 @@ impl Manager {
                     .ok_or_else(|| io::Error::other("session workspace missing"))?
                     .path
                     .canonicalize()?;
+                config.boundary = Some(crate::boundary::Plan::new(
+                    local.sessions[&id].boundary(),
+                    &config.account_home,
+                    &id,
+                ));
                 let (handle, events) = runtime::Handle::spawn_guarded(
                     &config,
                     kind,
                     (!fresh).then_some(saved).flatten(),
                     local.sessions[&id].command_guard_enabled(),
                     local.sessions[&id].strip_ai_co_authors(),
-                    crate::workspace::repo_sync::RepoSync::prompt(
+                    boundary_prompt(
+                        crate::workspace::repo_sync::RepoSync::prompt(
+                            &config.repository,
+                            local.sessions[&id].system_prompt(),
+                        ),
+                        config.boundary.as_ref().unwrap(),
                         &config.repository,
-                        local.sessions[&id].system_prompt(),
+                        &boundary_enforcement(&config, kind),
                     ),
                     local.sessions[&id].room_env(),
                 )?;
@@ -4063,7 +4557,7 @@ impl Manager {
                 local.append(
                     &id,
                     "storage_recovered",
-                    json!({"text":"Cloudroom: workload resumed after restart."}),
+                    json!({"text":"Zendo: workload resumed after restart."}),
                     None,
                 )?;
             }
@@ -4240,7 +4734,11 @@ impl Manager {
                     self.clone()
                         .stop_for_credits(id.to_owned(), request, handle.clone());
                 }
-                local.append(id, kind, data, native)?;
+                if kind == "usage" {
+                    self.append_usage_record(&mut local, id, data, native)?;
+                } else {
+                    local.append(id, kind, data, native)?;
+                }
                 if let Some(usage) = usage {
                     self.append_usage(&mut local, id, usage);
                 }
@@ -4372,11 +4870,15 @@ impl Manager {
                         let session = local.sessions.get(id).ok_or(Error::NotFound)?;
                         if status == "completed"
                             && (session.parent_session.is_some()
-                                || session.parent_thread().is_some())
+                                || session.parent_thread().is_some()
+                                || session.origin() == Some("app-thread"))
                         {
                             // Saved before the turn completes, so `thread output` and the parent's notice still have
                             // it once the child sleeps or Core restarts (#339). An empty one never pushes out a reply
-                            // still owed to the parent (#217).
+                            // still owed to the parent (#217). Sessions the removed App feature started
+                            // count too: they were plain starts whose parent lives only in thread
+                            // metadata, and a reply that lived only in a live harness would vanish
+                            // when such a thread slept or Core restarted.
                             let replied = !text.trim().is_empty();
                             if replied {
                                 children::save_reply(&self.config.state_dir, id, &request, &text);
@@ -4621,7 +5123,7 @@ impl Manager {
             .await
             .is_err()
         {
-            eprintln!("Cloudroom shutdown cleanup deadline reached");
+            eprintln!("Zendo shutdown cleanup deadline reached");
         }
     }
 }
@@ -4706,4 +5208,32 @@ fn oom_kills_grew() -> bool {
     static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = oom_kills().unwrap_or(0);
     SEEN.swap(count, Ordering::Relaxed) < count
+}
+
+/// A Manager on a scratch state folder, for the boundary tests in sleep.rs and children.rs.
+/// No storage policy and no harnesses unless the caller adds them, so nothing here can start a
+/// real agent by accident.
+#[cfg(test)]
+fn test_manager(name: &str, harnesses: std::collections::BTreeMap<runtime::Kind, crate::config::HarnessConfig>) -> (Arc<Manager>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("zendo-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        token: "test-token-test-token-test-token-32".into(),
+        state_dir: dir.clone(),
+        repository: dir.clone(),
+        api_url: None,
+        store: "test".into(),
+        instance: None,
+        account_home: dir.clone(),
+        default_harness: runtime::Kind::Codex,
+        harnesses,
+        storage: None,
+        rpc_timeout: Duration::from_secs(30),
+        diagnostic_upload: Duration::from_secs(1),
+        previous_exit_wait: Duration::ZERO,
+        boundary: None,
+    };
+    (Manager::open(config).unwrap(), dir)
 }

@@ -102,6 +102,49 @@ describe("loadPluginFrontends", () => {
     );
   });
 
+  it("fails a bundle whose import never settles once the import timeout hits", async () => {
+    const warn = vi.fn();
+    const records = await loadPluginFrontends(
+      [candidate("wedged", { cssUrl: null })],
+      {
+        importModule: () => new Promise<unknown>(() => {}),
+        injectCss: vi.fn(),
+        warn,
+        importTimeoutMs: 25,
+      },
+    );
+    expect(records.get("wedged")).toEqual({
+      pluginId: "wedged",
+      status: "failed",
+      error: "import timed out after 25ms",
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("[plugin:wedged] frontend bundle failed to load"),
+    );
+  });
+
+  it("imports a retry attempt from a cache-busted URL, never the identical one", async () => {
+    const importModule = vi
+      .fn()
+      .mockImplementation(async () => ({ default: {} }));
+    await loadPluginFrontends([candidate("a")], {
+      importModule,
+      injectCss: vi.fn(),
+      warn: vi.fn(),
+    });
+    expect(importModule).toHaveBeenLastCalledWith(
+      "/api/v1/plugins/a/assets/app.js?h=abc123",
+    );
+    await loadPluginFrontends(
+      [candidate("a")],
+      { importModule, injectCss: vi.fn(), warn: vi.fn() },
+      new Map([["a", 2]]),
+    );
+    expect(importModule).toHaveBeenLastCalledWith(
+      "/api/v1/plugins/a/assets/app.js?h=abc123&r=2",
+    );
+  });
+
   it("records a bundle that evaluates to a non-module as failed", async () => {
     const records = await loadPluginFrontends(
       [candidate("odd", { cssUrl: null })],

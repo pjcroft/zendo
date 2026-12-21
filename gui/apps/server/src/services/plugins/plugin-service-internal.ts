@@ -123,6 +123,8 @@ export interface PluginServiceDeps {
     durationMs: number,
     onElapsed: () => void,
   ) => () => void;
+  // Build 65: nothing schedules update checks any more; the field stays so
+  // tests can prove startPeriodicUpdateChecks never calls it.
   scheduleUpdateCheck?: (
     delayMs: number,
     onElapsed: () => Promise<void>,

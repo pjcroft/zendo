@@ -181,14 +181,6 @@ interface SelectionScope {
     | undefined;
 }
 
-function machineOptionLabel(
-  providerId: string,
-  projectless: boolean,
-): string | null {
-  if (providerId === "git-worktree") return "Worktree";
-  return providerId === "project-checkout" || projectless ? "Primary" : null;
-}
-
 function localPresentation(providerId: string, projectless: boolean) {
   return (
     cloudroomEnvironmentPresentation(providerId, "local") ??
@@ -514,82 +506,11 @@ export function EnvironmentPickerUI({
 
   let menuContent;
   if (cloud) {
-    const cloudMachineProviders = environmentProviders.filter(
-      (p) => machineOptionLabel(p.id, projectless) !== null,
-    );
+    // Build 72: the picker offers the server only. Local dispatch code
+    // stays (existing local threads still open), but no menu here can
+    // start a new local thread.
     menuContent = (
       <>
-        {hasMultipleMachines ? (
-          orderedHosts.map((machineHost) => (
-            <MachineSection
-              key={machineHost.id}
-              host={machineHost}
-              isThisMachine={machineHost.id === localDaemonHostId}
-              source={
-                findLocalPathProjectSourceForHost(sources, machineHost.id) ??
-                null
-              }
-              openedAt={openedAt}
-              providers={cloudMachineProviders}
-              providerLabel={(p) =>
-                machineOptionLabel(p.id, projectless) ?? p.displayName
-              }
-              scope={scope}
-              onRequestMachineSetup={requestMachineSetup}
-            />
-          ))
-        ) : (
-          <CommandGroup>
-            {hostUnavailableReason !== null ? (
-              <CommandItem
-                value="host-unavailable"
-                disabled
-                className={DISABLED_NOTICE_CLASS_NAME}
-              >
-                {hostUnavailableReason}
-              </CommandItem>
-            ) : selectProvider !== undefined && hostId !== null ? (
-              scopedProviders(environmentProviders, hostId, { ...scope, value })
-                .flatMap((provider) => {
-                  const presentation = localPresentation(
-                    provider.id,
-                    projectless,
-                  );
-                  return presentation === null
-                    ? []
-                    : [{ provider, presentation }];
-                })
-                .sort(
-                  (left, right) =>
-                    Number(left.provider.id !== "project-checkout") -
-                    Number(right.provider.id !== "project-checkout"),
-                )
-                .map(({ provider, presentation }) => {
-                  const meta = resolveProviderMeta(
-                    provider,
-                    inputsControlProviderIds,
-                  );
-                  return (
-                    <EnvironmentMenuItem
-                      key={provider.id}
-                      value={`provider:${hostId}:${provider.id}`}
-                      label={presentation.label}
-                      description={meta.description}
-                      icon={presentation.icon}
-                      selected={
-                        providerValueSelected(scope.value, provider) &&
-                        selectedProviderHostId === hostId
-                      }
-                      disabled={meta.disabled}
-                      compact={isCompactViewport}
-                      onSelect={() => selectProvider(provider, hostId)}
-                    />
-                  );
-                })
-            ) : null}
-          </CommandGroup>
-        )}
-        {separator}
         <CommandGroup>
           <EnvironmentMenuItem
             value="cloud:primary-checkout"

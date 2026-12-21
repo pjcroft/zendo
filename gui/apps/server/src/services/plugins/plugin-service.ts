@@ -1451,6 +1451,11 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       } finally {
         startupLoad = null;
         markLoaded();
+        // War Room: tell renderers the moment startup loading ends, even if it
+        // threw, instead of only after artifact GC and the CLI-skill sync below
+        // (which an exception from loadAll() skips entirely). A renderer that
+        // booted while plugins were still "starting" reconciles on this.
+        notifyPluginsChanged();
         const held = [...(heldTurnFailures ?? [])];
         heldTurnFailures = null;
         void Promise.all(
