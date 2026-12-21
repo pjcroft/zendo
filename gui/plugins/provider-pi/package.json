@@ -1,0 +1,49 @@
+{
+  "name": "room-plugin-provider-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Run Cloudroom threads with Pi.",
+  "engines": {
+    "room": ">=0.0"
+  },
+  "room": {
+    "name": "Pi provider",
+    "description": "Run Cloudroom threads with Pi.",
+    "branding": {
+      "icon": "./icons/pi.svg"
+    },
+    "server": "./server.ts",
+    "host": "./src/host.ts",
+    "app": "./app.tsx"
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "bun check",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "@cloudroom/shared-ui": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom/domain": "workspace:*",
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/provider-bridge-protocol": "workspace:*",
+    "@earendil-works/pi-ai": "0.84.0",
+    "@earendil-works/pi-coding-agent": "0.84.0",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typebox": "1.3.7",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}

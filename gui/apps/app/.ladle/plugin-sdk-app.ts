@@ -1,0 +1,40 @@
+export { experimental_THREAD_ACTION_GROUPS } from "../../../packages/plugin-sdk/src/thread-action-groups";
+import { pluginSdkAppImplementation } from "../src/lib/plugin-sdk-app-impl";
+
+export type * from "@cloudroom/plugin-sdk";
+
+export const {
+  experimental_Icon,
+  experimental_ProviderIcon,
+  definePluginApp,
+  ThreadChat,
+  Markdown,
+  experimental_FileLink,
+  UrlLink,
+  experimental_NewThreadComposer,
+  experimental_ProviderModelPicker,
+  experimental_PermissionModePicker,
+  experimental_BranchPicker,
+  experimental_useBranches,
+  experimental_useCheckoutState,
+  experimental_SourceCode,
+  experimental_Diff,
+  useRpc,
+  useRealtime,
+  useRealtimeConnectionState,
+  useSettings,
+  useRoomContext,
+  useRoomNavigate,
+  experimental_useAppPanel,
+  experimental_useFixedTabTarget,
+  useComposer,
+  useComposerView,
+  experimental_useSidebarThreads,
+  experimental_useSidebarThreadIds,
+  experimental_useSidebarThreadActions,
+  experimental_useSidebarThreadPullRequest,
+  experimental_useSidebarThreadSplit,
+  useSdk,
+  experimental_useProviders,
+  experimental_useCodeTheme,
+} = pluginSdkAppImplementation;

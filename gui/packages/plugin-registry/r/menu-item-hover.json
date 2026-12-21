@@ -1,0 +1,15 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "menu-item-hover",
+  "type": "registry:ui",
+  "title": "menu-item-hover",
+  "description": "BB ui \"menu-item-hover\" — vendored from the BB app's own source (version-matched to this BB release).",
+  "files": [
+    {
+      "path": "registry/components/ui/menu-item-hover.tsx",
+      "content": "import * as React from \"react\";\n\nconst MENU_NAV_KEYS = new Set([\n  \"ArrowDown\",\n  \"ArrowUp\",\n  \"Home\",\n  \"End\",\n  \"PageDown\",\n  \"PageUp\",\n]);\n\nexport const MENU_ITEM_LAST_HOVERED_CLASS =\n  \"data-[last-hovered]:bg-state-hover data-[last-hovered]:text-foreground\";\n\ninterface HoverStore {\n  get: () => string | null;\n  set: (id: string | null) => void;\n  subscribe: (listener: () => void) => () => void;\n}\n\nfunction createHoverStore(): HoverStore {\n  let current: string | null = null;\n  const listeners = new Set<() => void>();\n  return {\n    get: () => current,\n    set(next) {\n      if (current === next) return;\n      current = next;\n      for (const listener of listeners) listener();\n    },\n    subscribe(listener) {\n      listeners.add(listener);\n      return () => {\n        listeners.delete(listener);\n      };\n    },\n  };\n}\n\nconst MenuHoverContext = React.createContext<HoverStore | null>(null);\nconst noopSubscribe = () => () => {};\nconst getServerSnapshot = () => false;\n\nexport function MenuHoverProvider({ children }: { children: React.ReactNode }) {\n  const [store] = React.useState(createHoverStore);\n  return <MenuHoverContext value={store}>{children}</MenuHoverContext>;\n}\n\nexport interface MenuItemHoverProps {\n  \"data-last-hovered\": \"\" | undefined;\n  onPointerEnter: React.PointerEventHandler;\n  onKeyDown: React.KeyboardEventHandler;\n}\n\ninterface MenuItemHoverHandlers {\n  onPointerEnter?: React.PointerEventHandler;\n  onKeyDown?: React.KeyboardEventHandler;\n}\n\nexport function useMenuItemHover(handlers?: MenuItemHoverHandlers): {\n  isLastHovered: boolean;\n  hoverProps: MenuItemHoverProps;\n} {\n  const id = React.useId();\n  const store = React.useContext(MenuHoverContext);\n  const isLastHovered = React.useSyncExternalStore(\n    store ? store.subscribe : noopSubscribe,\n    () => (store ? store.get() === id : false),\n    getServerSnapshot,\n  );\n\n  const handlersRef = React.useRef(handlers);\n  React.useInsertionEffect(() => {\n    handlersRef.current = handlers;\n  }, [handlers]);\n\n  const onPointerEnter = React.useCallback<React.PointerEventHandler>(\n    (event) => {\n      handlersRef.current?.onPointerEnter?.(event);\n      store?.set(id);\n    },\n    [id, store],\n  );\n\n  const onKeyDown = React.useCallback<React.KeyboardEventHandler>(\n    (event) => {\n      handlersRef.current?.onKeyDown?.(event);\n      if (MENU_NAV_KEYS.has(event.key)) store?.set(null);\n    },\n    [store],\n  );\n\n  return {\n    isLastHovered,\n    hoverProps: {\n      \"data-last-hovered\": isLastHovered ? \"\" : undefined,\n      onPointerEnter,\n      onKeyDown,\n    },\n  };\n}\n",
+      "type": "registry:ui",
+      "target": "components/ui/menu-item-hover.tsx"
+    }
+  ]
+}

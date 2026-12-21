@@ -1,0 +1,25 @@
+# War Room fork — root ignore rules (the gui/ tree also carries upstream's own .gitignore)
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+dist/
+**/dist/
+release.noindex/
+**/release.noindex/
+.turbo/
+**/.turbo/
+.electron-builder.generated.json
+.cloudroom-version
+.bundled-runtimes/
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor noise
+.DS_Store
+*.log

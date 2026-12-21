@@ -1,0 +1,18 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "use-compact-viewport",
+  "type": "registry:hook",
+  "title": "use-compact-viewport",
+  "description": "BB hook \"use-compact-viewport\" — vendored from the BB app's own source (version-matched to this BB release).",
+  "registryDependencies": [
+    "@bb/use-media-query"
+  ],
+  "files": [
+    {
+      "path": "registry/components/ui/hooks/use-compact-viewport.tsx",
+      "content": "import { createContext, useContext, type ReactNode } from \"react\";\nimport { useMediaQuery } from \"./use-media-query.js\";\n\nexport const COMPACT_VIEWPORT_QUERY = \"(max-width: 767px)\";\n\nconst CompactViewportOverrideContext = createContext<boolean | null>(null);\n\nexport function CompactViewportOverrideProvider({\n  children,\n  isCompactViewport,\n}: {\n  children: ReactNode;\n  isCompactViewport: boolean;\n}) {\n  return (\n    <CompactViewportOverrideContext value={isCompactViewport}>\n      {children}\n    </CompactViewportOverrideContext>\n  );\n}\n\nexport function useIsCompactViewport(): boolean {\n  const override = useContext(CompactViewportOverrideContext);\n  const matches = useMediaQuery(COMPACT_VIEWPORT_QUERY);\n  return override ?? matches;\n}\n",
+      "type": "registry:hook",
+      "target": "components/ui/hooks/use-compact-viewport.tsx"
+    }
+  ]
+}

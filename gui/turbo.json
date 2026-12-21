@@ -1,0 +1,979 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [".bun-version"],
+  "globalEnv": ["ROOM_BUILD_TOOLCHAIN"],
+  "tasks": {
+    "@cloudroom/db#db:generate": { "cache": false },
+    "@cloudroom/desktop#smoke:browser-broker": {
+      "cache": false,
+      "dependsOn": [
+        "@cloudroom/templates#generate:templates",
+        "@cloudroom/plugin-sdk#build:types",
+        "@cloudroom/cli#build"
+      ],
+      "outputs": []
+    },
+    "@cloudroom/desktop#smoke:browser-cdp": {
+      "cache": false,
+      "dependsOn": ["topo"],
+      "passThroughEnv": ["DISPLAY"]
+    },
+    // Mirrors "build" but also caches bundle-stats.json, which the
+    // room:bundle-stats Vite plugin writes beside dist for the boot-payload
+    // budget check. Without it a cache hit would leave CI checking a stale
+    // file, or none at all.
+    "@cloudroom/app#generate:pwa-icons": { "cache": false },
+    "@cloudroom/app#test": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/assets/room-logo.png",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "@cloudroom/app#build": {
+      "env": [
+        "NODE_OPTIONS",
+        "NODE_ENV",
+        "BABEL_*",
+        "ENABLE_REACT_COMPILER_TIMINGS",
+        "VITE_*"
+      ],
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.env*",
+        ".env*",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/build-node-entry.mjs",
+        "$TURBO_ROOT$/scripts/build-package.mjs",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/scripts/precompress-app-dist.mjs",
+        "$TURBO_ROOT$/assets/room-logo.png",
+        "$TURBO_ROOT$/turbo.json"
+      ],
+      "outputs": ["bundle-stats.json", "dist/**"]
+    },
+    "build": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/build-node-entry.mjs",
+        "$TURBO_ROOT$/scripts/build-package.mjs",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/scripts/precompress-app-dist.mjs",
+        "$TURBO_ROOT$/turbo.json"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "@cloudroom/sdk#test": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/*/package.json",
+        "$TURBO_ROOT$/apps/*/scripts/**",
+        "$TURBO_ROOT$/apps/*/src/**",
+        "$TURBO_ROOT$/apps/*/tsconfig.json",
+        "$TURBO_ROOT$/apps/*/vite.config.ts",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/*/scripts/**",
+        "$TURBO_ROOT$/packages/*/src/**",
+        "$TURBO_ROOT$/packages/*/tsconfig.json",
+        "$TURBO_ROOT$/packages/db/drizzle/**",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/*.mjs",
+        "$TURBO_ROOT$/turbo.json",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "@cloudroom/server#build": {
+      "cache": false,
+      "dependsOn": ["topo"],
+      "outputs": ["dist/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/plugins/cloudroom-guide/skills/**",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/build-node-entry.mjs",
+        "$TURBO_ROOT$/scripts/build-package.mjs",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/turbo.json"
+      ]
+    },
+    "@cloudroom/plugin-build#build": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/scripts/build-node-entry.mjs",
+        "$TURBO_ROOT$/packages/room-runtime/package.json"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "prepare:bundled": {
+      "dependsOn": ["topo", "^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!dist/**",
+        "!.bundled-runtime/**",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/apps/server/package.json"
+      ],
+      "outputs": [".bundled-runtime/**"]
+    },
+    "@cloudroom/bundled-plugins#build": {
+      "dependsOn": [
+        "^prepare:bundled",
+        "@cloudroom/server#generate:official-marketplace"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/src/services/plugins/builtin-registry.ts",
+        "$TURBO_ROOT$/apps/server/src/services/plugin-catalog/bundled-marketplace-paths.ts"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "room-runtime#build": {
+      "cache": false,
+      "dependsOn": [
+        "@cloudroom/app#build",
+        "@cloudroom/server#build",
+        "@cloudroom/bundled-plugins#build",
+        "@cloudroom/host-daemon#build",
+        "@cloudroom/cli#build",
+        "@cloudroom/sdk#build",
+        "@cloudroom/plugin-sdk#build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/room-runtime/package.json",
+        "$TURBO_ROOT$/packages/room-runtime/scripts/**",
+        "$TURBO_ROOT$/packages/room-runtime/src/**",
+        "$TURBO_ROOT$/packages/room-runtime/tsconfig.json",
+        "$TURBO_ROOT$/packages/sdk/package.json",
+        "$TURBO_ROOT$/packages/sdk/src/**",
+        "$TURBO_ROOT$/packages/sdk/tsconfig.json",
+        "$TURBO_ROOT$/packages/shared-ui/package.json",
+        "$TURBO_ROOT$/packages/shared-ui/src/**",
+        "$TURBO_ROOT$/packages/shared-ui/tsconfig.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/scripts/*.mjs"
+      ],
+      "outputs": ["app/**", "dist/**", "host-daemon/**", "server/**"]
+    },
+    "room-runtime#build:host": {
+      "dependsOn": ["@cloudroom/host-daemon#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/host-daemon/dist/**",
+        "$TURBO_ROOT$/packages/room-runtime/package.json",
+        "$TURBO_ROOT$/packages/room-runtime/scripts/build-host.mjs",
+        "$TURBO_ROOT$/packages/room-runtime/src/**",
+        "$TURBO_ROOT$/packages/room-runtime/tsconfig.json",
+        "$TURBO_ROOT$/packages/config/package.json",
+        "$TURBO_ROOT$/packages/config/src/**",
+        "$TURBO_ROOT$/packages/config/tsconfig.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/scripts/build-utils.mjs"
+      ],
+      "outputs": ["host-package/**"]
+    },
+    "room-plugin-tasks#build": {
+      // The tasks plugin's app bundle imports the @cloudroom/plugin-sdk root at
+      // runtime (shared RPC contract), so the SDK dist must exist first.
+      "dependsOn": ["topo", "@cloudroom/plugin-sdk#build"]
+    },
+    "@cloudroom/desktop#build": {
+      "cache": false,
+      "dependsOn": ["room-runtime#build", "topo"],
+      "env": ["ROOM_CLOUDROOM_STAMP", "ROOM_DESKTOP_RELEASE_CHANNEL"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".cloudroom-version",
+        "$TURBO_ROOT$/packages/room-runtime/package.json",
+        "$TURBO_ROOT$/packages/plugin-sdk/package.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/turbo.json"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "@cloudroom/desktop#test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".cloudroom-version",
+        "$TURBO_ROOT$/packages/plugin-sdk/package.json",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "@cloudroom/desktop#desktop:build": {
+      "dependsOn": ["room-runtime#build", "@cloudroom/desktop#build"],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#desktop:build:linux": {
+      "dependsOn": ["room-runtime#build", "@cloudroom/desktop#build"],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#desktop:build:win": {
+      "dependsOn": ["room-runtime#build", "@cloudroom/desktop#build"],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#install:macos": {
+      "cache": false,
+      "outputs": []
+    },
+    "@cloudroom/desktop#smoke:packaged": {
+      "cache": false,
+      "outputs": [],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#smoke:packaged-npm": {
+      "cache": false,
+      "outputs": [],
+      "passThroughEnv": ["ROOM_DESKTOP_RELEASE_CHANNEL"]
+    },
+    "@cloudroom/desktop#package": {
+      "dependsOn": [],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#package:linux": {
+      "dependsOn": [],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#package:win": {
+      "dependsOn": [],
+      "cache": false,
+      "outputs": ["release.noindex/**"],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#smoke:appimage-lifecycle": {
+      "cache": false,
+      "outputs": [],
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#dev": {
+      "dependsOn": ["room-runtime#build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/desktop#start": {
+      "dependsOn": ["room-runtime#build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "bundle": {
+      "cache": false,
+      "outputs": []
+    },
+    "@cloudroom/app#dev": {
+      "dependsOn": ["@cloudroom/templates#generate:templates"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "storybook": {
+      "dependsOn": ["@cloudroom/templates#generate:templates"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/host-daemon#dev": {
+      // The source daemon injects apps/cli/bin/bb into agent shells. Build its
+      // gitignored runtime before the daemon starts so a sandboxed thread never
+      // has to write back into the daemon's checkout to bootstrap `bb`.
+      "dependsOn": [
+        "@cloudroom/cli#build",
+        "@cloudroom/templates#generate:templates",
+        "@cloudroom/plugin-build#generate"
+      ],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/server#dev": {
+      // The server installs first-party provider plugins during startup and
+      // builds their host artifacts. Those builds resolve the published
+      // `@cloudroom/plugin-sdk/provider-bridge` entry from the SDK dist, so a
+      // clean worktree must build that runtime before the server starts.
+      "dependsOn": [
+        "@cloudroom/server#generate:official-marketplace",
+        "@cloudroom/templates#generate:templates",
+        "@cloudroom/plugin-build#generate",
+        "@cloudroom/plugin-sdk#build:runtime"
+      ],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/host-daemon#start:prod": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "@cloudroom/server#start:prod": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["*"]
+    },
+    "clean": {
+      "cache": false
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.oxlintrc.json",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/oxlint-plugin.mjs"
+      ]
+    },
+    "//#ensure-native-modules": {
+      "cache": false,
+      "inputs": [
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/db/package.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/scripts/ensure-native-modules.mjs"
+      ],
+      "outputs": []
+    },
+    // Transit node (no package defines a `topo` script; nothing executes).
+    // It exists so tasks that resolve `@cloudroom/*` imports to *sources* — vitest
+    // and tsc both use the `source` export condition — hash the sources of
+    // dependency packages. Without it, a change in e.g. packages/domain
+    // would cache-hit @cloudroom/server#test/#typecheck and skip them stale.
+    // Every package's vitest.config.ts imports vitest.shared.ts, so each topo hashes it (a `#topo` below replaces
+    // this one, so it lists the file again).
+    "topo": {
+      "dependsOn": ["^topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    // ---- Source generators --------------------------------------------------
+    // Generated modules are never committed (see .gitignore). Each generator
+    // is a turbo task with explicit inputs/outputs, so staleness is
+    // structurally impossible and the files can never merge-conflict.
+    //
+    // The owning package's `topo` node depends on its generators, so every
+    // task of that package and of every package that (transitively) depends
+    // on it — the ones that can resolve the generated sources — is ordered
+    // after them and hashes them. Unrelated packages are untouched.
+    "@cloudroom/templates#topo": {
+      "dependsOn": [
+        "^topo",
+        "@cloudroom/templates#generate:templates",
+        "@cloudroom/templates#generate:plugin-scaffold"
+      ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "@cloudroom/plugin-build#topo": {
+      "dependsOn": ["^topo", "@cloudroom/plugin-build#generate"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "@cloudroom/server#topo": {
+      "dependsOn": ["^topo", "@cloudroom/server#generate:official-marketplace"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/../core/integrations/client/client.ts",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // The SDK imports Core's Command Guard, so every task that resolves the SDK's
+    // sources hashes it.
+    "@cloudroom/plugin-sdk#topo": {
+      "dependsOn": ["^topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/../core/src/runtime/command-guard.mjs",
+        "$TURBO_ROOT$/../core/src/runtime/command-guard.d.mts",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "@cloudroom/server#generate:official-marketplace": {
+      "dependsOn": [],
+      "inputs": [
+        "scripts/generate-official-marketplace.ts",
+        "src/services/plugin-catalog/bundled-marketplace-paths.ts",
+        "src/services/plugins/builtin-registry.ts",
+        "$TURBO_ROOT$/packages/domain/src/plugin-catalog-category.ts",
+        "$TURBO_ROOT$/packages/domain/src/plugin-id.ts",
+        "$TURBO_ROOT$/packages/domain/src/plugin-manifest.ts",
+        "$TURBO_ROOT$/plugins/*/package.json",
+        "$TURBO_ROOT$/plugins/*/PLUGIN_OVERVIEW.md",
+        "$TURBO_ROOT$/plugins/room-official.json"
+      ],
+      "outputs": ["src/generated/room-official-marketplace/marketplace.json"]
+    },
+    "@cloudroom/templates#generate:templates": {
+      "dependsOn": [],
+      "inputs": [
+        "scripts/generate-templates.mjs",
+        "scripts/write-generated.mjs",
+        "src/templates/**"
+      ],
+      "outputs": ["src/generated/templates.generated.ts"]
+    },
+    // The `bb plugin new` starter files from the (committed) component
+    // registry.
+    "@cloudroom/templates#generate:plugin-scaffold": {
+      "dependsOn": [],
+      "inputs": [
+        "scripts/generate-plugin-scaffold.mjs",
+        "scripts/write-generated.mjs",
+        "$TURBO_ROOT$/apps/app/package.json",
+        "$TURBO_ROOT$/packages/plugin-build/src/runtime-shims.mjs",
+        "$TURBO_ROOT$/packages/plugin-registry/r/**"
+      ],
+      "outputs": ["src/generated/plugin-starter-files.generated.ts"]
+    },
+    // Plugin theme CSS (from the app's theme.css + tw-animate.css) and the
+    // shared-runtime export manifest (introspected from installed packages).
+    "@cloudroom/plugin-build#generate": {
+      "dependsOn": [],
+      "inputs": [
+        "scripts/generate-plugin-theme.mjs",
+        "scripts/generate-runtime-export-manifest.mjs",
+        "src/runtime-shims.mjs",
+        "$TURBO_ROOT$/apps/app/package.json",
+        "$TURBO_ROOT$/apps/app/src/components/ui/theme.css",
+        "$TURBO_ROOT$/apps/app/src/components/ui/tw-animate.css",
+        "$TURBO_ROOT$/packages/plugin-sdk/src/**",
+        "$TURBO_ROOT$/packages/shared-ui/src/**",
+        "$TURBO_ROOT$/pnpm-lock.yaml"
+      ],
+      "outputs": ["src/generated/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["topo"]
+    },
+    // A typecheck whose files import another package's files by path, without depending on that package, lists
+    // them as inputs. CI keeps Turbo's cache, so a missing one keeps an old "pass" after that file breaks
+    // (scripts/check-turbo-inputs.mjs fails CI on it).
+    "@cloudroom/app#typecheck": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/plugins/custom-instructions/rules.ts",
+        "$TURBO_ROOT$/plugins/secrets/app.tsx",
+        "$TURBO_ROOT$/plugins/secrets/src/**"
+      ]
+    },
+    "@cloudroom/server#typecheck": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/host-daemon/src/**",
+        "$TURBO_ROOT$/plugins/automations/src/**",
+        "$TURBO_ROOT$/plugins/drafts/server.ts"
+      ]
+    },
+    "@cloudroom/plugin-build#typecheck": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/room-runtime/package.json"
+      ]
+    },
+    "@cloudroom/scripts#typecheck": {
+      "dependsOn": ["topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/package.json"]
+    },
+    // The packaged CLI (host-daemon/dist/bb) inlines the SDK declaration
+    // bundles for `bb plugin types` on vendored-layout plugins; see
+    // scripts/bundle-manifest.mjs and packages/templates/src/plugin-sdk-dts.ts.
+    "@cloudroom/host-daemon#build": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/packages/tsconfig/*.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/build-node-entry.mjs",
+        "$TURBO_ROOT$/scripts/build-package.mjs",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/scripts/precompress-app-dist.mjs",
+        "$TURBO_ROOT$/turbo.json"
+      ],
+      "outputs": ["dist/**"]
+    },
+    // `bb plugin types|build|dev` on a vendored-layout plugin reads
+    // packages/plugin-sdk/bundled-types at runtime (no workspace embed).
+    "@cloudroom/cli#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build:types",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/plugins/cloudroom-guide/skills/room-cli/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // Integration tests typecheck without the `source` condition, so
+    // @cloudroom/plugin-sdk (reached through apps/server sources) resolves to the
+    // package's published `types`: bundled-types/.
+    "@cloudroom/integration-tests#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/package.json",
+        "$TURBO_ROOT$/apps/server/tsconfig.json",
+        "$TURBO_ROOT$/apps/server/src/**",
+        "$TURBO_ROOT$/packages/templates/package.json",
+        "$TURBO_ROOT$/packages/templates/scripts/**",
+        "$TURBO_ROOT$/packages/templates/src/**",
+        "$TURBO_ROOT$/plugins/automations/src/**",
+        "$TURBO_ROOT$/plugins/provider-*/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // The source-wrapper test invokes the root `pnpm bb` script, which builds
+    // and executes @cloudroom/cli. Model that cross-package dependency so CLI changes
+    // cannot leave this test hidden behind a stale Turbo cache entry.
+    "@cloudroom/scripts#test": {
+      "dependsOn": ["//#ensure-native-modules", "@cloudroom/cli#build", "topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/scripts/*.mjs",
+        "$TURBO_ROOT$/turbo.json",
+        "$TURBO_ROOT$/plugins/*/package.json",
+        "$TURBO_ROOT$/packages/bundled-plugins/package.json",
+        "$TURBO_ROOT$/apps/server/src/services/plugins/builtin-registry.ts",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "test": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"],
+      // Re-pin knobs a suite reads to rewrite its own committed baseline.
+      // Turbo strips undeclared variables, so a documented re-pin command
+      // (`UPDATE_PARITY_ROW_COUNTS=1 pnpm exec turbo run test …`) silently
+      // does nothing without them.
+      "passThroughEnv": [
+        "UPDATE_PARITY_ROW_COUNTS",
+        "UPDATE_TRANSCRIPT_EXPECTATIONS"
+      ]
+    },
+    // syncPluginTypes reads packages/plugin-sdk/bundled-types at runtime, and
+    // plugin-scaffold-external packs @cloudroom/plugin-sdk (prepack rebuilds its
+    // dist), so the SDK build is a dependency.
+    "@cloudroom/templates#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    // Installs first-party provider plugins, which makes the plugin runtime
+    // build their host artifacts. esbuild resolves the plugin sources'
+    // `@cloudroom/plugin-sdk/provider-bridge` import through the package export
+    // map to `packages/plugin-sdk/dist/provider-bridge.js` — the `source`
+    // condition that lets vitest read `src/` does not apply inside that
+    // bundling step — so the SDK dist must exist before the suite runs.
+    "@cloudroom/server#test": {
+      "cache": false,
+      "dependsOn": [
+        "@cloudroom/agent-runtime#generate:test-bridges",
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/plugins/*/skills/**",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/host.ts",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**",
+        "$TURBO_ROOT$/examples/plugins/echo-provider/*.ts",
+        "$TURBO_ROOT$/examples/plugins/echo-provider/package.json",
+        "$TURBO_ROOT$/examples/plugins/echo-provider/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // The thread.stop race suite builds the scripted echo bridge artifact and
+    // serves it through the daemon's artifact cache, so it needs the SDK dist
+    // for the same reason as @cloudroom/server#test.
+    "@cloudroom/host-daemon#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/host.ts",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // The provider-corpus gates read a private corpus through
+    // ROOM_PROVIDER_CORPUS_DIR and write snapshots next to it, so the task is
+    // uncacheable and must see those two variables (strict env mode strips
+    // everything undeclared). Without the variable the suites skip.
+    "@cloudroom/server#test:provider-corpus": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "cache": false,
+      "passThroughEnv": [
+        "ROOM_PROVIDER_CORPUS_DIR",
+        "ROOM_PROVIDER_CORPUS_SNAPSHOT",
+        "ROOM_PROVIDER_CORPUS_ROW_CLASSES"
+      ]
+    },
+    // Builds real plugin host artifacts (the builtin artifacts suite, plus the
+    // fixture that pins the published bridge surface as bundled-not-stubbed),
+    // so it needs the SDK dist for the same reason as @cloudroom/server#test.
+    "@cloudroom/plugin-build#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      // The SVG validator suite reads every first-party branding SVG.
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/vitest.shared.ts",
+        "$TURBO_ROOT$/plugins/*/icons/**",
+        "$TURBO_ROOT$/examples/plugins/*/icons/**"
+      ]
+    },
+    // Runtime unit suites restart the scripted echo provider repeatedly. Build
+    // the real bridge worker and bridge artifact once so each child launch
+    // executes JavaScript instead of re-transforming the TypeScript sources.
+    "@cloudroom/agent-runtime#generate:test-bridges": {
+      "dependsOn": ["topo"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/domain/src/**",
+        "$TURBO_ROOT$/packages/plugin-sdk/src/**",
+        "$TURBO_ROOT$/packages/provider-bridge-protocol/src/**",
+        "$TURBO_ROOT$/scripts/build-utils.mjs",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**"
+      ],
+      "outputs": ["dist/test-bridges/**"]
+    },
+    "@cloudroom/agent-runtime#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/agent-runtime#generate:test-bridges",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // The live-CLI suite's global setup rebuilds every first-party provider
+    // bridge from source, so it needs the SDK dist too.
+    "@cloudroom/agent-runtime#test:integration": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "smoke:boot": {
+      "dependsOn": ["build", "//#ensure-native-modules"],
+      "cache": false,
+      "outputs": []
+    },
+    // Boots the real server, which installs the first-party provider plugins
+    // and builds their host artifacts; those bundles resolve
+    // `@cloudroom/plugin-sdk/provider-bridge` to the SDK dist.
+    "@cloudroom/integration-tests#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/package.json",
+        "$TURBO_ROOT$/apps/server/tsconfig.json",
+        "$TURBO_ROOT$/apps/server/src/**",
+        "$TURBO_ROOT$/packages/templates/package.json",
+        "$TURBO_ROOT$/packages/templates/scripts/**",
+        "$TURBO_ROOT$/packages/templates/src/**",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/host.ts",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "test:smoke": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "@cloudroom/integration-tests#test:smoke": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/package.json",
+        "$TURBO_ROOT$/apps/server/tsconfig.json",
+        "$TURBO_ROOT$/apps/server/src/**",
+        "$TURBO_ROOT$/packages/templates/package.json",
+        "$TURBO_ROOT$/packages/templates/scripts/**",
+        "$TURBO_ROOT$/packages/templates/src/**",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/host.ts",
+        "$TURBO_ROOT$/tests/scripted-echo-provider/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    "test:integration": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "@cloudroom/integration-tests#test:integration": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/agent-runtime#test:integration",
+        "@cloudroom/plugin-sdk#build",
+        "topo"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/server/package.json",
+        "$TURBO_ROOT$/apps/server/tsconfig.json",
+        "$TURBO_ROOT$/apps/server/src/**",
+        "$TURBO_ROOT$/packages/templates/package.json",
+        "$TURBO_ROOT$/packages/templates/scripts/**",
+        "$TURBO_ROOT$/packages/templates/src/**",
+        "$TURBO_ROOT$/vitest.shared.ts"
+      ]
+    },
+    // bundled-types/*.d.ts: the package's published `types` surface, the
+    // in-repo plugins' typecheck surface, and what `bb plugin types` writes
+    // into vendored-layout plugins. ~20s (rollup-plugin-dts), so only real
+    // consumers depend on it. Generated modules are excluded from the hash:
+    // they are derived from sources already hashed here.
+    "@cloudroom/plugin-sdk#build:types": {
+      "dependsOn": ["topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/build-utils.mjs"],
+      "outputs": ["bundled-types/**"]
+    },
+    // `build` = runtime dist + types (prepack runs both outside turbo).
+    "@cloudroom/plugin-sdk#build": {
+      "dependsOn": ["topo", "@cloudroom/plugin-sdk#build:types"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/build-utils.mjs"],
+      "outputs": ["dist/**"]
+    },
+    "@cloudroom/plugin-sdk#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    // Several suites read bundled-types/*.d.ts from disk.
+    "@cloudroom/plugin-sdk#test": {
+      "dependsOn": [
+        "//#ensure-native-modules",
+        "@cloudroom/plugin-sdk#build:types",
+        "topo"
+      ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/vitest.shared.ts"]
+    },
+    "@cloudroom/plugin-sdk#build:runtime": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/build-utils.mjs"],
+      "outputs": ["dist/**"],
+      "dependsOn": ["topo"]
+    },
+    // ---- In-repo plugins typecheck against the SDK's bundled .d.ts ----------
+    // Either through a tsconfig `paths` map or through the workspace symlink's
+    // package `types` field; both land on bundled-types/, a build output.
+    "room-plugin-composer-customization#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-echo-provider#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-scripted-echo-provider#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-replacement-lab-alpha#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-replacement-lab-beta#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-sidebar-navigation#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-thread-chat-demo#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-ask-user-question#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-accounts#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-auto-compact#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-automations#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-environment-project-checkout#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-environment-git-worktree#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-environment-personal-workspace#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-connect#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-cloudroom-guide#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-director#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-custom-instructions#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-github#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-inline-vis#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-push-notifications#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-keep-awake#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-backup-login#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-repo-sync#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-gpu#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-computer-use#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-machine-ssh#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-monaco-editor#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-pdf-preview#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-acp#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-claude-code#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-codex#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-pi#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-cloudroom-agent#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-uncensored#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-provider-usage#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/app/.ladle/**"]
+    },
+    "room-plugin-provider-retry#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-internet-watch#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-organization#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-shared-projects#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-time-in-cloudroom#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-snippets#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-wallpaper#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-secrets#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-scheduled-send#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-drafts#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-side-chat#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-skill-cleanup#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-theme-preview#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "room-plugin-tasks#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/db/src/**"]
+    },
+    "room-plugin-workflows#typecheck": {
+      "dependsOn": ["@cloudroom/plugin-sdk#build:types", "topo"]
+    },
+    "@cloudroom/plugin-registry#typecheck": {
+      "dependsOn": ["topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/shared-ui/src/**"]
+    },
+    "@cloudroom/plugin-registry#test": {
+      "dependsOn": ["//#ensure-native-modules", "topo"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/shared-ui/src/**"]
+    }
+  }
+}

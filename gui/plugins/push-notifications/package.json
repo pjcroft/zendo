@@ -1,0 +1,43 @@
+{
+  "name": "room-plugin-push-notifications",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desktop and web notifications when a thread needs you",
+  "engines": {
+    "room": ">=0.0"
+  },
+  "room": {
+    "name": "Push notifications",
+    "description": "Desktop and web notifications when a thread needs you",
+    "branding": {
+      "icon": "BellDot"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "bun check",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "room-plugin-connect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Use Cloudroom from your phone.",
+  "engines": {
+    "room": ">=0.0",
+    "roomPluginSdk": ">=0.4.10"
+  },
+  "room": {
+    "name": "Cloudroom Connect",
+    "description": "Use Cloudroom from your phone.",
+    "branding": {
+      "icon": "Smartphone"
+    },
+    "server": "./src/server.ts",
+    "app": "./app.tsx"
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "typecheck": "bun check",
+    "test": "vitest run --config vitest.config.ts",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "@cloudroom/domain": "workspace:*",
+    "@cloudroom/connect-client": "workspace:*",
+    "@cloudroom/shared-ui": "workspace:*",
+    "@cloudroom/tunnel-client": "workspace:*",
+    "@cloudroom/tunnel-contract": "workspace:*",
+    "ws": "^8.18.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@radix-ui/react-dialog": "^1.1.19",
+    "@testing-library/react": "^16.3.2",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/ws": "^8.18.1",
+    "better-sqlite3": "13.0.3",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}

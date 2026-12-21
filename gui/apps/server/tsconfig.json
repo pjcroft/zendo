@@ -1,0 +1,12 @@
+{
+  "extends": [
+    "@cloudroom/tsconfig/base.json",
+    "@cloudroom/tsconfig/typecheck-overrides.json"
+  ],
+  "compilerOptions": {
+    "rootDir": "../../..",
+    "types": ["node"]
+  },
+  "include": ["scripts", "src", "test", "tests", "fixtures", "stories"],
+  "exclude": ["test/fixtures/**"]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "card",
+  "type": "registry:ui",
+  "title": "card",
+  "description": "BB ui \"card\" — vendored from the BB app's own source (version-matched to this BB release).",
+  "registryDependencies": [
+    "@bb/utils"
+  ],
+  "files": [
+    {
+      "path": "registry/components/ui/card.tsx",
+      "content": "import * as React from \"react\";\nimport { cn } from \"../../lib/utils\";\n\nfunction createCardPart(displayName: string, baseClass: string) {\n  function CardPart({ className, ...props }: React.ComponentProps<\"div\">) {\n    return <div className={cn(baseClass, className)} {...props} />;\n  }\n  CardPart.displayName = displayName;\n  return CardPart;\n}\n\nconst Card = createCardPart(\n  \"Card\",\n  \"rounded-lg border border-border bg-card text-card-foreground\",\n);\nconst CardHeader = createCardPart(\n  \"CardHeader\",\n  \"flex flex-col space-y-1.5 p-6\",\n);\nconst CardTitle = createCardPart(\n  \"CardTitle\",\n  \"font-semibold leading-none tracking-tight\",\n);\nconst CardDescription = createCardPart(\n  \"CardDescription\",\n  \"text-sm text-muted-foreground\",\n);\nconst CardContent = createCardPart(\"CardContent\", \"p-6 pt-0\");\nconst CardFooter = createCardPart(\"CardFooter\", \"flex items-center p-6 pt-0\");\n\nexport {\n  Card,\n  CardHeader,\n  CardFooter,\n  CardTitle,\n  CardDescription,\n  CardContent,\n};\n",
+      "type": "registry:ui",
+      "target": "components/ui/card.tsx"
+    }
+  ]
+}

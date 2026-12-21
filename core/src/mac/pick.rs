@@ -1,0 +1,402 @@
+//! Which computer runs a Mac command when the user has several (#232). Every computer with Mac access on asks this
+//! sandbox for jobs (holding a standby stream when unpaired), and only one is paired. Before asking the user, Core
+//! probes each candidate so closed or unreachable computers drop out on their own.
+use super::{Failure, Result, conflict};
+use crate::{preview::Peer, session::Manager};
+use axum::{
+    Json, Router,
+    extract::{Path as RoutePath, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::post,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::oneshot;
+
+/// Older unpaired helpers without standby SSE ask for jobs every 30 s, so one seen this recently counts as online.
+pub(super) const ONLINE: Duration = Duration::from_secs(90);
+/// How long `choose` waits for each candidate computer to answer a live probe before dropping it as unreachable.
+const PROBE: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 2500 });
+/// How long an app has to take the record before the command runs as it would without the card.
+const UNSEEN: Duration = Duration::from_secs(10);
+/// How long the card waits for the user, like Ask first's pop-up.
+const ANSWER: Duration = Duration::from_secs(5 * 60);
+/// A pick without Remember still covers commands that follow within this time, such as a big copy's pieces.
+const ONE_TASK: Duration = Duration::from_secs(60);
+/// How long a command waits for the picked computer to pair and connect.
+pub(super) const PICKED: Duration = Duration::from_secs(45);
+/// How long a command waits for a remembered computer that isn't online, as after a Wi-Fi change or a closed lid.
+/// Tests wait 2 s.
+const BACK: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+/// Record streams from apps that can show the card send this header. Older apps can't, so they never get asked.
+pub(crate) const HEADER: &str = "x-cloudroom-computer-pick";
+
+struct Pending {
+    session: String,
+    devices: Vec<String>,
+    reply: oneshot::Sender<Answer>,
+    sent: Option<oneshot::Sender<()>>,
+}
+#[derive(Default)]
+pub struct Picks {
+    pending: Mutex<HashMap<String, Pending>>,
+    /// Open record streams per session from apps that show the card.
+    streams: Mutex<HashMap<String, usize>>,
+    next: AtomicU64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    /// The short ID of the picked computer; none means Don't run.
+    computer: Option<String>,
+    #[serde(default)]
+    remember: bool,
+}
+
+impl Picks {
+    /// A record stream sent this `computer_pick` record to an app that shows the card.
+    pub(crate) fn sent(&self, id: &str) {
+        if let Some(sent) = (self.pending.lock().unwrap())
+            .get_mut(id)
+            .and_then(|p| p.sent.take())
+        {
+            let _ = sent.send(());
+        }
+    }
+}
+
+/// Counts one open record stream that shows the card, while it lives.
+pub(crate) struct Stream(Arc<Manager>, String);
+impl Stream {
+    pub(crate) fn open(
+        manager: Arc<Manager>,
+        session: String,
+        headers: &HeaderMap,
+    ) -> Option<Self> {
+        if !headers.contains_key(HEADER) {
+            return None;
+        }
+        *(manager.mac.pick.streams.lock().unwrap())
+            .entry(session.clone())
+            .or_default() += 1;
+        Some(Self(manager, session))
+    }
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let mut streams = self.0.mac.pick.streams.lock().unwrap();
+        if let Some(count) = streams.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                streams.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Closes the card when the request ends, also when the waiting command goes away.
+struct Open<'a> {
+    m: &'a Manager,
+    session: String,
+    id: String,
+}
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.m.mac.pick.pending.lock().unwrap().remove(&self.id);
+        let closed = json!({"id":self.id,"state":"closed"});
+        let _ = self.m.note(&self.session, "computer_pick", closed);
+    }
+}
+
+/// Probes every candidate in parallel so sleeping or proxy-held computers drop out before the card shows.
+async fn probe_online(
+    m: &Arc<Manager>,
+    candidates: Vec<(String, Option<String>, Option<String>)>,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    let mut checks = tokio::task::JoinSet::new();
+    for item in candidates {
+        let m = m.clone();
+        checks.spawn(async move { m.mac.probe(&item.0, PROBE).await.then_some(item) });
+    }
+    let mut live = Vec::new();
+    while let Some(res) = checks.join_next().await {
+        if let Ok(Some(item)) = res {
+            live.push(item);
+        }
+    }
+    live.sort_by(|a, b| a.0.cmp(&b.0));
+    live
+}
+
+/// What the card says the agent wants to do.
+fn summary(run: &super::Run) -> (&'static str, String) {
+    let (kind, text) = match (&run.copy, run.computer_use, run.browser_setup) {
+        (Some(copy), _, _) => ("push", format!("{} → {}", copy.name, copy.to)),
+        (None, true, true) => (
+            "computer_use",
+            "set up background browser control on the computer".to_owned(),
+        ),
+        (None, true, false) => ("computer_use", "control apps on the computer".to_owned()),
+        (None, false, _) => ("run", run.command.clone()),
+    };
+    (
+        kind,
+        text.chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(300)
+            .collect(),
+    )
+}
+
+/// Before a Mac command: when two or more computers could run it, probes each one and asks the user only if two or
+/// more actually answer. Some(wait) when the pairing moved and the command should wait that long for the computer.
+/// None runs the command as before: one live computer, a pick that still holds, or no app that can show the card.
+pub(super) async fn choose(
+    m: &Arc<Manager>,
+    peer: Peer,
+    run: &super::Run,
+) -> Result<Option<Duration>> {
+    let mac = &m.mac;
+    let mut online = mac.online_devices();
+    let remembered = m.previews.remembered();
+    if let Some(pinned) = m.previews.pinned() {
+        if online.iter().any(|(d, _, _)| *d == pinned) {
+            // With a remembered computer, a plain pick covers only its own task's next step, a big copy's next piece.
+            let task = if remembered.is_some() {
+                super::GRACE
+            } else {
+                ONE_TASK
+            };
+            let recent = (mac.ended.lock().unwrap()).is_some_and(|at| at.elapsed() < task)
+                || mac.waiting.load(Ordering::Relaxed) > 1;
+            if remembered.as_ref() == Some(&pinned) || recent {
+                return Ok(None);
+            }
+        } else if online.len() < 2 && remembered.is_none() {
+            // The picked computer is gone and at most one is left: no choice to make.
+            m.previews.unpin(&pinned);
+            return Ok(None);
+        }
+    }
+    // Nothing guesses a remembered computer is gone (#3007): one that isn't online gets time to come back.
+    let away = match remembered {
+        Some(device) => {
+            match tokio::time::timeout(BACK, until(m, &device, || is_online(m, &device))).await {
+                // A sign-out or another card's new pick ended the wait: the command runs as that left it.
+                Ok(false) => return Ok(None),
+                // Back, or a plain pick of another computer is over: the remembered one runs it without asking.
+                Ok(true) if movable(m, &device) => return Ok(pin(m, &device, false)),
+                _ => {}
+            }
+            // Away, or back but taking the pairing would cut another computer's previews: probe the online ones first
+            // so unreachable computers aren't offered, then include the remembered one too.
+            online = probe_online(m, mac.online_devices()).await;
+            if !online.iter().any(|(d, _, _)| *d == device) {
+                online.push((device.clone(), mac.name_of(&device), mac.os_of(&device)));
+            }
+            Some(device)
+        }
+        None => {
+            if online.len() >= 2 {
+                online = probe_online(m, online).await;
+                if online.len() < 2 {
+                    if let Some(pinned) = m.previews.pinned()
+                        && !online.iter().any(|(d, _, _)| *d == pinned)
+                    {
+                        m.previews.unpin(&pinned);
+                    }
+                    // If the paired computer failed the probe and only one live standby computer remains, move to it.
+                    if let [(only, _, _)] = online.as_slice()
+                        && !mac.streaming(only)
+                    {
+                        let mut moved_from = None;
+                        if m.previews.release_for(only, |holder, checked_in| {
+                            moved_from = Some(holder.to_owned());
+                            mac.may_move(holder, only, checked_in)
+                        }) {
+                            if let Some(from) = moved_from {
+                                mac.moved(from);
+                            }
+                            mac.wake_standby(only);
+                            return Ok(Some(PICKED));
+                        }
+                    }
+                }
+            }
+            None
+        }
+    };
+    // With no card to ask, a remembered computer's command fails as for any offline paired one, naming it. One whose
+    // stream is open but went quiet still gets it, as any paired computer's does.
+    let unasked = || match &away {
+        Some(device) if !mac.streaming(device) => Err(unavailable(m, device)),
+        _ => Ok(None),
+    };
+    if online.len() < 2 {
+        return unasked();
+    }
+    let Some(session) = peer
+        .1
+        .and_then(|pid| m.harness_session(&crate::secrets::ancestors(pid)))
+        .filter(|s| !m.unattended_loop(s) && mac.pick.streams.lock().unwrap().contains_key(s))
+    else {
+        return unasked();
+    };
+    let id = format!(
+        "pick-{}-{}",
+        mac.run,
+        mac.pick.next.fetch_add(1, Ordering::Relaxed)
+    );
+    let (reply, answer) = oneshot::channel();
+    let (sent, seen) = oneshot::channel();
+    mac.pick.pending.lock().unwrap().insert(
+        id.clone(),
+        Pending {
+            session: session.clone(),
+            devices: online.iter().map(|(d, _, _)| d.clone()).collect(),
+            reply,
+            sent: Some(sent),
+        },
+    );
+    let _open = Open {
+        m,
+        session: session.clone(),
+        id: id.clone(),
+    };
+    let (kind, command) = summary(run);
+    let computers: Vec<Value> = online
+        .iter()
+        .map(|(d, name, os)| json!({"id":short(d),"name":name,"os":os}))
+        .collect();
+    let open = json!({"id":id,"state":"open","kind":kind,"command":command,"write":run.write,"computers":computers});
+    if m.note(&session, "computer_pick", open).is_err()
+        || tokio::time::timeout(UNSEEN, seen).await.is_err()
+    {
+        return unasked();
+    }
+    // A remembered computer that comes back before the user answers closes the card and runs it, as helpers that
+    // didn't wake this sandbox find it within a minute or so.
+    let away = away.as_deref().unwrap_or_default();
+    let back = until(m, away, || is_online(m, away) && movable(m, away));
+    let answer = tokio::select! {
+        answer = tokio::time::timeout(ANSWER, answer) => match answer {
+            Ok(Ok(answer)) => answer,
+            _ => {
+                return Err(conflict(
+                    "The user didn't pick which computer runs this. Continue cloud work and ask them, or try again later.",
+                ));
+            }
+        },
+        back = back, if !away.is_empty() => return Ok(back.then(|| pin(m, away, false)).flatten()),
+    };
+    let Some(device) = answer
+        .computer
+        .and_then(|picked| online.into_iter().find(|(d, _, _)| short(d) == picked))
+        .map(|(d, _, _)| d)
+    else {
+        return Err(conflict(
+            "The user chose not to run this on their computer. Continue without it.",
+        ));
+    };
+    Ok(pin(m, &device, answer.remember))
+}
+
+/// Waits until `ready` (true) or until `device` is no longer remembered (false): a sign-out, another card's new pick.
+async fn until(m: &Manager, device: &str, ready: impl Fn() -> bool) -> bool {
+    let mut changed = m.mac.changed.subscribe();
+    loop {
+        if m.previews.remembered().as_deref() != Some(device) {
+            return false;
+        }
+        if ready() {
+            return true;
+        }
+        tokio::select! {
+            _ = changed.changed() => {},
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+        }
+    }
+}
+
+fn is_online(m: &Manager, device: &str) -> bool {
+    m.mac.online_devices().iter().any(|(d, _, _)| d == device)
+}
+
+/// Whether the pairing may move to `device` on its own, by #608's rules: the computer that holds it has no preview
+/// open and isn't the Mac the user sends prompts from. Only a pick in the card moves it from those.
+fn movable(m: &Manager, device: &str) -> bool {
+    let using = m.mac.using.lock().unwrap().clone();
+    (m.previews.other_holder(device))
+        .is_none_or(|(holder, browsing)| !browsing && using.as_deref() != Some(holder.as_str()))
+}
+
+/// The usual refusal for an offline paired Mac, naming the remembered computer the user picked for this thread.
+fn unavailable(m: &Manager, device: &str) -> Failure {
+    let name = m.mac.name_of(device).map_or_else(
+        || " This sandbox uses the computer the user picked for this thread.".to_owned(),
+        |name| format!(" This sandbox uses the Mac \"{name}\"."),
+    );
+    // Online but kept off the pairing by the Mac sending prompts or one with a preview open: not offline.
+    let text = if is_online(m, device) {
+        "Mac unavailable: the computer picked for this thread is online, but another computer holds this sandbox \
+         because it sends prompts here or has a preview open. Continue cloud work; the user can send a prompt from \
+         the picked computer, then try again."
+    } else {
+        super::UNAVAILABLE
+    };
+    Failure(StatusCode::CONFLICT, format!("{text}{name}"))
+}
+
+/// Pins the pairing to `device`. Some(wait) when the command should wait that long for it to connect.
+fn pin(m: &Manager, device: &str, remember: bool) -> Option<Duration> {
+    let mac = &m.mac;
+    if let Some(from) = m.previews.pin(device, remember) {
+        mac.moved(from);
+    }
+    // Wake a standby stream immediately; older helpers reconnect on their next check.
+    mac.wake_standby(device);
+    mac.check.store(true, Ordering::Relaxed);
+    (!mac.streaming(device)).then_some(PICKED)
+}
+
+/// The card names each computer by the start of its helper device ID, enough to tell one account's computers apart.
+fn short(device: &str) -> String {
+    device.chars().take(12).collect()
+}
+
+pub(super) fn routes() -> Router<Arc<Manager>> {
+    Router::new().route("/v1/sessions/{id}/computer/{request}", post(answer))
+}
+
+/// The app's answer to the card. Only apps reach this route: it needs Core's token, which agents never get.
+async fn answer(
+    State(m): State<Arc<Manager>>,
+    RoutePath((session, id)): RoutePath<(String, String)>,
+    Json(input): Json<Answer>,
+) -> std::result::Result<impl IntoResponse, Failure> {
+    let mut pending = m.mac.pick.pending.lock().unwrap();
+    let known = pending.get(&id).is_some_and(|p| {
+        p.session == session
+            && input
+                .computer
+                .as_ref()
+                .is_none_or(|c| p.devices.iter().any(|d| short(d) == *c))
+    });
+    if !known {
+        return Err(Failure(
+            StatusCode::NOT_FOUND,
+            "Unknown or expired computer pick".into(),
+        ));
+    }
+    let _ = pending.remove(&id).unwrap().reply.send(input);
+    Ok((StatusCode::ACCEPTED, Json(json!({"accepted":true}))))
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "tabs",
+  "type": "registry:ui",
+  "title": "tabs",
+  "description": "BB ui \"tabs\" — vendored from the BB app's own source (version-matched to this BB release).",
+  "dependencies": [
+    "@radix-ui/react-tabs"
+  ],
+  "registryDependencies": [
+    "@bb/utils"
+  ],
+  "files": [
+    {
+      "path": "registry/components/ui/tabs.tsx",
+      "content": "import * as React from \"react\";\nimport * as TabsPrimitive from \"@radix-ui/react-tabs\";\n\nimport { cn } from \"../../lib/utils\";\n\nfunction createTabsPart<P extends React.ElementType>(\n  Primitive: P,\n  baseClass: string,\n  displayName?: string,\n) {\n  const Tag = Primitive as React.ElementType;\n  const Part = React.forwardRef<\n    React.ComponentRef<P>,\n    React.ComponentPropsWithoutRef<P>\n  >(({ className, ...props }, ref) => (\n    <Tag ref={ref} className={cn(baseClass, className)} {...props} />\n  ));\n  Part.displayName = displayName;\n  return Part;\n}\n\nexport const Tabs = TabsPrimitive.Root;\nexport const TabsList = createTabsPart(\n  TabsPrimitive.List,\n  \"inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground\",\n  TabsPrimitive.List.displayName,\n);\nexport const TabsTrigger = createTabsPart(\n  TabsPrimitive.Trigger,\n  \"inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs\",\n  TabsPrimitive.Trigger.displayName,\n);\nexport const TabsContent = createTabsPart(\n  TabsPrimitive.Content,\n  \"mt-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2\",\n  TabsPrimitive.Content.displayName,\n);\n",
+      "type": "registry:ui",
+      "target": "components/ui/tabs.tsx"
+    }
+  ]
+}

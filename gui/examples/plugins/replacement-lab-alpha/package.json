@@ -1,0 +1,27 @@
+{
+  "name": "room-plugin-replacement-lab-alpha",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "roomPluginSdk": ">=0.4.3"
+  },
+  "room": {
+    "name": "Replacement Lab Alpha",
+    "description": "Exercises thread-list and file-opener replacement behavior.",
+    "branding": {
+      "icon": "Code"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "typecheck": "bun check"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}

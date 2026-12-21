@@ -1,0 +1,26 @@
+{
+  "extends": [
+    "@cloudroom/tsconfig/base.json",
+    "@cloudroom/tsconfig/typecheck-overrides.json"
+  ],
+  "compilerOptions": {
+    "rootDir": ".",
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    // Consumed as raw source by bundlers (the app's Vite, the plugin build's
+    // esbuild) — never as published dist — so resolve like those bundlers do
+    // and like apps/app: extensionless relative imports, bundler resolution.
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "paths": {
+      "@radix-ui/react-alert-dialog": ["./src/lib/alert-dialog-primitive.tsx"],
+      "@radix-ui/react-tooltip": ["./src/lib/tooltip-primitive.tsx"],
+      "clsx": ["./src/lib/clsx.ts"],
+      "sonner": ["./src/lib/sonner.tsx"],
+      "tailwind-merge": ["./src/lib/tailwind-merge.ts"],
+      "vaul": ["./src/lib/vaul.tsx"]
+    },
+    "types": ["node", "react"]
+  },
+  "include": ["src"]
+}

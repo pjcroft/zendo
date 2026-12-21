@@ -1,0 +1,41 @@
+{
+  "name": "room-plugin-snippets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Save, expand, and share text snippets in Cloudroom chats.",
+  "engines": {
+    "room": ">=0.0"
+  },
+  "room": {
+    "name": "Snippets",
+    "description": "Save, expand, and share text snippets in Cloudroom chats.",
+    "branding": {
+      "icon": "./icons/scissors.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "typecheck": "bun check",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "@cloudroom/shared-ui": "workspace:*",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}

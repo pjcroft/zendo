@@ -1,0 +1,5146 @@
+import { spawnSync } from "node:child_process";
+import {
+  access,
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
+import { HARNESS_SWITCH_CONTINUE_TEXT } from "@cloudroom/domain";
+import type { PluginCliRegistration } from "@cloudroom/plugin-sdk";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  claimAutomationScheduledRun,
+  claimAutomationScriptTick,
+  finishAutomationScriptTick,
+  closeAutomationRun,
+  closeRunForSignIn,
+  createAutomation,
+  createManualRun,
+  decodeAutomationRow,
+  deleteFinishedOnceAutomation,
+  getAutomation,
+  getAutomationRun,
+  getRunningAutomationRun,
+  listAutomationsForProject,
+  listDueAutomations,
+  listFinishedOnceAutomations,
+  listAutomationRuns,
+  migrations,
+  addReviewThread,
+  markAutomationThread,
+  releaseSignInHolds,
+  setAutomationEnabled,
+  setAutomationRunThread,
+  updateAutomation,
+  retryPausedAutomations,
+  recoverFailedRun,
+  AUTOMATION_RETRY_DELAYS_MS,
+  getAutomationScriptSource,
+  type Db,
+} from "./data.js";
+import { ingestLegacyImport } from "./legacy-import.js";
+import {
+  computeInitialNextRunAt,
+  computeNextScheduledTime,
+  validateOnceDefinition,
+} from "./schedule-helpers.js";
+import {
+  roomBinaryCandidates,
+  executeStoredScript,
+  isWakeAgentSuppressed,
+  loopWindowsInterpreter,
+  mapScriptResultToRun,
+  scriptPathEnv,
+} from "./script-runner.js";
+import {
+  closeAutomationRunForSettledThread,
+  errorMessage,
+  executeAgentRun,
+  reconcileRunningAutomationRuns,
+} from "./run.js";
+import { RECOVERY_WAIT_MS, sweepDueAutomations } from "./scheduler.js";
+import type { FallbackSdk } from "./fallback.js";
+import { createAutomationService } from "./service.js";
+import { buildReview } from "./review.js";
+import { buildFixLoopPrompt } from "../lib/paused.js";
+import { forgetCloud, loopThreads, pausedCloud } from "./paused.js";
+import { registerAutomationCli } from "./cli.js";
+import { createRpcHandlers } from "./rpc.js";
+
+function createTestDb(): Db {
+  const db = new Database(":memory:");
+  for (const migration of migrations) db.exec(migration);
+  return db;
+}
+
+function createScheduledAutomation(
+  db: Db,
+  nextRunAt: number,
+  id = "auto_test",
+  cron = "* * * * *",
+) {
+  return createAutomation(db, {
+    id,
+    projectId: "proj_test",
+    name: "Test",
+    enabled: true,
+    trigger: {
+      triggerType: "schedule",
+      cron,
+      timezone: "UTC",
+    },
+    runMode: "agent",
+    execution: {
+      mode: "agent",
+      prompt: "do it",
+      providerId: "codex",
+      model: "gpt-5",
+      reasoningLevel: "medium",
+      permissionMode: "accept-edits",
+      environment: { type: "project-default" },
+    },
+    origin: "human",
+    createdByThreadId: null,
+    nextRunAt,
+  });
+}
+
+/** A loop's run at `slotAt` and its 1-minute retry both fail; returns the 15-minute retry's time. */
+function failTwice(db: Db, slotAt: number, cron = "0 * * * *"): number {
+  createScheduledAutomation(db, slotAt, "auto_test", cron);
+  let due = slotAt;
+  for (let failure = 1; failure <= 2; failure += 1) {
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: "auto_test",
+      expectedNextRunAt: due,
+      newNextRunAt: computeNextScheduledTime({
+        cron,
+        timezone: "UTC",
+        now: due,
+      }),
+      now: due,
+    });
+    if (!claim.advanced) throw new Error(`claim ${failure} failed`);
+    closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "bad model",
+      now: due + 1,
+    });
+    due = getAutomation(db, "auto_test")!.nextRunAt!;
+  }
+  return due;
+}
+
+function createOnceAutomation(db: Db, nextRunAt: number, id = "auto_once") {
+  return createAutomation(db, {
+    id,
+    projectId: "proj_test",
+    name: "Once",
+    enabled: true,
+    trigger: {
+      triggerType: "once",
+      runAt: nextRunAt,
+    },
+    runMode: "agent",
+    execution: {
+      mode: "agent",
+      prompt: "do it once",
+      providerId: "codex",
+      model: "gpt-5",
+      reasoningLevel: "medium",
+      permissionMode: "accept-edits",
+      environment: { type: "project-default" },
+    },
+    origin: "human",
+    createdByThreadId: null,
+    nextRunAt,
+  });
+}
+
+function oneShotTrigger() {
+  return { triggerType: "once" as const, runAt: Date.now() + 60_000 };
+}
+
+function legacyAutomationRow(
+  overrides: {
+    execution?: string;
+    runMode?: "agent" | "script";
+    targetThreadId?: string | null;
+    triggerType?: "schedule" | "once";
+  } = {},
+) {
+  return {
+    id: "auto_legacy",
+    projectId: "proj_test",
+    targetThreadId: null,
+    name: "Legacy",
+    enabled: true,
+    triggerType: "schedule" as const,
+    triggerConfig: JSON.stringify({
+      triggerType: "schedule",
+      cron: "* * * * *",
+      timezone: "UTC",
+    }),
+    runMode: "agent" as const,
+    execution: JSON.stringify({
+      mode: "agent",
+      prompt: "legacy",
+      providerId: "codex",
+      model: "gpt-5",
+      permissionMode: "readonly",
+    }),
+    environment: JSON.stringify({ type: "project-default" }),
+    autoArchive: false,
+    origin: "human" as const,
+    createdByThreadId: null,
+    nextRunAt: 1000,
+    lastRunAt: null,
+    runCount: 1,
+    lastRunStatus: "succeeded" as const,
+    lastRunThreadId: "thr_legacy",
+    lastError: null,
+    createdAt: 1,
+    updatedAt: 2,
+    ...overrides,
+  };
+}
+
+function createAutomationServiceRoom() {
+  return {
+    sdk: {
+      projects: {
+        get: async ({ projectId }: { projectId: string }) => ({
+          id: projectId,
+          kind: "standard" as const,
+          name: "Test Project",
+          gitRemoteUrl: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sources: [],
+        }),
+        list: async () => [],
+      },
+      providers: {
+        list: async () =>
+          ["codex", "claude-code"].map((id) => ({
+            id,
+            capabilities: {
+              permissionModes: ["accept-edits", "auto", "full"],
+            },
+          })) as never,
+      },
+      threads: {
+        get: async () => {
+          throw new Error("not expected");
+        },
+        send: async () => {
+          throw new Error("not expected");
+        },
+        spawn: async () => {
+          throw new Error("not expected");
+        },
+      },
+    },
+    realtime: { publish: () => undefined },
+    log: {
+      debug: () => undefined,
+      error: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+    },
+  };
+}
+
+describe("data migrations", () => {
+  it("migrates stored agent automations to current permission modes", () => {
+    const db = createTestDb();
+    const insert = db.prepare(
+      `INSERT INTO automations (
+         id, project_id, name, enabled, trigger_type, trigger_config,
+         run_mode, execution, origin, created_at, updated_at
+       ) VALUES (?, 'proj_test', ?, 1, 'schedule', ?, 'agent', ?, 'human', 1, 1)`,
+    );
+    const trigger = JSON.stringify({
+      triggerType: "schedule",
+      cron: "* * * * *",
+      timezone: "UTC",
+    });
+    for (const mode of ["workspace-write", "readonly"]) {
+      insert.run(
+        `auto_${mode}`,
+        mode,
+        trigger,
+        JSON.stringify({
+          mode: "agent",
+          prompt: "legacy",
+          providerId: "codex",
+          model: "gpt-5",
+          permissionMode: mode,
+          environment: { type: "project-default" },
+        }),
+      );
+    }
+
+    db.exec(migrations[1] ?? "");
+
+    const modes = db
+      .prepare<[], { permissionMode: string }>(
+        `SELECT json_extract(execution, '$.permissionMode') AS permissionMode
+         FROM automations ORDER BY id`,
+      )
+      .all()
+      .map((row) => row.permissionMode);
+    expect(modes).toEqual(["accept-edits", "accept-edits"]);
+  });
+
+  it("settles older duplicate running rows so single-flight can be introduced on history", () => {
+    const db = new Database(":memory:");
+    db.exec(migrations[0] ?? "");
+    db.prepare(
+      `INSERT INTO automations (
+         id, project_id, name, trigger_type, trigger_config, run_mode,
+         execution, origin, created_at, updated_at
+       ) VALUES (
+         'auto_once', 'proj_test', 'Once', 'once', '{}', 'agent', '{}',
+         'human', 1, 1
+       )`,
+    ).run();
+    const insertRun = db.prepare(
+      `INSERT INTO automation_runs (
+         id, automation_id, run_mode, status, trigger, scheduled_for, started_at
+       ) VALUES (?, 'auto_once', 'agent', 'running', 'manual', 1000, ?)`,
+    );
+    insertRun.run("run_first", 1000);
+    insertRun.run("run_second", 1001);
+    insertRun.run("run_third", 1001);
+
+    db.transaction(() => {
+      db.exec(migrations[1] ?? "");
+      db.exec(migrations[2] ?? "");
+    })();
+
+    const rows = db
+      .prepare(
+        `SELECT id, status, skip_reason AS skipReason, finished_at AS finishedAt
+           FROM automation_runs ORDER BY id`,
+      )
+      .all() as Array<{
+      id: string;
+      status: string;
+      skipReason: string | null;
+      finishedAt: number | null;
+    }>;
+    expect(rows.map((row) => [row.id, row.status])).toEqual([
+      ["run_first", "skipped"],
+      ["run_second", "skipped"],
+      ["run_third", "running"],
+    ]);
+    expect(rows[0]!.skipReason).toMatch(/single-flight/);
+    expect(rows[0]!.finishedAt).not.toBeNull();
+    expect(() => insertRun.run("run_fourth", 2000)).toThrow(/UNIQUE/);
+  });
+});
+
+describe("startup reconciliation", () => {
+  function reconcileRoom(threads: {
+    get: (args: { threadId: string }) => Promise<unknown>;
+    events?: (args: {
+      threadId: string;
+      types?: readonly string[];
+    }) => Promise<unknown>;
+  }, cloudroom?: FallbackSdk["cloudroom"]) {
+    const published: unknown[] = [];
+    return {
+      bb: {
+        sdk: {
+          cloudroom,
+          threads: {
+            get: threads.get,
+            events: { list: threads.events ?? (async () => []) },
+            send: async () => {
+              throw new Error("not expected");
+            },
+            spawn: async () => {
+              throw new Error("not expected");
+            },
+          },
+        },
+        realtime: {
+          publish: (...args: unknown[]) => void published.push(args),
+        },
+        log: {
+          debug: () => undefined,
+          error: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+        },
+      },
+      published,
+    };
+  }
+
+  function thread(
+    threadId: string,
+    status: "idle" | "active" | "starting" | "stopping" | "error",
+    extra: { deletedAt?: number | null; archivedAt?: number | null } = {},
+  ) {
+    return {
+      id: threadId,
+      status,
+      deletedAt: extra.deletedAt ?? null,
+      archivedAt: extra.archivedAt ?? null,
+    };
+  }
+
+  // "r+" starts the root turn ("k+" a child turn), "r:interrupted" ends it,
+  // "stop" is a manual stop and "out" is output.
+  function ev(token: string) {
+    const [turn, status] = token.split(":");
+    const named: Record<string, string> = {
+      stop: "system/thread/interrupted",
+      archive: "system/thread/interrupted",
+      out: "item/completed",
+    };
+    const type = named[token] ?? (status ? "turn/completed" : "turn/started");
+    const parentToolCallId = turn === "k+" ? "c1" : undefined;
+    const archived = token === "archive" || undefined;
+    const data = { status, reason: "manual-stop", parentToolCallId, archived };
+    return { type, createdAt: 1500, scope: { turnId: turn!.replace("+", "") }, data };
+  }
+
+  it("settles ghost script runs and threadless agent runs as interrupted", async () => {
+    const db = createTestDb();
+    const script = createScheduledAutomation(db, 0, "auto_script");
+    const agent = createScheduledAutomation(db, 0, "auto_agent");
+    const scriptRun = createManualRun(db, {
+      automationId: script.id,
+      runMode: "script",
+      now: 1000,
+    }).run;
+    const agentRun = createManualRun(db, {
+      automationId: agent.id,
+      runMode: "agent",
+      now: 1000,
+    }).run;
+    const { bb, published } = reconcileRoom({
+      get: async () => {
+        throw new Error("no thread should be asked about");
+      },
+    });
+    await reconcileRunningAutomationRuns(bb, db);
+    for (const run of [scriptRun, agentRun]) {
+      const settled = listAutomationRuns(db, {
+        automationId: run.automationId,
+        limit: 10,
+      })[0]!;
+      expect(settled.status).toBe("skipped");
+      expect(settled.skipReason).toMatch(/interrupted/);
+      expect(settled.finishedAt).not.toBeNull();
+      expect(getRunningAutomationRun(db, run.automationId)).toBeNull();
+    }
+    expect(published.length).toBeGreaterThan(0);
+  });
+
+  it("settles agent runs by their thread's state and leaves live threads alone", async () => {
+    const db = createTestDb();
+    const cases = [
+      {
+        id: "auto_idle",
+        thread: thread("thr_idle", "idle"),
+        status: "succeeded",
+      },
+      {
+        id: "auto_error",
+        thread: thread("thr_error", "error"),
+        status: "failed",
+      },
+      {
+        id: "auto_active",
+        thread: thread("thr_active", "active"),
+        status: "running",
+      },
+      {
+        id: "auto_starting",
+        thread: thread("thr_starting", "starting"),
+        status: "running",
+      },
+      {
+        id: "auto_archived",
+        thread: thread("thr_archived", "idle", { archivedAt: 5 }),
+        status: "skipped",
+      },
+      { id: "auto_gone", thread: null, status: "skipped" },
+      { id: "auto_unreachable", thread: "boom", status: "running" },
+    ] as const;
+    const threads = new Map<string, unknown>();
+    for (const testCase of cases) {
+      const automation = createScheduledAutomation(db, 0, testCase.id);
+      const run = createManualRun(db, {
+        automationId: automation.id,
+        runMode: "agent",
+        now: 1000,
+      }).run;
+      const threadId = `thr_${testCase.id.slice("auto_".length)}`;
+      setAutomationRunThread(db, { runId: run.id, threadId });
+      threads.set(threadId, testCase.thread);
+    }
+    const { bb } = reconcileRoom({
+      get: async ({ threadId }) => {
+        const value = threads.get(threadId);
+        if (value === null) {
+          throw Object.assign(new Error("not found"), { status: 404 });
+        }
+        if (value === "boom") throw new Error("connection refused");
+        return value;
+      },
+    });
+    await reconcileRunningAutomationRuns(bb, db);
+    for (const testCase of cases) {
+      const run = listAutomationRuns(db, {
+        automationId: testCase.id,
+        limit: 10,
+      })[0]!;
+      expect([testCase.id, run.status]).toEqual([testCase.id, testCase.status]);
+    }
+    expect(getAutomation(db, "auto_error")!.consecutiveFailures).toBe(1);
+    expect(getAutomation(db, "auto_gone")!.consecutiveFailures).toBe(0);
+  });
+
+  it("skips idle runs the user stopped on their own thread, and only those", async () => {
+    const db = createTestDb();
+    const stopped = "interrupted: manual-stop";
+    // Every row starts at a failure streak of 2; a stop must leave it there.
+    const cases = [
+      ["done", "idle", "r+ out r:completed", "succeeded", 0],
+      ["stopped", "idle", "r+ out stop r:interrupted", stopped, 2],
+      ["restart", "restart", "r+ stop r:interrupted", stopped, 2],
+      ["child", "idle", "r+ k+ stop r:interrupted k:completed", stopped, 2],
+      ["unreadable", "idle", "boom", "outcome unavailable: boom", 2],
+      ["target", "idle", "r+ stop r:interrupted", "succeeded", 0],
+      ["follow_up_failed", "failed", "r+ r:failed", "failed", 3],
+      // Archived after its report (#1561): succeeded. A Stop, a Stop then archive, a Stop while a self-archive waits
+      // for its turn to end (#2880), a thread read over 3 s, or the startup check stays as before.
+      ["archived_reported", "idle", "r+ out archive r:interrupted", "succeeded", 0],
+      ["stop_reported", "idle", "r+ out stop r:interrupted", stopped, 2],
+      ["stop_then_archived_reported", "idle", "r+ out stop r:interrupted", stopped, 2],
+      ["archived_then_stop_reported", "idle", "r+ out stop r:interrupted", stopped, 2],
+      ["archived_slow_reported", "idle", "r+ out archive r:interrupted", stopped, 2],
+      ["archived_late_reported", "restart", "r+ stop r:interrupted", "interrupted: thread archived_late_reported was archived", 0],
+    ] as const;
+    // A loop's target thread predates its runs; a spawned thread does not.
+    const createdAt = (id: string) => (id === "target" ? 0 : 1000);
+    const runThread = new Map<string, string>();
+    const reports = async ({ runs }: { runs: string[] }) => ({
+      reports: runs
+        .filter((id) => runThread.get(id)?.endsWith("_reported"))
+        .map((id) => ({ request: id, thread_id: runThread.get(id)!, outcome: "done", reason: "ok" })),
+    });
+    const { bb } = reconcileRoom({
+      // Archive's own stop comes at or after `archivedAt`; the stop events are at 1500.
+      get: ({ threadId }) =>
+        threadId === "archived_slow_reported"
+          ? new Promise(() => {})
+          : Promise.resolve({
+              ...thread(threadId, "idle", {
+                archivedAt: threadId.startsWith("archived") ? 1500 : threadId.startsWith("stop_then") ? 2000 : null,
+              }),
+              createdAt: createdAt(threadId),
+            }),
+      events: async ({ threadId, types }) => {
+        const tokens = cases.find(([id]) => id === threadId)![2];
+        if (tokens === "boom") throw new Error("boom");
+        const events = tokens.split(" ").map(ev);
+        return events.filter((e) => types?.includes(e.type)).reverse();
+      },
+    }, { automations: reports as never });
+    for (const [id] of cases) {
+      createScheduledAutomation(db, 0, id);
+      const run = createManualRun(db, {
+        automationId: id,
+        runMode: "agent",
+        now: 1000,
+      }).run;
+      setAutomationRunThread(db, { runId: run.id, threadId: id });
+      runThread.set(run.id, id);
+    }
+    db.exec("UPDATE automations SET consecutive_failures = 2");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    for (const [threadId, status] of cases) {
+      if (status === "restart") continue;
+      const threadCreatedAt = createdAt(threadId);
+      const args = { threadId, threadCreatedAt, status };
+      const closing = closeAutomationRunForSettledThread(bb, db, args);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await closing;
+    }
+    await reconcileRunningAutomationRuns(bb, db);
+    const settled = cases.map(([id]) => {
+      const run = listAutomationRuns(db, { automationId: id, limit: 1 })[0]!;
+      const streak = getAutomation(db, id)!.consecutiveFailures;
+      return [id, run.skipReason ?? run.status, streak];
+    });
+    expect(settled).toEqual(
+      cases.map(([id, , , status, streak]) => [id, status, streak]),
+    );
+  });
+});
+
+describe("schedule helpers", () => {
+  it("computes cron next runs with timezone", () => {
+    const next = computeNextScheduledTime({
+      cron: "30 9 * * *",
+      timezone: "America/New_York",
+      now: Date.parse("2026-01-01T13:00:00.000Z"),
+    });
+    expect(new Date(next).toISOString()).toBe("2026-01-01T14:30:00.000Z");
+  });
+
+  it("validates and computes once triggers", () => {
+    const now = Date.parse("2026-01-01T00:00:00.000Z");
+    expect(() => validateOnceDefinition({ runAt: now, now })).toThrow(
+      "One-shot run time must be in the future",
+    );
+    expect(
+      computeInitialNextRunAt({
+        trigger: { triggerType: "once", runAt: now + 1_000 },
+        enabled: true,
+        now,
+      }),
+    ).toBe(now + 1_000);
+    expect(
+      computeInitialNextRunAt({
+        trigger: { triggerType: "once", runAt: now + 1_000 },
+        enabled: false,
+        now,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("automation data access", () => {
+  it("CAS claims a scheduled run only once", () => {
+    const db = createTestDb();
+    createScheduledAutomation(db, 1000);
+    const first = claimAutomationScheduledRun(db, {
+      automationId: "auto_test",
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    const second = claimAutomationScheduledRun(db, {
+      automationId: "auto_test",
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    expect(first.advanced).toBe(true);
+    expect(second.advanced).toBe(false);
+    expect(
+      listAutomationRuns(db, { automationId: "auto_test", limit: 10 }),
+    ).toHaveLength(1);
+  });
+
+  it("cleans up a finished one-time loop, not one set to a later time (#3004)", () => {
+    const db = createTestDb();
+    for (const id of ["auto_done", "auto_again", "auto_bad", "auto_late"]) {
+      createOnceAutomation(db, 1000, id);
+      const claim = claimAutomationScheduledRun(db, { automationId: id, expectedNextRunAt: 1000, newNextRunAt: null, now: 1000 });
+      if (!claim.advanced) throw new Error("claim failed");
+      closeAutomationRun(db, { runId: claim.run.id, status: "succeeded", now: 1001 });
+    }
+    // Rescheduled, then paused (by hand, or by its thread's archive): its old success is not this time's.
+    const reschedule = (automationId: string) =>
+      updateAutomation(db, { projectId: "proj_test", automationId, patch: { trigger: { triggerType: "once", runAt: 5000 } } });
+    reschedule("auto_again");
+    // An unreadable trigger is kept and doesn't stop the sweep.
+    db.prepare(`UPDATE automations SET trigger_config = '{bad' WHERE id = 'auto_bad'`).run();
+    expect(listFinishedOnceAutomations(db, 2000).map((row) => row.automationId).sort()).toEqual(["auto_done", "auto_late"]);
+    // Rescheduled after it was listed: the delete checks again.
+    reschedule("auto_late");
+    expect(deleteFinishedOnceAutomation(db, { automationId: "auto_late", before: 2000 })).toBe(false);
+    expect(deleteFinishedOnceAutomation(db, { automationId: "auto_done", before: 2000 })).toBe(true);
+    expect(getAutomation(db, "auto_late")).not.toBeNull();
+    expect(listAutomationRuns(db, { automationId: "auto_done", limit: 5 })).toEqual([]);
+  });
+
+  it("backs off a scheduled automation after dispatch failure", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!claim.advanced) throw new Error("claim failed");
+    closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "dispatch failed",
+      now: 1001,
+    });
+    const restored = getAutomation(db, automation.id);
+    expect(restored?.nextRunAt).toBe(1001 + AUTOMATION_RETRY_DELAYS_MS[0]);
+    expect(restored?.runCount).toBe(1);
+    expect(restored?.consecutiveFailures).toBe(1);
+    expect(restored?.lastRunStatus).toBe("failed");
+  });
+
+  it("a quiet script tick that works clears the loop's failed status (#4042)", () => {
+    const db = createTestDb();
+    const at = failTwice(db, Date.UTC(2026, 0, 1, 9));
+    const tick = claimAutomationScriptTick(db, { automationId: "auto_test", expectedNextRunAt: at, newNextRunAt: at + 1, now: at })!;
+    expect(finishAutomationScriptTick(db, { runId: tick.runId, status: "skipped", now: at }).notify).toBe(true);
+    expect(getAutomation(db, "auto_test")?.lastRunStatus).toBe("skipped");
+  });
+
+  it("a run that ends the failure streak cancels the waiting retry, back to the schedule (#3793)", () => {
+    const db = createTestDb();
+    const slot = Date.UTC(2026, 0, 1, 11);
+    const retry = failTwice(db, slot - 60 * 60_000);
+    const manual = (
+      db: Db,
+      endAt: number,
+      status: "succeeded" | "skipped" = "succeeded",
+      keepFailureStreak?: boolean,
+    ) => {
+      const { run } = createManualRun(db, {
+        automationId: "auto_test",
+        runMode: "agent",
+        now: endAt - 5 * 60_000,
+      });
+      closeAutomationRun(db, {
+        runId: run.id,
+        status,
+        keepFailureStreak,
+        now: endAt,
+      });
+      return getAutomation(db, "auto_test")!;
+    };
+    // A stopped Run now says nothing about the loop's health; one that works sends it back to its 11:00 slot.
+    expect(manual(db, slot - 45 * 60_000, "skipped", true).nextRunAt).toBe(
+      retry,
+    );
+    expect(manual(db, slot - 45 * 60_000)).toMatchObject({
+      nextRunAt: slot,
+      consecutiveFailures: 0,
+    });
+    // A time set another way, such as by a --next report, is not the retry, so it stays.
+    updateAutomation(db, {
+      projectId: "proj_test",
+      automationId: "auto_test",
+      patch: { nextRunAt: retry + 1 },
+    });
+    expect(manual(db, slot - 40 * 60_000).nextRunAt).toBe(retry + 1);
+    // A 5-minute loop whose 11:05 slot passed during the Run now goes on at 11:15, not again at once.
+    const short = createTestDb();
+    failTwice(short, slot, "*/5 * * * *");
+    expect(manual(short, slot + 12 * 60_000).nextRunAt).toBe(
+      slot + 15 * 60_000,
+    );
+  });
+
+  it("settles a running automation exactly once", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!claim.advanced) throw new Error("claim failed");
+
+    const first = closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "first failure",
+      now: 1001,
+    });
+    const duplicate = closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "duplicate failure",
+      now: 1002,
+    });
+
+    expect(first?.run.status).toBe("failed");
+    expect(duplicate).toBeNull();
+    expect(getAutomation(db, automation.id)?.consecutiveFailures).toBe(1);
+    expect(getAutomation(db, automation.id)?.nextRunAt).toBe(
+      1001 + AUTOMATION_RETRY_DELAYS_MS[0],
+    );
+    expect(first?.run.error).toBe("first failure");
+  });
+
+  it("does not re-enable a manually paused automation after failure", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!claim.advanced) throw new Error("claim failed");
+    setAutomationEnabled(db, {
+      projectId: automation.projectId,
+      automationId: automation.id,
+      enabled: false,
+      nextRunAt: null,
+    });
+
+    closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "failed after pause",
+      now: 1001,
+    });
+
+    expect(getAutomation(db, automation.id)?.enabled).toBe(false);
+    expect(getAutomation(db, automation.id)?.nextRunAt).toBeNull();
+  });
+
+  it("auto-pauses after three consecutive scheduled failures", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    let expectedNextRunAt = 1000;
+
+    for (let failure = 1; failure <= 3; failure += 1) {
+      const advancedNextRunAt = expectedNextRunAt + 60_000;
+      const claim = claimAutomationScheduledRun(db, {
+        automationId: automation.id,
+        expectedNextRunAt,
+        newNextRunAt: advancedNextRunAt,
+        now: expectedNextRunAt,
+      });
+      if (!claim.advanced) throw new Error(`claim ${failure} failed`);
+      const failedAt = expectedNextRunAt + 1;
+      closeAutomationRun(db, {
+        runId: claim.run.id,
+        status: "failed",
+        error: `dispatch failed ${failure}`,
+        now: failedAt,
+      });
+      const current = getAutomation(db, automation.id);
+      expect(current?.consecutiveFailures).toBe(failure);
+      if (failure < 3) {
+        expectedNextRunAt =
+          failedAt + AUTOMATION_RETRY_DELAYS_MS[failure - 1]!;
+        expect(current?.enabled).toBe(true);
+        expect(current?.nextRunAt).toBe(expectedNextRunAt);
+      } else {
+        expect(current?.enabled).toBe(false);
+        expect(current?.nextRunAt).toBeNull();
+        expect(current?.pauseReason).toBe("failures");
+        expect(current?.retryAt).toBe(failedAt + 60 * 60_000);
+        expect(current?.lastError).toBe("dispatch failed 3");
+      }
+    }
+  });
+
+  it("never pauses for a refused run: it fails, retries, and keeps the failure count (ADR 20261119-091500)", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    let expectedNextRunAt = 1000;
+    for (const [error, failureKind] of [
+      ["dispatch failed 1", null],
+      ["dispatch failed 2", null],
+      ["flagged", "refused"],
+    ] as const) {
+      const claim = claimAutomationScheduledRun(db, {
+        automationId: automation.id,
+        expectedNextRunAt,
+        newNextRunAt: expectedNextRunAt + 60_000,
+        now: expectedNextRunAt,
+      });
+      if (!claim.advanced) throw new Error(`claim for ${error} failed`);
+      closeAutomationRun(db, {
+        runId: claim.run.id,
+        status: "failed",
+        error,
+        failureKind,
+        now: expectedNextRunAt + 1,
+      });
+      expectedNextRunAt = getAutomation(db, automation.id)!.nextRunAt!;
+    }
+    const current = getAutomation(db, automation.id);
+    expect(current?.consecutiveFailures).toBe(2);
+    expect(current?.enabled).toBe(true);
+    expect(current?.nextRunAt).not.toBeNull();
+  });
+
+  it("applies the same backoff and pause policy to settled script failures", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    let expectedNextRunAt = 1000;
+
+    for (let failure = 1; failure <= 3; failure += 1) {
+      const claim = claimAutomationScheduledRun(db, {
+        automationId: automation.id,
+        expectedNextRunAt,
+        newNextRunAt: expectedNextRunAt + 60_000,
+        now: expectedNextRunAt,
+      });
+      if (!claim.advanced) throw new Error(`claim ${failure} failed`);
+      const failedAt = expectedNextRunAt + 1;
+      closeAutomationRun(db, {
+        runId: claim.run.id,
+        status: "failed",
+        error: `script failed ${failure}`,
+        now: failedAt,
+      });
+      const current = getAutomation(db, automation.id);
+      expect(current?.consecutiveFailures).toBe(failure);
+      if (failure < 3) {
+        expectedNextRunAt =
+          failedAt + AUTOMATION_RETRY_DELAYS_MS[failure - 1]!;
+        expect(current?.nextRunAt).toBe(expectedNextRunAt);
+      } else {
+        expect(current?.enabled).toBe(false);
+        expect(current?.nextRunAt).toBeNull();
+        expect(current?.pauseReason).toBe("failures");
+        expect(current?.retryAt).toBe(failedAt + 60 * 60_000);
+      }
+    }
+  });
+
+  it("stays on when the script's room-cli got no answer from Cloudroom, retrying as a pause would (#2656)", async () => {
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-unavailable-"));
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    let expectedNextRunAt = 1000;
+    try {
+      for (let failure = 1; failure <= 3; failure += 1) {
+        const claim = claimAutomationScheduledRun(db, {
+          automationId: automation.id,
+          expectedNextRunAt,
+          newNextRunAt: expectedNextRunAt + 60_000,
+          now: expectedNextRunAt,
+        });
+        if (!claim.advanced) throw new Error(`claim ${failure} failed`);
+        const result = await executeStoredScript({
+          pluginDataDir,
+          automationId: "auto_down",
+          runId: claim.run.id,
+          projectId: "proj_test",
+          scriptSource: ': > "$ROOM_LOOP_UNAVAILABLE_FILE"\nexit 1\n',
+          interpreter: "bash",
+          timeoutMs: 5_000,
+          serverUrl: "http://127.0.0.1:38886",
+        });
+        const { error, failureKind } = mapScriptResultToRun(result);
+        expect(error).toBe("Script exited with code 1");
+        expect(failureKind).toBe("unavailable");
+        closeAutomationRun(db, {
+          runId: claim.run.id,
+          status: "failed",
+          error,
+          failureKind,
+          now: expectedNextRunAt + 1,
+        });
+        const current = getAutomation(db, automation.id)!;
+        expect(current.enabled).toBe(true);
+        expect(current.consecutiveFailures).toBe(failure);
+        if (failure < 3) {
+          expect(current.nextRunAt).toBe(
+            expectedNextRunAt + 1 + AUTOMATION_RETRY_DELAYS_MS[failure - 1]!,
+          );
+          expectedNextRunAt = current.nextRunAt!;
+        } else {
+          expect(current.pauseReason).toBe("outage");
+          expect(current.nextRunAt).toBeNull();
+          expect(current.retryAt).toBe(expectedNextRunAt + 1 + 60 * 60_000);
+          expectedNextRunAt = current.retryAt!;
+        }
+      }
+      // A second held loop, then a sweep long past both retries: like main's paused retries, both are due now, so
+      // the overdue spacing holds neither back.
+      const other = createScheduledAutomation(db, 1000, "auto_down2");
+      for (let now = 1; now <= 3; now += 1) {
+        const { run } = createManualRun(db, { automationId: other.id, runMode: "script", now });
+        closeAutomationRun(db, {
+          runId: run.id,
+          status: "failed",
+          error: "Script exited with code 1",
+          failureKind: "unavailable",
+          now,
+        });
+      }
+      const late = expectedNextRunAt + 10 * 60_000;
+      retryPausedAutomations(db, late);
+      for (const id of [automation.id, other.id])
+        expect(getAutomation(db, id)).toMatchObject({
+          enabled: true,
+          pauseReason: null,
+          retryAt: null,
+          nextRunAt: late,
+          lastError: null,
+        });
+      // A webhook loop pauses as on main: its retries would replay the same batch.
+      const hook = createScheduledAutomation(db, 1000, "auto_hook");
+      db.prepare("UPDATE automations SET trigger_type = 'webhook' WHERE id = ?").run(hook.id);
+      for (let now = 1; now <= 3; now += 1) {
+        const { run } = createManualRun(db, { automationId: hook.id, runMode: "script", trigger: "webhook", now });
+        closeAutomationRun(db, {
+          runId: run.id,
+          status: "failed",
+          error: "Script exited with code 1",
+          failureKind: "unavailable",
+          now,
+        });
+      }
+      expect(getAutomation(db, hook.id)).toMatchObject({
+        enabled: false,
+        pauseReason: "failures",
+        consecutiveFailures: 3,
+        nextRunAt: null,
+        retryAt: 3 + 60 * 60_000,
+      });
+    } finally {
+      await rm(pluginDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("a host command timeout keeps a cron agent loop on and asks for its thread once more (#2965)", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const asked: string[] = [];
+    const base = createAutomationServiceRoom();
+    const fail = (name: string, code: string) => Object.assign(new Error(`HTTP 504: ${code}`), { name, status: 504, code });
+    const spawn = async (input: { requestId: string }) => {
+      asked.push(input.requestId);
+      // The host times out, then the second ask runs past the SDK's own deadline.
+      throw asked.length % 2 ? fail("RoomHttpError", "command_timeout") : fail("RoomRequestTimeoutError", "late");
+    };
+    const room = { ...base, sdk: { ...base.sdk, threads: { ...base.sdk.threads, spawn } } } as never;
+    for (let now = 1; now <= 11; now += 1) {
+      const { run } = createManualRun(db, { automationId: automation.id, runMode: "agent", now });
+      const onFailure = (error: unknown, failureKind?: "refused" | "unavailable" | null) =>
+        closeAutomationRun(db, {
+          runId: run.id,
+          status: "failed",
+          error: errorMessage(error),
+          failureKind: failureKind ?? null,
+          now,
+        });
+      await executeAgentRun(room, db, { automation, run, execution: automation.execution as never, onFailure });
+      await vi.waitFor(() => expect(getAutomationRun(db, run.id)?.status).toBe("failed"));
+      // The same request ID: a create the host did take answers with its thread, not a second one.
+      expect(asked.splice(0)).toEqual([run.id, run.id]);
+    }
+    // Past 10 outage failures it still stays on, daily, with the outage reason preserved.
+    expect(getAutomation(db, automation.id)).toMatchObject({
+      enabled: true,
+      pauseReason: "outage",
+      consecutiveFailures: 11,
+      nextRunAt: null,
+      retryAt: 11 + 24 * 60 * 60_000,
+      lastError: "HTTP 504: command_timeout",
+    });
+  });
+
+  it("enforces one running execution per automation", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const first = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!first.advanced) throw new Error("first claim failed");
+
+    const overlapping = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 2000,
+      newNextRunAt: 3000,
+      now: 2000,
+    });
+    const manual = createManualRun(db, {
+      automationId: automation.id,
+      runMode: "agent",
+      now: 2000,
+    });
+
+    expect(overlapping.advanced).toBe(false);
+    expect(manual.deduped).toBe(true);
+    expect(manual.run.id).toBe(first.run.id);
+    expect(getRunningAutomationRun(db, automation.id)?.id).toBe(first.run.id);
+  });
+
+  it("enforces single-flight at the database boundary", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    createManualRun(db, {
+      automationId: automation.id,
+      runMode: "agent",
+      now: 1000,
+    });
+
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO automation_runs (
+             id, automation_id, run_mode, status, trigger,
+             scheduled_for, started_at
+           ) VALUES (
+             'run_overlap', ?, 'agent', 'running', 'manual', 1001, 1001
+           )`,
+        )
+        .run(automation.id),
+    ).toThrow();
+  });
+
+  it("resets consecutive failures after a successful run", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const first = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!first.advanced) throw new Error("first claim failed");
+    closeAutomationRun(db, {
+      runId: first.run.id,
+      status: "failed",
+      error: "dispatch failed",
+      now: 1001,
+    });
+    const retryAt = getAutomation(db, automation.id)?.nextRunAt;
+    if (retryAt === null || retryAt === undefined) {
+      throw new Error("retry was not scheduled");
+    }
+    const retry = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: retryAt,
+      newNextRunAt: retryAt + 60_000,
+      now: retryAt,
+    });
+    if (!retry.advanced) throw new Error("retry claim failed");
+    closeAutomationRun(db, {
+      runId: retry.run.id,
+      status: "succeeded",
+      now: retryAt + 1,
+    });
+
+    expect(getAutomation(db, automation.id)?.consecutiveFailures).toBe(0);
+  });
+
+  it("resets consecutive failures when a scheduled tick is skipped", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const failed = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: 2000,
+      now: 1000,
+    });
+    if (!failed.advanced) throw new Error("claim failed");
+    closeAutomationRun(db, {
+      runId: failed.run.id,
+      status: "failed",
+      error: "transient failure",
+      now: 1001,
+    });
+    const retryAt = getAutomation(db, automation.id)?.nextRunAt;
+    if (retryAt === null || retryAt === undefined) {
+      throw new Error("retry was not scheduled");
+    }
+
+    const skipped = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: retryAt,
+      newNextRunAt: retryAt + 60_000,
+      skipReason: "nothing to do",
+      now: retryAt,
+    });
+
+    expect(skipped.advanced).toBe(true);
+    expect(skipped.advanced && skipped.run.status).toBe("skipped");
+    expect(getAutomation(db, automation.id)?.consecutiveFailures).toBe(0);
+    expect(getAutomation(db, automation.id)?.lastError).toBeNull();
+  });
+
+  it("does not re-arm one-shot automations after dispatch failure", () => {
+    const db = createTestDb();
+    const automation = createOnceAutomation(db, 1000);
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: automation.id,
+      expectedNextRunAt: 1000,
+      newNextRunAt: null,
+      now: 1000,
+    });
+    if (!claim.advanced) throw new Error("claim failed");
+    closeAutomationRun(db, {
+      runId: claim.run.id,
+      status: "failed",
+      error: "dispatch failed",
+      now: 1001,
+    });
+    const restored = getAutomation(db, automation.id);
+    expect(restored?.enabled).toBe(false);
+    expect(restored?.nextRunAt).toBeNull();
+    expect(restored?.runCount).toBe(1);
+    expect(restored?.consecutiveFailures).toBe(1);
+    expect(restored?.lastRunStatus).toBe("failed");
+
+    // A failed login of a repeating loop's own agent holds it, uncounted, until a turn of that agent works; it goes on
+    // from its next slot. A one-time loop's run, or one on another agent, fails as above (#609).
+    const signIn = (id: string, once: boolean, providerId = "codex") => {
+      if (once) createOnceAutomation(db, 1000, id);
+      else createScheduledAutomation(db, 1000, id);
+      const run = claimAutomationScheduledRun(db, {
+        automationId: id,
+        expectedNextRunAt: 1000,
+        newNextRunAt: once ? null : 60_000,
+        now: 1000,
+      });
+      if (!run.advanced) throw new Error("claim failed");
+      closeRunForSignIn(db, {
+        runId: run.run.id,
+        threadId: "thr_1",
+        providerId,
+        error: "OAuth session expired",
+        now: 1001,
+      });
+    };
+    signIn("auto_signin", true);
+    signIn("auto_daily", false);
+    signIn("auto_fallback", false, "claude-code");
+    expect(getAutomation(db, "auto_signin")).toMatchObject({
+      enabled: false,
+      consecutiveFailures: 1,
+      lastRunStatus: "failed",
+    });
+    expect(getAutomation(db, "auto_fallback")).toMatchObject({
+      enabled: true,
+      consecutiveFailures: 1,
+      lastRunStatus: "failed",
+    });
+    expect(releaseSignInHolds(db, "claude-code", 1002)).toEqual([]);
+    expect(getAutomation(db, "auto_daily")).toMatchObject({
+      enabled: false,
+      consecutiveFailures: 0,
+    });
+    expect(releaseSignInHolds(db, "codex", 1002)).toEqual(["proj_test"]);
+    expect(getAutomation(db, "auto_daily")).toMatchObject({
+      enabled: true,
+      nextRunAt: 60_000,
+      lastError: null,
+    });
+  });
+
+  it("does not claim due agent automations when no host is connected", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const room = {
+      sdk: {
+        projects: { list: async () => [], get: async () => ({}) },
+        hosts: {
+          list: async () => [
+            {
+              id: "host_test",
+              name: "host",
+              status: "disconnected",
+              lastSeenAt: null,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        },
+        threads: {
+          get: async () => {
+            throw new Error("not expected");
+          },
+          send: async () => {
+            throw new Error("not expected");
+          },
+          spawn: async () => {
+            throw new Error("not expected");
+          },
+        },
+      },
+      realtime: { publish: () => undefined },
+      log: {
+        debug: () => undefined,
+        error: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+      },
+    };
+
+    await sweepDueAutomations(room, db, {
+      pluginDataDir: "/tmp",
+      serverUrl: "http://127.0.0.1:38886",
+      now: 1000,
+    });
+
+    expect(getAutomation(db, automation.id)?.runCount).toBe(0);
+    expect(
+      listAutomationRuns(db, { automationId: automation.id, limit: 10 }),
+    ).toHaveLength(0);
+  });
+
+  it("starts overdue loops one a minute without delaying on-time ones (#609)", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const db = createTestDb();
+    const now = 10 * 3_600_000;
+    const overdue = Array.from({ length: 120 }, (_, i) => `auto_old_${i}`);
+    overdue.forEach((id, i) =>
+      createScheduledAutomation(db, now - 3_600_000 + i, id),
+    );
+    createScheduledAutomation(db, now - 1_000, "auto_on_time");
+    createScheduledAutomation(db, now - 600_000, "auto_slow");
+    const slowRun = createManualRun(db, {
+      automationId: "auto_slow",
+      runMode: "agent",
+      now: now - 600_000,
+    }).run;
+    closeAutomationRun(db, {
+      runId: slowRun.id,
+      status: "succeeded",
+      now: now - 5_000,
+    });
+    let spawned = 0;
+    const notExpected = async () => {
+      throw new Error("not expected");
+    };
+    const room = {
+      sdk: {
+        projects: {
+          list: async () => [{ id: "proj_test" }],
+          get: async () => ({}),
+        },
+        hosts: {
+          list: async () => [
+            {
+              id: "host_test",
+              name: "host",
+              status: "connected",
+              lastSeenAt: null,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        },
+        threads: {
+          get: notExpected,
+          send: notExpected,
+          spawn: async () => ({
+            id: `thr_${++spawned}`,
+            status: "active",
+            archivedAt: null,
+            deletedAt: null,
+          }),
+        },
+      },
+      realtime: { publish: () => undefined },
+      log: {
+        debug: () => undefined,
+        error: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+      },
+    };
+    const runs = (id: string) =>
+      listAutomationRuns(db, { automationId: id, limit: 5 }).length;
+    const overdueStarted = () =>
+      overdue.reduce((total, id) => total + runs(id), 0);
+    // The spacing counts real elapsed time, so the wall clock (`at`) can step back after a wake (#1588).
+    const sweep = (at: number, elapsed: number) => {
+      vi.advanceTimersByTime(elapsed);
+      return sweepDueAutomations(room, db, {
+        pluginDataDir: "/tmp",
+        serverUrl: "http://127.0.0.1:38886",
+        now: at,
+      });
+    };
+
+    await sweep(now, 0);
+    expect(runs("auto_on_time")).toBe(1);
+    expect(runs("auto_slow")).toBe(2);
+    expect(overdueStarted()).toBe(1);
+    for (const [at, elapsed, started] of [
+      [now + 30_000, 30_000, 1],
+      [now + 90_000, 60_000, 2],
+      [now + 60_000, 10_000, 2],
+      [now + 30_000, 50_000, 3],
+      // A Linux suspend pauses the monotonic clock: the wall clock's minute still frees the next one.
+      [now + 2 * 3_600_000, 0, 4],
+    ] as const) {
+      await sweep(at, elapsed);
+      expect(overdueStarted()).toBe(started);
+    }
+  });
+
+  // A failed loop thread can come back on its own: provider-retry re-runs a turn an app restart cut 5 s later (#887).
+  it.each([
+    ["still active", "active", 0, ["thr_1"]],
+    ["active past the cap", "active", RECOVERY_WAIT_MS, ["thr_1", "thr_2"]],
+    ["idle", "idle", 0, ["thr_1", "thr_2"]],
+    ["error", "error", 0, ["thr_1", "thr_2"]],
+    // A failed thread with a queued retry (internet-watch, provider-retry) will run again on its own (#2454).
+    ["error with a queued retry", "error+retry", 0, ["thr_1"]],
+    ["error with a retry mid-send", "error+sending", 0, ["thr_1"]],
+    ["error with a retry whose send failed", "error+retry+failed", 0, ["thr_1", "thr_2"]],
+    ["archived with a queued retry", "error+retry+archived", 0, ["thr_1", "thr_2"]],
+    // Agents that take turns, or a limit retry the loop hands to the other provider: the next run goes, as before.
+    ["error with a queued retry, agents taking turns", "error+retry+rotating", 0, ["thr_1", "thr_2"]],
+    ["error with a limit retry", "error+retry+limit", 0, ["thr_1", "thr_2"]],
+    // A finished run's thread can work on too: a child reports back or a person continues it (#1279).
+    ["active after a finished run", "active", 0, ["thr_1"], "idle"],
+    // A failed run's thread that came back and finished did its slot's work: a daily loop's retry would redo it (#1443).
+    [
+      "back after a failure, before the next slot",
+      "active",
+      0,
+      ["thr_1"],
+      "failed",
+      "0 9 * * *",
+    ],
+    // Unless that thread reported that it failed: then its retry runs, as before (#1443).
+    [
+      "back after a failure it reported",
+      "active",
+      0,
+      ["thr_1"],
+      "failed",
+      "0 9 * * *",
+      "failed",
+    ],
+  ] as const)(
+    "a loop's next run when its last run's thread is %s (#887, #1279)",
+    async (
+      _name,
+      status,
+      wait,
+      atRetry,
+      ended: "idle" | "failed" = "failed",
+      cron?: string,
+      reported?: string,
+    ) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1000);
+      onTestFinished(() => void vi.useRealTimers());
+      const db = createTestDb();
+      const automation = createScheduledAutomation(db, 1000, "auto_test", cron);
+      if (status.includes("rotating")) {
+        const agents = [{ providerId: "codex", model: "gpt-5", reasoningLevel: "medium" }, { providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "medium" }];
+        db.prepare("UPDATE automations SET execution = json_set(execution, '$.agents', json(?))").run(JSON.stringify(agents));
+      }
+      const spawned: string[] = [];
+      let threadStatus: string = "active";
+      const room = {
+        sdk: {
+          projects: {
+            list: async () => [{ id: "proj_test" }],
+            get: async () => ({}),
+          },
+          hosts: { list: async () => [{ id: "host_test", status: "connected" }] },
+          threads: {
+            get: async ({ threadId }: { threadId: string }) => ({
+              id: threadId,
+              status: threadStatus.split("+")[0],
+              archivedAt: threadStatus.includes("archived") ? 1 : null,
+              deletedAt: null,
+              dispatchingMessageCount: threadStatus.includes("sending") ? 1 : 0,
+            }),
+            queue: {
+              list: async () =>
+                threadStatus.includes("retry")
+                  ? [
+                      {
+                        id: "q_1",
+                        threadId: "thr_1",
+                        failureReason: threadStatus.includes("failed") ? "Could not send." : null,
+                        payload: { kind: "retry", reason: threadStatus.includes("limit") ? "Rate limited" : "Internet dropped" },
+                      },
+                    ]
+                  : [],
+            },
+            send: async () => {
+              throw new Error("not expected");
+            },
+            spawn: async () => {
+              spawned.push(`thr_${spawned.length + 1}`);
+              return { id: spawned.at(-1), status: "active", archivedAt: null, deletedAt: null };
+            },
+          },
+          cloudroom: {
+            automations: async ({ runs }: { runs: string[] }) => ({
+              reports: reported
+                ? runs.map((request) => ({
+                    request,
+                    thread_id: "thr_1",
+                    outcome: reported,
+                    reason: null,
+                  }))
+                : [],
+            }),
+          } as never,
+        },
+        realtime: { publish: () => undefined },
+        log: { debug: () => undefined, error: () => undefined, info: () => undefined, warn: () => undefined },
+      };
+      const sweep = (now: number) =>
+        sweepDueAutomations(room, db, { pluginDataDir: "/tmp", serverUrl: "http://127.0.0.1:38886", now });
+
+      await sweep(1000);
+      await closeAutomationRunForSettledThread(room, db, {
+        threadId: "thr_1",
+        status: ended,
+        error: "host daemon restarted",
+      });
+      threadStatus = status;
+      const retryAt = getAutomation(db, automation.id)!.nextRunAt! + wait;
+      await sweep(retryAt);
+      expect(spawned).toEqual(atRetry);
+
+      // Once the old thread settles, the waiting retry runs as before, unless it redoes a recovered run's slot.
+      threadStatus = "idle";
+      await sweep(retryAt + 10_000);
+      expect(spawned).toEqual(
+        cron && !reported ? ["thr_1"] : ["thr_1", "thr_2"],
+      );
+    },
+  );
+
+  // A same-thread loop's failed run waits while its thread still works on the run's own message, and a turn that took
+  // it and completed recovers the run, so its daily slot never fires again. A person's own turns never count (#3488).
+  it.each([
+    ["its retry waits", "error", "", "retry req_1", 1],
+    ["its limit retry waits", "error", "", "limit req_1", 1],
+    ["its retry is being sent", "error+sending", "", "", 1],
+    ["its retry runs", "active", "req_r", "", 1],
+    ["its queued message waits", "error", "", "inline", 1],
+    ["its queued message Stop paused", "error", "", "inline paused", 2],
+    ["its retry completed", "idle", "req_r completed", "", 1],
+    ["a person's turn completed", "idle", "req_user completed", "", 2],
+    ["a person's turn runs", "active", "req_user", "", 2],
+    ["a person's turn's retry waits", "error", "", "retry req_user", 2],
+  ] as const)("a same-thread loop's failed run when %s (#3488)", async (_name, status, newest, queued, sends) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1000);
+    onTestFinished(() => void vi.useRealTimers());
+    const db = createTestDb();
+    createAutomation(db, {
+      id: "auto_a", projectId: "proj_test", name: "daily", enabled: true, origin: "human", createdByThreadId: null, nextRunAt: 1000,
+      trigger: { triggerType: "schedule", cron: "0 6 * * *", timezone: "UTC" }, runMode: "agent",
+      execution: { mode: "agent", prompt: "check", providerId: "claude-code", model: "opus", reasoningLevel: "medium", permissionMode: "full", environment: { type: "project-default" }, targetThreadId: "thr_loop" },
+    } as never);
+    const turn = (t: string, id: string, end?: string) => [
+      ...(end ? [{ type: "turn/completed", scope: { turnId: t }, data: { status: end } }] : []),
+      { type: "turn/input/accepted", scope: { turnId: t }, data: { clientRequestId: id } },
+      { type: "turn/started", scope: { turnId: t }, data: {} },
+    ];
+    const record = (requestId: string, data = {}) => ({ type: "client/turn/requested", scope: {}, data: { requestId, input: [], ...data } });
+    const [kind, of] = queued.split(" ");
+    let threadStatus = "idle";
+    let events: unknown[] = [];
+    let sent = 0;
+    const base = createAutomationServiceRoom();
+    const threads = {
+      ...base.sdk.threads,
+      get: async () => ({ id: "thr_loop", status: threadStatus.split("+")[0], archivedAt: null, deletedAt: null, dispatchingMessageCount: threadStatus.includes("sending") ? 1 : 0 }),
+      send: async () =>
+        kind === "inline"
+          ? (sent++, { ok: true, delivery: "queued", queuedMessage: { id: "q_b", content: [{ type: "text", text: "loop" }] } })
+          : { ok: true, delivery: "sent", requestId: `req_${++sent}` },
+      queue: {
+        list: async () =>
+          kind
+            ? [{ id: kind === "inline" ? "q_b" : "q_r", threadId: "thr_loop", failureReason: null, pausedByStop: of === "paused", payload: kind === "inline" ? { kind } : { kind: "retry", retryOfTurnRequestId: of, reason: kind === "limit" ? "Rate limited" : "Provider overloaded" } }]
+            : [],
+      },
+      events: { list: async () => events },
+    };
+    const room = { ...base, sdk: { ...base.sdk, hosts: { list: async () => [{ status: "connected" }] }, threads } } as never;
+    const sweep = (now: number) => sweepDueAutomations(room, db, { pluginDataDir: "/tmp", serverUrl: "", now });
+
+    await sweep(1000);
+    // Its turn fails, then the thread goes on: provider-retry re-runs it, or a person sends their own message.
+    events = [...turn("t1", "req_1", "failed"), record("req_1")];
+    await closeAutomationRunForSettledThread(room, db, { threadId: "thr_loop", status: "failed", error: "Overloaded" });
+    const [request, end] = newest.split(" ");
+    if (request)
+      events = [...turn("t2", request, end), record(request, request === "req_r" ? { retryOfRequestId: "req_1", queuedMessageId: "q_r" } : {}), ...events];
+    threadStatus = status;
+    const retryAt = getAutomation(db, "auto_a")!.nextRunAt!;
+    await sweep(retryAt);
+    expect(sent).toBe(sends);
+    // Held, it is still due; recovered or run again, it waits for tomorrow's 6:00.
+    expect(getAutomation(db, "auto_a")!.nextRunAt).toBe(sends === 1 && end !== "completed" ? retryAt : 6 * 3_600_000);
+  });
+
+  it("keeps automations of hidden or unlisted projects and pauses those of deleted ones", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    const second = createScheduledAutomation(db, 1000, "auto_second");
+    let hiddenProjects = [{ id: "proj_test" }];
+    let lookup: Error | null = null;
+    let gets = 0;
+    const notExpected = async () => {
+      throw new Error("not expected");
+    };
+    const room = {
+      sdk: {
+        projects: {
+          list: async ({ hidden }: { hidden?: boolean }) =>
+            hidden ? hiddenProjects : [{ id: "proj_personal" }],
+          get: async ({ projectId }: { projectId: string }) => {
+            gets++;
+            if (lookup) throw lookup;
+            return { id: projectId };
+          },
+        },
+        hosts: { list: async () => [] },
+        threads: { get: notExpected, send: notExpected, spawn: notExpected },
+      },
+      realtime: { publish: () => undefined },
+      log: {
+        debug: () => undefined,
+        error: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+      },
+    };
+    const sweep = () =>
+      sweepDueAutomations(room, db, {
+        pluginDataDir: "/tmp",
+        serverUrl: "http://127.0.0.1:38886",
+        now: 1000,
+      });
+
+    await sweep();
+    expect(getAutomation(db, automation.id)).toMatchObject({
+      enabled: true,
+      lastError: null,
+    });
+
+    // Both lists omit it, but only a lookup that says it's gone pauses (#3279): a live project or an unclear answer runs.
+    hiddenProjects = [];
+    await sweep();
+    expect(gets).toBe(1); // One lookup for both of the project's due loops.
+    lookup = Object.assign(new Error("timed out"), {
+      status: 503,
+      code: "unavailable",
+    });
+    await sweep();
+    expect(getAutomation(db, automation.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: 1000,
+      lastError: null,
+    });
+
+    lookup = Object.assign(new Error("Project not found"), {
+      status: 404,
+      code: "project_not_found",
+    });
+    await sweep();
+    expect(getAutomation(db, automation.id)).toMatchObject({
+      enabled: false,
+      lastError: "Paused because its project was deleted",
+    });
+    expect(getAutomation(db, second.id)).toMatchObject({ enabled: false });
+    expect(gets).toBe(3);
+  });
+
+  it("does not repeatedly select degraded agent executions for sweeping", () => {
+    const db = createTestDb();
+    const emptyPrompt = createScheduledAutomation(db, 1000, "auto_empty");
+    const invalidJson = createScheduledAutomation(db, 1000, "auto_invalid");
+    const healthy = createScheduledAutomation(db, 1000, "auto_healthy");
+    db.prepare("UPDATE automations SET execution = ? WHERE id = ?").run(
+      JSON.stringify({
+        mode: "agent",
+        prompt: "",
+        providerId: "codex",
+        model: "gpt-5",
+        reasoningLevel: "medium",
+        permissionMode: "accept-edits",
+        environment: { type: "project-default" },
+      }),
+      emptyPrompt.id,
+    );
+    db.prepare("UPDATE automations SET execution = ? WHERE id = ?").run(
+      "not json",
+      invalidJson.id,
+    );
+
+    expect(
+      listDueAutomations(db, { now: 1000, limit: 100 }).map(
+        (automation) => automation.id,
+      ),
+    ).toEqual([healthy.id]);
+    expect(getAutomation(db, emptyPrompt.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: 1000,
+    });
+    expect(getAutomation(db, invalidJson.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: 1000,
+    });
+  });
+
+  it("finds healthy due work after a full batch of malformed rows", () => {
+    const db = createTestDb();
+    const updateExecution = db.prepare(
+      "UPDATE automations SET execution = ?, created_at = 1 WHERE id = ?",
+    );
+    for (let index = 0; index < 100; index += 1) {
+      const id = `auto_invalid_${index.toString().padStart(3, "0")}`;
+      createScheduledAutomation(db, 1000, id);
+      updateExecution.run(
+        JSON.stringify({ mode: "agent", prompt: "incomplete" }),
+        id,
+      );
+    }
+    const healthy = createScheduledAutomation(db, 1000, "auto_healthy");
+    db.prepare("UPDATE automations SET created_at = 2 WHERE id = ?").run(
+      healthy.id,
+    );
+
+    expect(
+      listDueAutomations(db, { now: 1000, limit: 100 }).map(
+        (automation) => automation.id,
+      ),
+    ).toEqual([healthy.id]);
+  });
+
+  it("rejects denormalized fields that disagree with stored JSON", () => {
+    const mismatches = [
+      "UPDATE automations SET trigger_type = 'once' WHERE id = ?",
+      "UPDATE automations SET run_mode = 'script' WHERE id = ?",
+      "UPDATE automations SET target_thread_id = 'thr_other' WHERE id = ?",
+    ];
+
+    for (const mismatch of mismatches) {
+      const db = createTestDb();
+      const automation = createScheduledAutomation(db, 1000);
+      db.prepare(mismatch).run(automation.id);
+      const row = getAutomation(db, automation.id);
+      expect(row).not.toBeNull();
+      if (row === null) throw new Error("Expected stored automation");
+
+      expect(decodeAutomationRow(row).automation).toEqual({
+        id: automation.id,
+        projectId: automation.projectId,
+        name: automation.name,
+        problem: "invalid-stored-data",
+      });
+    }
+  });
+
+  it("dedupes manual runs by idempotency key", () => {
+    const db = createTestDb();
+    createScheduledAutomation(db, 1000);
+    const first = createManualRun(db, {
+      automationId: "auto_test",
+      runMode: "agent",
+      idempotencyKey: "same",
+      now: 2000,
+    });
+    const second = createManualRun(db, {
+      automationId: "auto_test",
+      runMode: "agent",
+      idempotencyKey: "same",
+      now: 3000,
+    });
+    expect(first.deduped).toBe(false);
+    expect(second.deduped).toBe(true);
+    expect(second.run.id).toBe(first.run.id);
+  });
+
+  it("records skipped script close state", () => {
+    const db = createTestDb();
+    createScheduledAutomation(db, 1000);
+    const run = createManualRun(db, {
+      automationId: "auto_test",
+      runMode: "script",
+      now: 1000,
+    }).run;
+    closeAutomationRun(db, {
+      runId: run.id,
+      status: "skipped",
+      skipReason: "empty output",
+      exitCode: 0,
+      now: 1001,
+    });
+    const [closed] = listAutomationRuns(db, {
+      automationId: "auto_test",
+      limit: 1,
+    });
+    expect(closed?.status).toBe("skipped");
+    expect(closed?.skipReason).toBe("empty output");
+  });
+});
+
+describe("automation service", () => {
+  it("validates project availability before creating an automation", async () => {
+    const db = createTestDb();
+    const room = {
+      sdk: {
+        projects: {
+          get: async () => {
+            throw new Error("Project not found");
+          },
+          list: async () => [],
+        },
+        providers: {
+          list: async () => [],
+        },
+        threadSections: {
+          list: async () => [],
+        },
+        threads: {
+          get: async () => {
+            throw new Error("not expected");
+          },
+          send: async () => {
+            throw new Error("not expected");
+          },
+          spawn: async () => {
+            throw new Error("not expected");
+          },
+        },
+      },
+      realtime: { publish: () => undefined },
+      log: {
+        debug: () => undefined,
+        error: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+      },
+    };
+    const service = createAutomationService({
+      bb: room,
+      db,
+      pluginDataDir: "/tmp",
+      serverUrl: "http://127.0.0.1:38886",
+    });
+
+    await expect(
+      service.create({
+        projectId: "proj_missing",
+        name: "Missing project",
+        enabled: true,
+        trigger: { triggerType: "once", runAt: Date.now() + 60_000 },
+        execution: {
+          mode: "agent",
+          prompt: "hello",
+          providerId: "codex",
+          model: "gpt-5",
+          reasoningLevel: "medium",
+          permissionMode: "accept-edits",
+          environment: { type: "project-default" },
+        },
+        origin: "human",
+      }),
+    ).rejects.toThrow("Project proj_missing is not available");
+    expect(listAutomationsForProject(db, "proj_missing")).toHaveLength(0);
+  });
+
+  it("returns the waiting wake when the same one is asked for again (#3497)", async () => {
+    const db = createTestDb();
+    const service = createAutomationService({
+      bb: createAutomationServiceRoom(),
+      db,
+      pluginDataDir: "/tmp",
+      serverUrl: "",
+    });
+    const runAt = Date.now() + 3_600_000;
+    const wake = (
+      change: {
+        name?: string;
+        prompt?: string;
+        runAt?: number;
+        thread?: string;
+        priority?: number;
+      } = {},
+    ) =>
+      service.create({
+        projectId: "proj_test",
+        name: change.name ?? "Wake: retry after the plan limit",
+        enabled: true,
+        trigger: { triggerType: "once", runAt: change.runAt ?? runAt },
+        execution: {
+          mode: "agent",
+          prompt: change.prompt ?? "Continue.",
+          providerId: "codex",
+          model: "gpt-5",
+          reasoningLevel: "medium",
+          permissionMode: "full",
+          environment: { type: "project-default" },
+          targetThreadId: change.thread ?? "thr_me",
+        },
+        origin: "app",
+        createdByThreadId: "thr_me",
+        ...(change.priority === undefined ? {} : { priority: change.priority }),
+      });
+    const first = await wake();
+    expect((await wake()).id).toBe(first.id);
+    // Another time, name, prompt, thread or saved setting is another wake, and so is the same one once it ran.
+    for (const change of [
+      { runAt: runAt + 1 },
+      { name: "Wake: other" },
+      { prompt: "Other." },
+      { thread: "thr_b" },
+      { priority: 1 },
+    ]) {
+      expect((await wake(change)).id).not.toBe(first.id);
+    }
+    setAutomationEnabled(db, {
+      projectId: "proj_test",
+      automationId: first.id,
+      enabled: false,
+      nextRunAt: null,
+    });
+    expect((await wake()).id).not.toBe(first.id);
+    expect(listAutomationsForProject(db, "proj_test")).toHaveLength(7);
+  });
+
+  it("refuses a new loop model its provider doesn't list, but keeps a stored one (#3815)", async () => {
+    const db = createTestDb();
+    const queries: unknown[] = [];
+    let streamerMode = false;
+    let duringCheck = () => {};
+    const room = {
+      ...createAutomationServiceRoom(),
+      sdk: {
+        ...createAutomationServiceRoom().sdk,
+        system: {
+          config: async () => ({ generalSettings: { streamerMode } }),
+          executionOptions: async (query: unknown) => {
+            queries.push(query);
+            duringCheck();
+            return {
+              models: [{ model: "gpt-5" }, { model: "gpt-5-mini" }],
+              selectedOnlyModels: [],
+              modelLoadError: null,
+            };
+          },
+        },
+      },
+    } as never;
+    const service = createAutomationService({
+      bb: room,
+      db,
+      pluginDataDir: "/tmp",
+      serverUrl: "",
+    });
+    const create = (
+      model: string,
+      environment: object = { type: "project-default" },
+    ) =>
+      service.create({
+        projectId: "proj_test",
+        name: "Wake",
+        enabled: true,
+        trigger: {
+          triggerType: "schedule",
+          cron: "0 * * * *",
+          timezone: "UTC",
+        },
+        execution: {
+          mode: "agent",
+          prompt: "Continue.",
+          providerId: "codex",
+          model,
+          reasoningLevel: "medium",
+          permissionMode: "full",
+          environment,
+          ifChanged: {},
+        },
+        origin: "agent",
+      } as never);
+    await expect(create("openai/gpt-5")).rejects.toThrow(
+      'Did you mean "gpt-5"?',
+    );
+    // Streamer mode hides config.json's custom models from this listing, and it can't list an unmanaged folder.
+    streamerMode = true;
+    await expect(create("my-custom")).resolves.toBeDefined();
+    streamerMode = false;
+    const host = (workspace: object) => ({
+      type: "host",
+      hostId: "host_a",
+      workspace,
+    });
+    await expect(
+      create("gpt-6", host({ type: "unmanaged", path: "/elsewhere" })),
+    ).resolves.toBeDefined();
+    // A personal workspace lists with no project folder, as thread create does.
+    queries.length = 0;
+    await create("gpt-5", host({ type: "personal" }));
+    expect(queries).toEqual([{ hostId: "host_a", providerId: "codex" }]);
+
+    const { id } = await create("gpt-5");
+    const update = (agent: { model?: string; prompt?: string }) =>
+      service.update({ projectId: "proj_test", automationId: id, agent });
+    await expect(update({ model: "gpt-6" })).rejects.toThrow(
+      "not offered by codex",
+    );
+    // A commit a run saves during the check is kept.
+    const sha = "a".repeat(40);
+    duringCheck = () =>
+      db
+        .prepare(
+          `UPDATE automations SET execution = json_set(execution, '$.ifChanged.lastSha', '${sha}') WHERE id = ?`,
+        )
+        .run(id);
+    await update({ model: "gpt-5-mini" });
+    expect(JSON.parse(getAutomation(db, id)!.execution)).toMatchObject({
+      model: "gpt-5-mini",
+      ifChanged: { lastSha: sha },
+    });
+    // A loop saved before this check keeps its model through other edits.
+    db.prepare(
+      "UPDATE automations SET execution = json_set(execution, '$.model', 'gpt-6')",
+    ).run();
+    await expect(update({ prompt: "Again." })).resolves.toMatchObject({ id });
+    // A same-thread loop or wake sends without a model, so it isn't checked.
+    db.prepare(
+      "UPDATE automations SET target_thread_id = 'thr_loop', execution = json_set(execution, '$.targetThreadId', 'thr_loop')",
+    ).run();
+    await expect(update({ model: "gpt-7" })).resolves.toMatchObject({ id });
+  });
+
+  it("rejects a Personal project loop in a folder thread creation would reject", async () => {
+    const db = createTestDb();
+    const room = createAutomationServiceRoom();
+    const getProject = room.sdk.projects.get;
+    room.sdk.projects.get = async (args) => ({
+      ...(await getProject(args)),
+      kind: "personal" as never,
+    });
+    const service = createAutomationService({
+      bb: room,
+      db,
+      pluginDataDir: "/tmp",
+      serverUrl: "http://127.0.0.1:38886",
+    });
+    const create = (environment: never) =>
+      service.create({
+        projectId: "proj_personal",
+        name: "Personal",
+        enabled: true,
+        trigger: oneShotTrigger(),
+        execution: {
+          mode: "agent",
+          prompt: "hello",
+          providerId: "codex",
+          model: "gpt-5",
+          reasoningLevel: "medium",
+          permissionMode: "accept-edits",
+          environment,
+        },
+        origin: "agent",
+      });
+
+    await expect(
+      create({
+        type: "host",
+        hostId: "host_1",
+        workspace: { type: "unmanaged", path: "/Users/me/app" },
+      } as never),
+    ).rejects.toThrow("Personal project loops must use the personal workspace");
+    expect(listAutomationsForProject(db, "proj_personal")).toHaveLength(0);
+    await create({ type: "project-default" } as never);
+    expect(listAutomationsForProject(db, "proj_personal")).toHaveLength(1);
+  });
+
+  it("clears stored script source after switching to agent execution", async () => {
+    const db = createTestDb();
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-service-"));
+    const automation = createAutomation(db, {
+      id: "auto_script_to_agent",
+      projectId: "proj_test",
+      name: "Script to agent",
+      enabled: true,
+      trigger: oneShotTrigger(),
+      runMode: "script",
+      execution: {
+        mode: "script",
+        script: "echo old\n",
+        timeoutMs: 120_000,
+      },
+      origin: "human",
+      createdByThreadId: null,
+      nextRunAt: Date.now() + 60_000,
+    });
+    const service = createAutomationService({
+      bb: createAutomationServiceRoom(),
+      db,
+      pluginDataDir,
+      serverUrl: "http://127.0.0.1:38886",
+    });
+
+    try {
+      expect(getAutomationScriptSource(db, automation.id)).toBe("echo old\n");
+      await service.update({
+        projectId: "proj_test",
+        automationId: automation.id,
+        execution: {
+          mode: "agent",
+          prompt: "do it",
+          providerId: "codex",
+          model: "gpt-5",
+          reasoningLevel: "medium",
+          permissionMode: "accept-edits",
+          environment: { type: "project-default" },
+        },
+      });
+
+      expect(getAutomationScriptSource(db, automation.id)).toBeNull();
+    } finally {
+      await rm(pluginDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces stored script source in SQLite and rolls back cleanly if the DB update fails", async () => {
+    const db = createTestDb();
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-service-"));
+    const automation = createAutomation(db, {
+      id: "auto_script_update",
+      projectId: "proj_test",
+      name: "Script update",
+      enabled: true,
+      trigger: oneShotTrigger(),
+      runMode: "script",
+      execution: {
+        mode: "script",
+        script: "echo old\n",
+        timeoutMs: 120_000,
+      },
+      origin: "human",
+      createdByThreadId: null,
+      nextRunAt: Date.now() + 60_000,
+    });
+    const service = createAutomationService({
+      bb: createAutomationServiceRoom(),
+      db,
+      pluginDataDir,
+      serverUrl: "http://127.0.0.1:38886",
+    });
+
+    try {
+      await service.update({
+        projectId: "proj_test",
+        automationId: automation.id,
+        execution: {
+          mode: "script",
+          script: "echo new\n",
+          timeoutMs: 120_000,
+        },
+      });
+      expect(getAutomationScriptSource(db, automation.id)).toBe("echo new\n");
+
+      db.exec(`CREATE TRIGGER reject_automation_update
+        BEFORE UPDATE ON automations
+        BEGIN
+          SELECT RAISE(ABORT, 'update rejected');
+        END`);
+      await expect(
+        service.update({
+          projectId: "proj_test",
+          automationId: automation.id,
+          execution: {
+            mode: "script",
+            script: "echo rejected\n",
+            timeoutMs: 120_000,
+          },
+        }),
+      ).rejects.toThrow("update rejected");
+      expect(getAutomationScriptSource(db, automation.id)).toBe("echo new\n");
+    } finally {
+      await rm(pluginDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("an edit keeps the waiting failure retry, so it runs with the fix (#3793)", async () => {
+    const db = createTestDb();
+    const retry = failTwice(db, Date.UTC(2026, 0, 1, 9), "0 9 * * *");
+    const service = createAutomationService({
+      bb: createAutomationServiceRoom(),
+      db,
+      pluginDataDir: "/unused",
+      serverUrl: "http://127.0.0.1:38886",
+    });
+    await service.update({
+      projectId: "proj_test",
+      automationId: "auto_test",
+      agent: { model: "gpt-5.1" },
+    });
+    expect(getAutomation(db, "auto_test")?.nextRunAt).toBe(retry);
+  });
+
+  it("finds a past run's Loop note behind a later reply (#3563)", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000);
+    for (const [threadId, now] of [
+      ["thr_a", 1],
+      ["thr_b", 2],
+    ] as const) {
+      const { run } = createManualRun(db, {
+        automationId: automation.id,
+        runMode: "agent",
+        now,
+      });
+      setAutomationRunThread(db, { runId: run.id, threadId });
+      closeAutomationRun(db, { runId: run.id, status: "succeeded", now });
+    }
+    const { run } = createManualRun(db, {
+      automationId: automation.id,
+      runMode: "agent",
+      now: 3,
+    });
+    const prompts: string[] = [];
+    const reads: unknown[] = [];
+    const reply = (text: string) => ({
+      data: { item: { type: "agentMessage", text } },
+    });
+    const base = createAutomationServiceRoom();
+    const threads = {
+      ...base.sdk.threads,
+      // Run A's note ends its last reply; a background command's late message followed run B's.
+      output: async ({ threadId }: { threadId: string }) => ({
+        output: threadId === "thr_a" ? "Loop note: covered A" : "Build done.",
+      }),
+      events: {
+        list: async (args: unknown) => (
+          reads.push(args),
+          [
+            reply("Build done."),
+            reply("Loop note: covered B"),
+            reply("Loop note: draft"),
+          ]
+        ),
+      },
+      spawn: async (input: { prompt?: string }) => (
+        prompts.push(input.prompt!),
+        {
+          id: "thr_run",
+          archivedAt: null,
+          deletedAt: null,
+          status: "active",
+        } as never
+      ),
+    };
+    const room = { ...base, sdk: { ...base.sdk, threads } };
+    await executeAgentRun(room, db, {
+      automation,
+      run,
+      execution: automation.execution as never,
+      onFailure: () => {},
+    });
+    expect(prompts[0]).toContain(
+      "- 1970-01-01: covered B\n- 1970-01-01: covered A\n",
+    );
+    expect(reads).toEqual([
+      expect.objectContaining({
+        threadId: "thr_b",
+        order: "desc",
+        limit: "10",
+      }),
+    ]);
+  });
+
+  it("asks for loop reports only when they can be sent (#872)", async () => {
+    // `identity` is the saved account reports are sent with. A slow account status no longer hides a sign-out (#3472).
+    const slow = () =>
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ account: null, signedOut: true }), 2_200),
+      );
+    const rows = [
+      { identity: async () => null, status: slow, ask: false },
+      { identity: async () => "u", ask: true },
+      { identity: () => Promise.reject(new Error("unreadable")), ask: true },
+      { identity: () => new Promise(() => {}), ask: true },
+    ];
+    for (const { identity, status, ask } of rows) {
+      const db = createTestDb();
+      const automation = createScheduledAutomation(db, 1000);
+      const { run } = createManualRun(db, { automationId: automation.id, runMode: "agent", now: 1 });
+      const prompts: string[] = [];
+      const base = createAutomationServiceRoom();
+      const thread = { id: "thr_run", archivedAt: null, deletedAt: null, status: "active" };
+      const spawn = async (input: { prompt?: string }) => (prompts.push(input.prompt!), thread as never);
+      const cloudroom = {
+        automations: async () => ({ reports: [] }),
+        status: status as never,
+        snippets: identity as never,
+      };
+      const room = { ...base, sdk: { ...base.sdk, cloudroom, threads: { ...base.sdk.threads, spawn } } };
+      await executeAgentRun(room, db, { automation, run, execution: automation.execution as never, onFailure: () => {} });
+      expect(prompts[0]!.includes("room-cli loop report")).toBe(ask);
+      const service = createAutomationService({ bb: room, db, pluginDataDir: "/tmp", serverUrl: "" });
+      const report = () => service.report({ threadId: "thr_run", outcome: "done", confidence: "high", reason: "ok", actions: [] });
+      await (ask ? expect(report()).resolves.toEqual({ reported: true }) : expect(report()).rejects.toThrow("need a Cloudroom sign-in"));
+      if (identity !== rows[1]!.identity) continue;
+      // A retried or continued turn still reports its run after the thread failed or went idle early (#1293).
+      await closeAutomationRunForSettledThread(room, db, { threadId: "thr_run", status: "failed" });
+      await expect(report()).resolves.toEqual({ reported: true });
+      // Once another run used the thread, a late report can't tell which run it is for, so it never overwrites one.
+      const { run: next } = createManualRun(db, { automationId: automation.id, runMode: "agent", now: 2 });
+      setAutomationRunThread(db, { runId: next.id, threadId: "thr_run" });
+      closeAutomationRun(db, { runId: next.id, status: "succeeded", now: 3 });
+      await expect(report()).rejects.toThrow("Nothing to report");
+    }
+  });
+
+  it("a Run now whose thread start failed, but whose thread ran and reported done, shows as succeeded (#4020)", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, Date.now() + 3_600_000, "auto_test", "0 9 * * *");
+    const base = createAutomationServiceRoom();
+    const cloudroom = { automations: async () => ({ reports: [] }), status: async () => ({ signedOut: false }) };
+    // Core links the thread it made, then its start fails, like a Claude Code CLI the first check didn't find.
+    const spawn = async (input: { requestId: string }) => {
+      service.linkThread({ runId: input.requestId, threadId: "thr_run" });
+      throw new Error("Command thread.start failed: could not find the Claude Code CLI");
+    };
+    const bb = { ...base, sdk: { ...base.sdk, cloudroom, threads: { ...base.sdk.threads, spawn } } } as never;
+    const service = createAutomationService({ bb, db, pluginDataDir: "/tmp", serverUrl: "" });
+    const { run } = await service.run({ projectId: "proj_test", automationId: automation.id });
+    await vi.waitFor(() => expect(getAutomationRun(db, run.id)?.status).toBe("failed"));
+    await service.report({ threadId: "thr_run", outcome: "done", confidence: "high", reason: "ok", actions: [] });
+    expect(getAutomationRun(db, run.id)).toMatchObject({ status: "succeeded", error: null, failureKind: null });
+    expect(getAutomation(db, automation.id)).toMatchObject({ lastRunStatus: "succeeded", lastError: null, consecutiveFailures: 0, nextRunAt: automation.nextRunAt });
+  });
+
+  it("a Run now that recovers cancels an older scheduled run's waiting retry (#4020)", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000, "auto_test", "0 9 * * *");
+    const claim = claimAutomationScheduledRun(db, { automationId: automation.id, expectedNextRunAt: 1000, newNextRunAt: 9 * 3_600_000, now: 1000 });
+    closeAutomationRun(db, { runId: (claim as { run: { id: string } }).run.id, status: "failed", error: "x", now: 2000 });
+    const { run } = createManualRun(db, { automationId: automation.id, runMode: "agent", now: 3000 });
+    closeAutomationRun(db, { runId: run.id, status: "failed", error: "Command thread.start failed", now: 4000 });
+    expect(getAutomation(db, automation.id)?.nextRunAt).toBe(62_000);
+    expect(recoverFailedRun(db, run.id, 5000)).toBe(true);
+    expect(getAutomation(db, automation.id)?.nextRunAt).toBe(9 * 3_600_000);
+  });
+
+  it("a run that fails while its done report uploads still recovers (#4020)", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, Date.now() + 3_600_000, "auto_test", "0 9 * * *");
+    const { run } = createManualRun(db, { automationId: automation.id, runMode: "agent", now: 1 });
+    setAutomationRunThread(db, { runId: run.id, threadId: "thr_run" });
+    const automations = async (input: { action: string }) => {
+      if (input.action === "report") closeAutomationRun(db, { runId: run.id, status: "failed", error: "Command thread.start failed", now: 2 });
+      return { reports: [] };
+    };
+    const base = createAutomationServiceRoom();
+    const cloudroom = { automations, status: async () => ({ signedOut: false }) };
+    const service = createAutomationService({ bb: { ...base, sdk: { ...base.sdk, cloudroom } } as never, db, pluginDataDir: "/tmp", serverUrl: "" });
+    await service.report({ threadId: "thr_run", outcome: "done", confidence: "high", reason: "ok", actions: [] });
+    expect(getAutomationRun(db, run.id)?.status).toBe("succeeded");
+  });
+
+  it("a scheduled run that fails while its report with --next uploads keeps that --next time (#4020)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 10));
+    onTestFinished(() => void vi.useRealTimers());
+    const db = createTestDb();
+    const now = Date.now();
+    const automation = createScheduledAutomation(db, now, "auto_test", "0 9 * * *");
+    const claim = claimAutomationScheduledRun(db, { automationId: automation.id, expectedNextRunAt: now, newNextRunAt: now + 23 * 3_600_000, now });
+    const runId = (claim as { run: { id: string } }).run.id;
+    setAutomationRunThread(db, { runId, threadId: "thr_run" });
+    const automations = async (input: { action: string }) => {
+      if (input.action === "report") closeAutomationRun(db, { runId, status: "failed", error: "Command thread.start failed", now });
+      return { reports: [] };
+    };
+    const base = createAutomationServiceRoom();
+    const cloudroom = { automations, status: async () => ({ signedOut: false }) };
+    const service = createAutomationService({ bb: { ...base, sdk: { ...base.sdk, cloudroom } } as never, db, pluginDataDir: "/tmp", serverUrl: "" });
+    const result = await service.report({ threadId: "thr_run", outcome: "done", confidence: "high", reason: "ok", actions: [], nextMs: 2 * 3_600_000 });
+    expect(result.nextRunAt).toBe(now + 2 * 3_600_000);
+    expect(getAutomation(db, automation.id)?.nextRunAt).toBe(now + 2 * 3_600_000);
+    expect(getAutomationRun(db, runId)?.status).toBe("succeeded");
+  });
+
+  it("a done report that overlaps a failed one for the same run leaves the run failed (#4020)", async () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, Date.now() + 3_600_000, "auto_test", "0 9 * * *");
+    const { run } = createManualRun(db, { automationId: automation.id, runMode: "agent", now: 1 });
+    setAutomationRunThread(db, { runId: run.id, threadId: "thr_run" });
+    const saves: (() => void)[] = [];
+    const automations = (input: { action: string }) =>
+      input.action === "report" ? new Promise((resolve) => saves.push(() => resolve({ reported: true }))) : Promise.resolve({ reports: [] });
+    const base = createAutomationServiceRoom();
+    const cloudroom = { automations, status: async () => ({ signedOut: false }) };
+    const service = createAutomationService({ bb: { ...base, sdk: { ...base.sdk, cloudroom } } as never, db, pluginDataDir: "/tmp", serverUrl: "" });
+    const report = (outcome: "done" | "failed") => service.report({ threadId: "thr_run", outcome, confidence: "high", reason: "ok", actions: [] });
+    const done = report("done");
+    const failed = report("failed");
+    await vi.waitFor(() => expect(saves).toHaveLength(2));
+    closeAutomationRun(db, { runId: run.id, status: "failed", error: "Command thread.start failed", now: 2 });
+    saves[0]!();
+    await done;
+    saves[1]!();
+    await failed;
+    expect(getAutomationRun(db, run.id)?.status).toBe("failed");
+  });
+
+  it("the scheduler's recovery leaves a failed run alone once its loop paused (#4020)", () => {
+    const db = createTestDb();
+    const automation = createScheduledAutomation(db, 1000, "auto_test", "0 9 * * *");
+    const claim = claimAutomationScheduledRun(db, { automationId: automation.id, expectedNextRunAt: 1000, newNextRunAt: 9 * 3_600_000, now: 1000 });
+    const runId = (claim as { run: { id: string } }).run.id;
+    closeAutomationRun(db, { runId, status: "failed", error: "x", now: 2000 });
+    setAutomationEnabled(db, { projectId: "proj_test", automationId: automation.id, enabled: false, nextRunAt: null });
+    expect(recoverFailedRun(db, runId, 3000, { onlyRetry: true })).toBe(false);
+    expect(getAutomationRun(db, runId)?.status).toBe("failed");
+  });
+
+  it("a Cloud loop run's thread that Teleport to Local moved here reports through the website, with --next or --cloud (#3566)", async () => {
+    const sent: unknown[] = [];
+    let answer: () => unknown = () => ({
+      reported: true,
+      next_run_at: "2026-12-05T12:00:00.000Z",
+    });
+    let identity: string | null = "u";
+    const automations = async (input: unknown) => (sent.push(input), answer());
+    const refuse = (status: number, message: string) => () => {
+      throw Object.assign(new Error(message), { status });
+    };
+    const base = createAutomationServiceRoom();
+    const sdk = {
+      ...base.sdk,
+      threads: { ...base.sdk.threads, events: { list: async () => [] } },
+      cloudroom: { automations, snippets: async () => identity },
+    };
+    const service = createAutomationService({
+      bb: { ...base, sdk } as never,
+      db: createTestDb(),
+      pluginDataDir: "/tmp",
+      serverUrl: "",
+    });
+    let cli: PluginCliRegistration | undefined;
+    registerAutomationCli({
+      bb: { sdk: sdk as never, cli: { register: (r) => void (cli = r) } },
+      service,
+    });
+    const report = (...more: string[]) =>
+      cli!.run(
+        [
+          "report",
+          "--outcome",
+          "done",
+          "--confidence",
+          "high",
+          "--reason",
+          "ok",
+          ...more,
+        ],
+        { threadId: "thr_moved" },
+      );
+    expect(await report("--next", "2h")).toMatchObject({
+      exitCode: 0,
+      stdout: expect.stringContaining("next run"),
+    });
+    expect(await report("--cloud")).toMatchObject({ exitCode: 0 });
+    const body = {
+      action: "report",
+      thread: "thr_moved",
+      outcome: "done",
+      confidence: "high",
+      reason: "ok",
+      actions: [],
+    };
+    expect(sent).toEqual([{ ...body, next: 7_200_000 }, body]);
+    // The website's own refusal (a bad --next) shows as it is; a thread that never moved, or a signed-out Mac, has nothing to report.
+    answer = refuse(400, "Use --next between 15m and 30d.");
+    expect(await report("--next", "1m")).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("Use --next between 15m"),
+    });
+    answer = refuse(404, "This thread is not a Cloud loop run.");
+    expect(await report()).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("Nothing to report"),
+    });
+    identity = null;
+    expect(await report()).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("Nothing to report"),
+    });
+    expect(sent).toHaveLength(4);
+  });
+
+  it("a loop aimed at a busy ACP thread waits for it to go idle instead of cancelling its turn (#2877)", async () => {
+    for (const [providerId, waits] of [["acp-antigravity", true], ["acp-fx", false], ["acp-agent-zero", false], ["codex", false]] as const) {
+      const db = createTestDb();
+      createAutomation(db, {
+        id: "auto_a", projectId: "proj_test", name: "wake", enabled: true, origin: "human", createdByThreadId: null, nextRunAt: 1,
+        trigger: { triggerType: "schedule", cron: "0 * * * *", timezone: "UTC" }, runMode: "agent",
+        execution: { mode: "agent", prompt: "check", providerId, model: "m", reasoningLevel: "medium", permissionMode: "full", environment: { type: "project-default" }, targetThreadId: "thr_loop" },
+      } as never);
+      let status = "active";
+      const modes: string[] = [];
+      const base = createAutomationServiceRoom();
+      const get = async () => ({ id: "thr_loop", archivedAt: null, deletedAt: null, status, providerId });
+      const send = async (input: { mode: string }) => (modes.push(`${status}:${input.mode}`), { ok: true, delivery: "sent", requestId: "req_a" });
+      const hosts = { list: async () => [{ status: "connected" }] };
+      const room = { ...base, sdk: { ...base.sdk, hosts, threads: { ...base.sdk.threads, get, send } } } as never;
+      await sweepDueAutomations(room, db, { pluginDataDir: "/tmp", serverUrl: "", now: 1000 });
+      status = "idle";
+      await sweepDueAutomations(room, db, { pluginDataDir: "/tmp", serverUrl: "", now: 1000 });
+      expect(modes, providerId).toEqual([waits ? "idle:steer-if-active" : "active:steer-if-active"]);
+    }
+  });
+
+  it("a same-thread loop reports from the turn Core put its message in, after the turn before it settled (#1100)", async () => {
+    // Core's rows, newest first: turn "t" accepted these requests, then the records of the requests ("q" = the queued row).
+    const turn = (t: string, took: string[], done: boolean | string = false) => [
+      ...(done ? [{ type: "turn/completed", scope: { turnId: t }, data: { status: done === true ? "completed" : done } }] : []),
+      ...took.map((id) => ({ type: "turn/input/accepted", scope: { turnId: t }, data: { clientRequestId: id } })),
+      { type: "turn/started", scope: { turnId: t }, data: {} },
+    ];
+    const req = (requestId: string, q?: string, ...texts: string[]) =>
+      ({ type: "client/turn/requested", scope: {}, data: { requestId, queuedMessageId: q, input: (texts.length ? texts : ["status?"]).map((text) => ({ text, type: "text" })) } });
+    // A provider retry, such as one after a plan limit, re-runs that request (#2763).
+    const retry = (of: string) => ({
+      ...req("req_r", "q_r"),
+      data: { ...req("req_r", "q_r").data, retryOfRequestId: of },
+    });
+    // A switch to another agent with resend sends a hidden nudge that resumes the newest request before the switch (#3682).
+    const switched = {
+      type: "system/operation",
+      scope: {},
+      data: { operation: "harness_switch", metadata: { resend: true } },
+    };
+    const nudge = (visibility = "agent-only") => ({
+      type: "client/turn/requested",
+      scope: {},
+      data: {
+        requestId: "req_s",
+        input: [
+          { type: "text", text: HARNESS_SWITCH_CONTINUE_TEXT, visibility },
+        ],
+      },
+    });
+    const sent = { ok: true, delivery: "sent", requestId: "req_a" };
+    const old = { ok: true, delivery: "sent", requestId: "req_old" };
+    const queued = { ok: true, delivery: "queued", queuedMessage: { id: "q_b", content: [{ type: "text", text: "loop b" }] } };
+    const rows = [
+      { name: "direct send", settled: "idle" as const, sends: [sent], events: [...turn("t1", ["req_a"]), req("req_a")], reported: true },
+      { name: "queued send, user steer", settled: "failed" as const, sends: [queued], events: [...turn("t1", ["req_user", "req_q"]), req("req_user"), req("req_q", "q_b", "loop b")], reported: true },
+      { name: "edited queued message", settled: "idle" as const, sends: [queued], events: [...turn("t1", ["req_q"]), req("req_q", "q_b", "other work")], reported: false },
+      { name: "edit that appends a block", settled: "idle" as const, sends: [queued], events: [...turn("t1", ["req_q"]), req("req_q", "q_b", "loop b", "other work")], reported: false },
+      { name: "forged header", settled: "idle" as const, sends: [sent], events: [...turn("t1", ["req_user"]), req("req_user", undefined, "[room-cli automation due:auto_a]")], reported: false },
+      { name: "two loop messages", settled: "idle" as const, sends: [sent, queued], events: [...turn("t1", ["req_a", "req_q"]), req("req_a"), req("req_q", "q_b", "loop b")], reported: false },
+      { name: "record outside the window", settled: "idle" as const, sends: [sent, queued], events: [...turn("t1", ["req_a", "req_q"]), req("req_a")], reported: false },
+      { name: "later user turn", settled: "idle" as const, sends: [sent], events: [...turn("t2", ["req_user"]), req("req_user"), ...turn("t1", ["req_a"], true), req("req_a")], reported: false },
+      { name: "retry after a plan limit", settled: "limit" as const, sends: [sent, queued], events: [...turn("t2", ["req_r"]), retry("req_a"), ...turn("t1", ["req_a"], true), req("req_a")], reported: true },
+      { name: "retry of a user turn", settled: "limit" as const, sends: [sent], events: [...turn("t2", ["req_r"]), retry("req_user"), req("req_user")], reported: false },
+      { name: "turn after a retry", settled: "limit" as const, sends: [sent], events: [...turn("t3", ["req_user"]), req("req_user"), ...turn("t2", ["req_r"], true), retry("req_a"), req("req_a")], reported: false },
+      { name: "switch to another agent after a plan limit", settled: "limit" as const, sends: [sent], events: [...turn("t2", ["req_s"]), nudge(), switched, ...turn("t1", ["req_a"], "failed"), req("req_a")], reported: true },
+      { name: "visible copy of the switch nudge", settled: "limit" as const, sends: [sent], events: [...turn("t2", ["req_s"]), nudge("user"), switched, ...turn("t1", ["req_a"], "failed"), req("req_a")], reported: false },
+      { name: "switch after a limit refused the loop's message", settled: "limit" as const, sends: [old, sent], events: [...turn("t2", ["req_s"]), nudge(), switched, req("req_a"), ...turn("t1", ["req_old"], true), req("req_old")], reported: true, settles: "auto_b" },
+      { name: "retry of a failed switch message", settled: "limit" as const, sends: [sent], events: [...turn("t3", ["req_r"]), retry("req_s"), ...turn("t2", ["req_s"], "failed"), nudge(), switched, ...turn("t1", ["req_a"], "failed"), req("req_a")], reported: true },
+      { name: "switch after a completed turn", settled: "limit" as const, sends: [sent], events: [...turn("t2", ["req_s"]), nudge(), switched, ...turn("t1", ["req_a"], true), req("req_a")], reported: false },
+    ];
+    for (const row of rows) {
+      const db = createTestDb();
+      const replies = [...row.sends];
+      const base = createAutomationServiceRoom();
+      const threads = {
+        ...base.sdk.threads,
+        get: async () => ({ id: "thr_loop", archivedAt: null, deletedAt: null, status: "active" }),
+        send: async () => replies.shift(),
+        events: { list: async () => row.events },
+      };
+      const cloudroom = { automations: async () => ({ reports: [] }), status: async () => ({ signedOut: false }) };
+      const room = { ...base, sdk: { ...base.sdk, cloudroom, threads } } as never;
+      for (const id of row.sends.map((_, i) => `auto_${"ab"[i]}`)) {
+        const automation = createAutomation(db, {
+          id, projectId: "proj_test", name: id, enabled: true, origin: "human", createdByThreadId: null, nextRunAt: 1,
+          trigger: { triggerType: "schedule", cron: "0 * * * *", timezone: "UTC" }, runMode: "agent",
+          execution: { mode: "agent", prompt: "do it", providerId: "codex", model: "gpt-5", reasoningLevel: "medium", permissionMode: "full", environment: { type: "project-default" }, targetThreadId: "thr_loop" },
+        } as never);
+        const { run } = createManualRun(db, { automationId: id, runMode: "agent", now: 1 });
+        await executeAgentRun(room, db, { automation, run, execution: automation.execution as never, onFailure: () => {} });
+      }
+      // The busy turn the loop's message did not join ends first and closes the run.
+      const limit = row.settled === "limit";
+      await closeAutomationRunForSettledThread(room, db, {
+        threadId: "thr_loop",
+        status: limit ? "failed" : row.settled,
+        rateLimited: limit,
+      });
+      const service = createAutomationService({ bb: room, db, pluginDataDir: "/tmp", serverUrl: "" });
+      const report = service.report({ threadId: "thr_loop", outcome: "done", confidence: "high", reason: "ok", actions: [] });
+      await (row.reported ? expect(report, row.name).resolves.toEqual({ reported: true }) : expect(report, row.name).rejects.toThrow("Nothing to report"));
+      if (row.settles)
+        expect(
+          listAutomationRuns(db, { automationId: row.settles, limit: 1 })[0]
+            ?.status,
+          row.name,
+        ).toBe("succeeded");
+      // A skipped run shows in Review only once it resumed and reported.
+      if (limit)
+        expect((await buildReview(room, db, 2)).items, row.name).toHaveLength(
+          row.reported ? 1 : 0,
+        );
+    }
+  });
+});
+
+it("a Cloud loop update refuses --target-thread instead of claiming it moved (#2361)", async () => {
+  const automations = vi.fn();
+  let cli: PluginCliRegistration | undefined;
+  registerAutomationCli({ bb: { sdk: { cloudroom: { automations } } as never, cli: { register: (r) => void (cli = r) } }, service: {} as never });
+  expect(await cli!.run(["update", "00000000-0000-4000-8000-000000000000", "--target-thread", "thr_x"], {})).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("Cloud loop can't move") });
+  // #3392: nor switch its thread mode.
+  expect(await cli!.run(["update", "00000000-0000-4000-8000-000000000000", "--same-thread"], {})).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("works only with create") });
+  expect(automations).not.toHaveBeenCalled();
+});
+
+it("room-cli wake says it made a loop, shows it in loop list, and how to cancel it (#2485)", async () => {
+  const room = createAutomationServiceRoom();
+  const threads = { ...room.sdk.threads, get: async () => ({ projectId: "proj_test", providerId: "codex" }), defaultExecutionOptions: async () => ({ model: "gpt-5", permissionMode: "full" }) };
+  const sdk = { ...room.sdk, threads, cloudroom: { automations: () => Promise.reject(new Error("Sign in")) } } as never;
+  let cli: PluginCliRegistration | undefined;
+  const service = createAutomationService({ bb: { ...room, sdk }, db: createTestDb(), pluginDataDir: "/tmp", serverUrl: "" });
+  registerAutomationCli({ bb: { sdk, cli: { register: (r) => void (cli = r) } }, service });
+  const list = async () => (await cli!.run(["list", "--project", "proj_test"], {})).stdout;
+  const woke = (await cli!.run(["wake", "5m", "check\nthe deploy"], { threadId: "thr_me" })).stdout ?? "";
+  const id = /^Loop created: (auto_\S+)\n/.exec(woke)?.[1];
+  expect(await list()).toContain(`${id}  Wake: check the deploy `);
+  const cancel = /\nCancel it: room-cli loop (delete .+)\n$/.exec(woke)?.[1] ?? "";
+  expect(await cli!.run(cancel.split(" "), {})).toMatchObject({ exitCode: 0 });
+  expect(await list()).toBe("No Local loops found\n");
+});
+
+it("create --template falls back where the Local loop runs, once, and only for the template's own model (#3907)", async () => {
+  const room = createAutomationServiceRoom();
+  const reads: unknown[] = [];
+  const listed = (model: string) => ({
+    model,
+    isDefault: model === "gpt-6.2-sol",
+    supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+    defaultReasoningEffort: "high",
+  });
+  const sdk = {
+    ...room.sdk,
+    projects: {
+      ...room.sdk.projects,
+      defaultExecutionOptions: async () => null,
+    },
+    providers: {
+      list: async () => [
+        {
+          id: "codex",
+          available: true,
+          capabilities: { permissionModes: ["full"] },
+        },
+      ],
+    },
+    // A second machine's environment (env_2) still offers gpt-6.1-sol; the primary one doesn't.
+    system: {
+      config: async () => ({ generalSettings: { streamerMode: false } }),
+      executionOptions: async (input: { environmentId?: string }) => {
+        reads.push(input);
+        const models = input.environmentId ? ["gpt-6.1-sol"] : [];
+        return {
+          models: [...models, "gpt-6.2-sol"].map(listed),
+          selectedOnlyModels: [],
+          modelLoadError: null,
+        };
+      },
+    },
+  } as never;
+  let cli: PluginCliRegistration | undefined;
+  const service = createAutomationService({
+    bb: { ...room, sdk },
+    db: createTestDb(),
+    pluginDataDir: "/tmp",
+    serverUrl: "",
+  });
+  registerAutomationCli({
+    bb: { sdk, cli: { register: (r) => void (cli = r) } },
+    service,
+  });
+  const create = async (...flags: string[]) => {
+    const base = [
+      "--template",
+      "side-effects-review",
+      "--project",
+      "proj_test",
+    ];
+    const created = await cli!.run(
+      ["create", ...base, "--local", "--json", ...flags],
+      {},
+    );
+    expect(created.stderr ?? "").toBe("");
+    return JSON.parse(created.stdout!).execution;
+  };
+  const execution = (model: string, reasoningLevel: string) =>
+    expect.objectContaining({ providerId: "codex", model, reasoningLevel });
+  expect(await create()).toEqual(execution("gpt-6.2-sol", "high"));
+  expect(await create("--environment", "env_2")).toEqual(
+    execution("gpt-6.1-sol", "max"),
+  );
+  // A caller's model never falls back, and keeps the template's effort.
+  expect(await create("--model", "gpt-6.2-sol")).toEqual(
+    execution("gpt-6.2-sol", "max"),
+  );
+  // One read per loop: the fallback's, which the model check reuses.
+  const read = { projectId: "proj_test", providerId: "codex" };
+  expect(reads).toEqual([read, { ...read, environmentId: "env_2" }, read]);
+});
+
+it("loop list shows the Local loops when the Cloud lookup stalls, before Connect's 30 s 504 (#3506)", async () => {
+  const room = createAutomationServiceRoom();
+  const answers: ((value: unknown) => void)[] = [];
+  let lookups = 0;
+  const threads = {
+    ...room.sdk.threads,
+    get: async () => {
+      lookups++;
+      return { projectId: "proj_test", providerId: "codex" };
+    },
+    defaultExecutionOptions: async () => ({
+      model: "gpt-5",
+      permissionMode: "full",
+    }),
+  };
+  const sdk = {
+    ...room.sdk,
+    threads,
+    cloudroom: {
+      automations: () => new Promise((resolve) => answers.push(resolve)),
+      snippets: async () => "user_1",
+    },
+  } as never;
+  let cli: PluginCliRegistration | undefined;
+  const service = createAutomationService({
+    bb: { ...room, sdk },
+    db: createTestDb(),
+    pluginDataDir: "/tmp",
+    serverUrl: "",
+  });
+  registerAutomationCli({
+    bb: { sdk, cli: { register: (r) => void (cli = r) } },
+    service,
+  });
+  await cli!.run(["wake", "5m", "check the deploy"], { threadId: "thr_me" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const list = async (...extra: string[]) => {
+    const listing = cli!.run(["list", "--project", "proj_test", ...extra], {});
+    await vi.advanceTimersByTimeAsync(20_000);
+    return listing;
+  };
+  expect(await list()).toMatchObject({
+    exitCode: 0,
+    stdout: expect.stringContaining("Wake: check the deploy"),
+    stderr:
+      "Cloud loops unavailable: the Cloud loop lookup took over 20 seconds\n",
+  });
+  // A page stays strict: an empty page would look like the end of the list.
+  expect(await list("--limit", "5")).toMatchObject({
+    exitCode: 1,
+    stderr: expect.stringContaining("took over 20 seconds. Retry this page."),
+  });
+  // The list already went out, so a late website answer starts no thread lookups.
+  lookups = 0;
+  answers[0]!({ automations: [{ id: "cloud_1", thread_id: "thr_cloud" }] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(lookups).toBe(0);
+});
+
+it("loop list --json pages with --limit and --offset when it is too big for one reply (#2857)", async () => {
+  const room = createAutomationServiceRoom();
+  let cloudDown = false, lookupDown = false, isSignedOut = false;
+  const threads = { ...room.sdk.threads, get: async () => (lookupDown ? Promise.reject(new Error("offline")) : { projectId: "proj_test", providerId: "codex" }), defaultExecutionOptions: async () => ({ model: "gpt-5", permissionMode: "full" }) };
+  const cloudLoop = { id: "cloud_1", name: "c", thread_id: "thr_cloud", cron: "0 9 * * *", timezone: "UTC", enabled: true, runs: 0 };
+  const automations = async () => (cloudDown ? Promise.reject(new Error("offline")) : { automations: [cloudLoop] });
+  const snippets = async () => (isSignedOut ? null : "user_1");
+  const sdk = {
+    ...room.sdk,
+    threads,
+    cloudroom: { automations, snippets },
+  } as never;
+  let cli: PluginCliRegistration | undefined;
+  const service = createAutomationService({ bb: { ...room, sdk }, db: createTestDb(), pluginDataDir: "/tmp", serverUrl: "" });
+  registerAutomationCli({ bb: { sdk, cli: { register: (r) => void (cli = r) } }, service });
+  // Each prompt differs: the same wake asked for twice is kept once (#3497).
+  for (let i = 0; i < 240; i++)
+    await cli!.run(["wake", "5m", `${"字".repeat(4500)}${i}`], {
+      threadId: "thr_me",
+    });
+  const list = async (...extra: string[]) => {
+    const result = await cli!.run(["list", "--project", "proj_test", "--json", ...extra], {});
+    return { exitCode: result.exitCode, body: JSON.parse(result.stdout ?? "") };
+  };
+  expect((await list()).body.error).toMatchObject({ code: "plugin_cli_output_too_large", message: expect.stringMatching(/--limit \d+ --offset 0,/) });
+  // #3644: the next-page hint keeps --active, so it pages the same filtered list.
+  expect((await list("--active")).body.error.message).toMatch(
+    /--project proj_test --active --json --limit \d+ --offset 0,/,
+  );
+  const ids: string[] = [];
+  for (let offset = 0, limit = "100"; ; ) {
+    const { body } = await list("--limit", limit, "--offset", String(offset));
+    if (body.error) {
+      limit = /--limit (\d+) --offset/.exec(body.error.message)![1]!;
+      continue;
+    }
+    if (body.length === 0) break;
+    ids.push(...body.map((loop: { id: string }) => loop.id));
+    offset += body.length;
+  }
+  expect([ids.length, new Set(ids).size, ids.at(-1)]).toEqual([241, 241, "cloud_1"]);
+  for (const down of ["cloud", "thread lookup"]) {
+    [cloudDown, lookupDown] = [down === "cloud", down !== "cloud"];
+    expect(await list("--limit", "5", "--offset", "238")).toMatchObject({ exitCode: 1, body: { error: { code: "cloud_loops_unavailable" } } });
+  }
+  // Signed out, Cloud loops can't exist, so the last pages show the Local loops instead of failing.
+  [cloudDown, lookupDown, isSignedOut] = [true, false, true];
+  expect(await list("--limit", "5", "--offset", "238")).toMatchObject({ exitCode: 0, body: [{}, {}] });
+  expect(await list("--limit", "5", "--offset", "240")).toMatchObject({ exitCode: 0, body: [] });
+});
+
+it("loop list --active leaves out finished wakes, Local and Cloud, before paging (#3644)", async () => {
+  const room = createAutomationServiceRoom();
+  const threads = {
+    ...room.sdk.threads,
+    get: async () => ({ projectId: "proj_test", providerId: "codex" }),
+    defaultExecutionOptions: async () => ({
+      model: "gpt-5",
+      permissionMode: "full",
+    }),
+  };
+  const cloud = (name: string, enabled: boolean) => ({
+    id: name,
+    name,
+    thread_id: "thr_cloud",
+    enabled,
+  });
+  const automations = async () => ({
+    automations: [cloud("cloud off", false), cloud("cloud on", true)],
+  });
+  const sdk = {
+    ...room.sdk,
+    threads,
+    cloudroom: { automations, snippets: async () => "user_1" },
+  } as never;
+  const db = createTestDb();
+  const service = createAutomationService({
+    bb: { ...room, sdk },
+    db,
+    pluginDataDir: "/tmp",
+    serverUrl: "",
+  });
+  let cli: PluginCliRegistration | undefined;
+  registerAutomationCli({
+    bb: { sdk, cli: { register: (r) => void (cli = r) } },
+    service,
+  });
+  for (const name of ["done", "running", "waiting", "broken"])
+    await cli!.run(["wake", "5m", name], { threadId: "thr_me" });
+  // As the scheduler leaves them: a one-time loop turns off as its run starts.
+  // One that can't be read stays, as the Loops panel keeps it with the active ones.
+  db.exec(`UPDATE automations SET enabled = 0, run_count = 1,
+    last_run_status = IIF(name = 'Wake: running', 'running', 'succeeded'),
+    trigger_config = IIF(name = 'Wake: broken', '{bad', trigger_config)
+    WHERE name != 'Wake: waiting'`);
+  const names = async (...args: string[]) => {
+    const { stdout = "" } = await cli!.run([...args, "--json"], {});
+    return (JSON.parse(stdout) as { name: string }[]).map((loop) => loop.name);
+  };
+  const list = ["list", "--project", "proj_test"];
+  expect(await names(...list)).toHaveLength(6);
+  expect((await names(...list, "--active")).sort()).toEqual(
+    ["cloud on", "Wake: broken", "Wake: running", "Wake: waiting"].sort(),
+  );
+  const page = ["--active", "--limit", "1", "--offset", "3"];
+  expect(await names(...list, ...page)).toEqual(["cloud on"]);
+  expect(await names("list", "--cloud", "--active")).toEqual(["cloud on"]);
+});
+
+it("a bare number, PowerShell's unquoted 1d, says to use 24h instead of making a 2001 date (#3207)", async () => {
+  const create = vi.fn();
+  let cli: PluginCliRegistration | undefined;
+  registerAutomationCli({
+    bb: { sdk: {} as never, cli: { register: (r) => void (cli = r) } },
+    service: { create } as never,
+  });
+  expect(
+    await cli!.run(["wake", "1", "remind me"], { threadId: "thr_me" }),
+  ).toMatchObject({
+    exitCode: 1,
+    stderr: expect.stringContaining(
+      'room-cli wake 1 has no unit. PowerShell turns an unquoted 1d into 1 and 30s into 30, so use hours or minutes: room-cli wake 24h "<prompt>".',
+    ),
+  });
+  const argv = ["create", "--project=p", "--name=n", "--script=x", "--in=30"];
+  expect(await cli!.run(argv, {})).toMatchObject({
+    exitCode: 1,
+    stderr: expect.stringContaining("--in 30 has no unit."),
+  });
+  expect(create).not.toHaveBeenCalled();
+});
+
+describe("automation CLI --script-file", () => {
+  type FileReadCall = { hostId: string | undefined; path: string; rootPath?: string };
+
+  async function setup() {
+    const db = createTestDb();
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-1649-data-"));
+    const srcDir = await mkdtemp(join(tmpdir(), "bb-1649-src-"));
+    const reads: FileReadCall[] = [];
+    const serviceRoom = createAutomationServiceRoom();
+    const service = createAutomationService({
+      bb: serviceRoom,
+      db,
+      pluginDataDir,
+      serverUrl: "http://127.0.0.1:1",
+    });
+    const sdk = {
+      ...serviceRoom.sdk,
+      hosts: {
+        list: async () => [
+          { id: "host_server", name: "server" },
+          { id: "host_laptop", name: "Laptop" },
+        ],
+      },
+      threads: {
+        ...serviceRoom.sdk.threads,
+        get: async ({ threadId }: { threadId: string }) =>
+          threadId === "thr_env"
+            ? { id: threadId, environment: { hostId: "host_laptop" } }
+            : threadId === "thr_ws"
+              ? { id: threadId, environment: { hostId: "host_laptop", path: join(srcDir, "ws-link") } }
+              : threadId === "thr_far"
+                ? { id: threadId, environment: { hostId: "host_server", path: join(srcDir, "root-link") } }
+                : { id: threadId, environment: null },
+        defaultExecutionOptions: async ({
+          threadId,
+        }: {
+          threadId: string;
+        }) => ({
+          permissionMode:
+            { thr_manual: "accept-edits", thr_auto: "auto", thr_ws: "auto", thr_far: "auto" }[threadId] ??
+            "full",
+          model: "claude-opus-5-5[1m]",
+        }),
+      },
+      system: { config: async () => ({ primaryHostId: "host_laptop" }) },
+      files: {
+        read: async ({ hostId, path, rootPath }: { hostId?: string; path: string; rootPath?: string }) => {
+          reads.push({ hostId, path, ...(rootPath !== undefined ? { rootPath } : {}) });
+          if (path.endsWith("stalled.md")) throw new Error("HTTP 504: Timed out waiting for command result");
+          const content = await readFile(path, "utf8");
+          return {
+            path,
+            content,
+            contentEncoding: "utf8" as const,
+            sizeBytes: Buffer.byteLength(content),
+            sha256: "",
+          };
+        },
+      },
+    };
+    let cli: PluginCliRegistration | undefined;
+    registerAutomationCli({
+      bb: {
+        sdk: sdk as never,
+        cli: {
+          register: (registration) => {
+            cli = registration;
+          },
+        },
+      },
+      service,
+    });
+    if (!cli) throw new Error("automation CLI was not registered");
+    return {
+      cli,
+      db,
+      pluginDataDir,
+      srcDir,
+      reads,
+      async cleanup() {
+        await rm(pluginDataDir, { recursive: true, force: true });
+        await rm(srcDir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  function idFrom(stdout: string | undefined): string {
+    const id = /Loop created: (\S+)/.exec(stdout ?? "")?.[1];
+    if (!id) throw new Error(`no id in: ${stdout}`);
+    return id;
+  }
+
+  it("resolves the source against ctx.cwd and reports the stored snapshot copy", async () => {
+    const t = await setup();
+    const sourcePath = join(t.srcDir, "hello.sh");
+    await writeFile(sourcePath, '#!/bin/sh\necho "VERSION 1"\n');
+    try {
+      const created = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "issue-1649",
+          "--in",
+          "30m",
+          "--script-file",
+          "./hello.sh",
+        ],
+        { cwd: t.srcDir },
+      );
+      expect(created.exitCode).toBe(0);
+      const automationId = idFrom(created.stdout);
+      expect(t.reads).toEqual([{ hostId: undefined, path: sourcePath }]);
+      expect(created.stdout).toContain("Script:    stored");
+      expect(created.stdout).toContain(`Copied ${sourcePath} into this loop.`);
+      expect(created.stdout).toContain(
+        `room-cli loop update ${automationId} --project proj_test --script-file ${sourcePath} --interpreter bash`,
+      );
+
+      const shown = await t.cli.run(
+        ["show", automationId, "--project", "proj_test"],
+        {},
+      );
+      expect(shown.stdout).toContain("Script:    stored");
+      const shownJson = await t.cli.run(
+        ["show", automationId, "--project", "proj_test", "--json"],
+        {},
+      );
+      expect(JSON.parse(shownJson.stdout ?? "").execution).toEqual({
+        mode: "script",
+        script: '#!/bin/sh\necho "VERSION 1"\n',
+        interpreter: "bash",
+        timeoutMs: 120_000,
+      });
+
+      await writeFile(sourcePath, '#!/bin/sh\necho "VERSION 2"\n');
+      const stillOldJson = await t.cli.run(
+        ["show", automationId, "--project", "proj_test", "--json"],
+        {},
+      );
+      expect(JSON.parse(stillOldJson.stdout ?? "").execution.script).toContain(
+        "VERSION 1",
+      );
+      const updated = await t.cli.run(
+        [
+          "update",
+          automationId,
+          "--project",
+          "proj_test",
+          "--script-file",
+          "hello.sh",
+        ],
+        { cwd: t.srcDir },
+      );
+      expect(updated.exitCode).toBe(0);
+      expect(updated.stdout).toContain(`Copied ${sourcePath} into this loop.`);
+      const updatedJson = await t.cli.run(
+        ["show", automationId, "--project", "proj_test", "--json"],
+        {},
+      );
+      expect(JSON.parse(updatedJson.stdout ?? "").execution.script).toContain(
+        "VERSION 2",
+      );
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("reads the file on the thread's environment host or the --host override", async () => {
+    const t = await setup();
+    const sourcePath = join(t.srcDir, "hello.sh");
+    await writeFile(sourcePath, "echo hi\n");
+    try {
+      const inThread = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "thread-host",
+          "--in",
+          "30m",
+          "--script-file",
+          sourcePath,
+        ],
+        { cwd: "/nonexistent", threadId: "thr_env" },
+      );
+      expect(inThread.exitCode).toBe(0);
+      expect(t.reads.at(-1)).toEqual({
+        hostId: "host_laptop",
+        path: sourcePath,
+      });
+      expect(inThread.stdout).toContain(
+        `Copied ${sourcePath} (host host_laptop)`,
+      );
+      expect(inThread.stdout).toContain(
+        `--script-file ${sourcePath} --host host_laptop --interpreter bash`,
+      );
+
+      const byName = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "named-host",
+          "--in",
+          "30m",
+          "--script-file",
+          sourcePath,
+          "--host",
+          "laptop",
+        ],
+        {},
+      );
+      expect(byName.exitCode).toBe(0);
+      expect(t.reads.at(-1)).toEqual({
+        hostId: "host_laptop",
+        path: sourcePath,
+      });
+
+      const noEnv = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "no-env",
+          "--in",
+          "30m",
+          "--script-file",
+          sourcePath,
+        ],
+        { threadId: "thr_bare" },
+      );
+      expect(noEnv.exitCode).toBe(0);
+      expect(t.reads.at(-1)).toEqual({ hostId: undefined, path: sourcePath });
+
+      const hostOnly = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "host-only",
+          "--in",
+          "30m",
+          "--script",
+          "echo hi",
+          "--host",
+          "laptop",
+        ],
+        {},
+      );
+      expect(hostOnly.exitCode).toBe(1);
+      expect(hostOnly.stderr).toContain("--host requires --script-file");
+
+      // An agent loop's path is on the caller's host, not the list's first one (#1757).
+      const agentPath =
+        "create --project proj_test --name path --in 30m --prompt hi --provider codex --model gpt-5 --environment /work --json".split(
+          " ",
+        );
+      const pathInThread = await t.cli.run(agentPath, { threadId: "thr_env" });
+      expect(
+        JSON.parse(pathInThread.stdout!).execution.environment.hostId,
+      ).toBe("host_laptop");
+      expect((await t.cli.run(agentPath, {})).stderr).toContain(
+        "More than one machine is connected",
+      );
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("a thread with no machine here, like a Cloud thread through room-cli mac run, reads files on this machine (#3504)", async () => {
+    const t = await setup();
+    const file = join(t.srcDir, "p.md");
+    await writeFile(file, "hi");
+    const create = `create --project proj_test --name p --in 30m --prompt-file ${file} --provider codex --model gpt-5 --json`;
+    const run = (argv: string, threadId = "thr_bare") =>
+      t.cli.run(argv.split(" "), { threadId });
+    try {
+      // Two machines are connected, yet it needs no --host, as outside a thread.
+      const { id } = JSON.parse((await run(create)).stdout!);
+      const update = `update ${id} --project proj_test --prompt-file ${file}`;
+      expect((await run(update)).exitCode).toBe(0);
+      const here = { hostId: undefined, path: file };
+      expect(t.reads).toEqual([here, here]);
+      // A Manual or Auto thread with no machine is still refused (#2096).
+      const manual = `${create} --permission-mode accept-edits`;
+      expect((await run(manual, "thr_manual")).stderr).toContain(
+        "must be a file in its own folder on its own machine",
+      );
+      expect(t.reads).toHaveLength(2);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("saves the calling thread's [1m] model only on a Claude Code loop (#3479)", async () => {
+    const t = await setup();
+    const loop =
+      "--project proj_test --name m --in 30m --prompt hi --environment /work --json".split(
+        " ",
+      );
+    const save = async (argv: string[]) =>
+      JSON.parse(
+        (
+          await t.cli.run([...argv, "--model", "claude-opus-5-5"], {
+            threadId: "thr_env",
+          })
+        ).stdout!,
+      );
+    try {
+      for (const [provider, model] of [
+        ["codex", "claude-opus-5-5"],
+        ["claude-code", "claude-opus-5-5[1m]"],
+      ]) {
+        const created = await save([
+          "create",
+          ...loop,
+          "--provider",
+          provider!,
+        ]);
+        expect(created.execution.model).toBe(model);
+        // An update without --provider checks the saved loop's.
+        const updated = await save([
+          "update",
+          created.id,
+          "--project",
+          "proj_test",
+          "--json",
+        ]);
+        expect(updated.execution.model).toBe(model);
+      }
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("--agent, repeated, saves agents that take turns; one --agent ends them", async () => {
+    const t = await setup();
+    const base = ["--project", "proj_test", "--json"];
+    try {
+      const created = await t.cli.run(
+        ["create", ...base, "--name", "turns", "--in", "30m", "--prompt", "p", "--agent", "codex,gpt-5,high", "--agent", "codex,gpt-6.1-sol"],
+        {},
+      );
+      expect(created.stderr ?? "").toBe("");
+      const { id, execution } = JSON.parse(created.stdout!);
+      expect(execution).toMatchObject({
+        providerId: "codex",
+        model: "gpt-5",
+        reasoningLevel: "high",
+        agents: [{ providerId: "codex", model: "gpt-5", reasoningLevel: "high" }, { providerId: "codex", model: "gpt-6.1-sol" }],
+      });
+      const one = await t.cli.run(["update", id, ...base, "--agent", "codex,gpt-6.1-sol,low"], {});
+      expect(JSON.parse(one.stdout!).execution).toMatchObject({ model: "gpt-6.1-sol", reasoningLevel: "low" });
+      expect(JSON.parse(one.stdout!).execution.agents).toBeUndefined();
+      expect((await t.cli.run(["update", id, ...base, "--agent", "codex"], {})).stderr).toContain("use PROVIDER,MODEL[,REASONING]");
+      expect((await t.cli.run(["update", id, ...base, "--agent", "codex,gpt-5", "--model", "x"], {})).stderr).toContain("not both");
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("a thread below Full Access makes, changes and runs only loops within its own mode (#2093)", async () => {
+    const t = await setup();
+    const loop = "--project proj_test --name a --in 30m --json";
+    const agent = `create ${loop} --prompt hi --provider codex --model gpt-5`;
+    const script = ["create", ...loop.split(" "), "--script", "echo hi"];
+    const run = (argv: string[] | string, threadId?: string) =>
+      t.cli.run(
+        typeof argv === "string" ? argv.split(" ") : argv,
+        threadId ? { threadId } : {},
+      );
+    const refused = "so it can't make, change, run or turn on this loop";
+    try {
+      // Auto gets an Auto loop; Manual gets one only when it asks, since it waits for approvals.
+      const auto = JSON.parse((await run(agent, "thr_auto")).stdout!);
+      expect(auto.execution.permissionMode).toBe("auto");
+      expect((await run(agent, "thr_manual")).stderr).toContain(
+        "This thread runs in Manual, so a loop it makes would run in Manual and wait for approvals.",
+      );
+      const manual = `${agent} --permission-mode accept-edits`;
+      const capped = JSON.parse((await run(manual, "thr_manual")).stdout!);
+      expect(capped.execution.permissionMode).toBe("accept-edits");
+      const higher = await run(`${agent} --permission-mode full`, "thr_manual");
+      expect(higher.stderr).toContain(`${refused}: it runs in Full Access.`);
+      expect((await run(script, "thr_manual")).stderr).toContain(
+        `${refused}: its script would run outside this thread's sandbox.`,
+      );
+      // The user's own and a Full Access thread's loops are unchanged, and out of a Manual thread's reach.
+      const full = JSON.parse((await run(agent)).stdout!);
+      expect(full.execution.permissionMode).toBe("full");
+      const scripted = JSON.parse((await run(script, "thr_env")).stdout!);
+      for (const id of [full.id, scripted.id]) {
+        for (const command of ["run", "resume", "update --name x"]) {
+          const [verb, ...rest] = command.split(" ");
+          const argv = `${verb} ${id} --project proj_test ${rest.join(" ")}`;
+          expect((await run(argv.trim(), "thr_manual")).stderr).toContain(
+            refused,
+          );
+        }
+      }
+      const own = `update ${capped.id} --project proj_test`;
+      expect(
+        (await run(`${own} --permission-mode full`, "thr_manual")).stderr,
+      ).toContain(refused);
+      expect((await run(`${own} --name y`, "thr_manual")).exitCode).toBe(0);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("a Manual or Auto thread reads --prompt-file and --script-file only in its own folder (#2096)", async () => {
+    const t = await setup();
+    await writeFile(join(t.srcDir, "p.md"), "hi");
+    // Its folder is a symlink: the daemon gets the real folder, as it refuses a symlinked root.
+    await symlink(t.srcDir, join(t.srcDir, "ws-link"));
+    const create = "create --project proj_test --name p --in 30m --provider codex --model gpt-5 --permission-mode auto".split(" ");
+    try {
+      // The daemon refuses a path outside rootPath, after resolving symlinks.
+      expect((await t.cli.run([...create, "--prompt-file", "p.md"], { cwd: t.srcDir, threadId: "thr_ws" })).exitCode).toBe(0);
+      expect(t.reads).toEqual([{ hostId: "host_laptop", path: join(t.srcDir, "p.md"), rootPath: await realpath(t.srcDir) }]);
+      // On another machine, a local symlink at the same path (here to /) is never followed: the stored path is sent.
+      await symlink("/", join(t.srcDir, "root-link"));
+      expect((await t.cli.run([...create, "--prompt-file", "p.md"], { cwd: t.srcDir, threadId: "thr_far" })).exitCode).toBe(0);
+      expect(t.reads[1]).toEqual({ hostId: "host_server", path: join(t.srcDir, "p.md"), rootPath: join(t.srcDir, "root-link") });
+      const cloud = ["create", "--cloud", "--project", "proj_test", "--name", "c", "--in", "30m", "--prompt", "x", "--script-file", "/etc/hosts"];
+      for (const [argv, threadId] of [[[...cloud, "--host", "server"], "thr_ws"], [cloud, "thr_manual"]] as const) {
+        expect((await t.cli.run([...argv], { threadId })).stderr).toContain("must be a file in its own folder on its own machine");
+      }
+      expect(t.reads).toHaveLength(2);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("--prompt-file keeps option-like and multiline text as the agent prompt (#974)", async () => {
+    const t = await setup();
+    const prompt = "--script=echo review-only\r\n---\ntitle: x\n---\n\"q\" & | ^ %PATH%\n";
+    const update = "---\nsecond\n";
+    await writeFile(join(t.srcDir, "p.md"), `\uFEFF${prompt}`);
+    await writeFile(join(t.srcDir, "u.md"), update);
+    const agent = ["--provider", "codex", "--model", "gpt-5", "--json"];
+    try {
+      const created = await t.cli.run(
+        ["create", "--project", "proj_test", "--name", "p", "--in", "30m", "--prompt-file", "p.md", ...agent],
+        { cwd: t.srcDir },
+      );
+      expect(created.stderr ?? "").toBe("");
+      const id = JSON.parse(created.stdout!).id as string;
+      expect(JSON.parse(created.stdout!).execution).toMatchObject({ mode: "agent", prompt });
+      const updated = await t.cli.run(
+        ["update", id, "--project", "proj_test", "--prompt-file", join(t.srcDir, "u.md"), "--json"],
+        {},
+      );
+      expect(JSON.parse(updated.stdout!).execution).toMatchObject({ mode: "agent", prompt: update });
+      // A read the host never answered names the stage and says nothing was saved (#1653).
+      const stalled = await t.cli.run(
+        ["update", id, "--project", "proj_test", "--prompt-file", "stalled.md"],
+        { cwd: t.srcDir, threadId: "thr_env" },
+      );
+      expect(stalled.stderr).toBe(
+        "Could not read --prompt-file on host host_laptop, so nothing was saved and a retry is safe: HTTP 504: Timed out waiting for command result\n",
+      );
+      const shown = await t.cli.run(["show", id, "--project", "proj_test", "--json"], {});
+      expect(JSON.parse(shown.stdout!).execution).toMatchObject({ prompt: update });
+      const both = await t.cli.run(
+        ["update", id, "--project", "proj_test", "--prompt", "x", "--prompt-file", "u.md"],
+        { cwd: t.srcDir },
+      );
+      expect(both.stderr).toContain("Choose only one of --prompt and --prompt-file.");
+      // The 1 MB limit counts the file's bytes, BOM included, not characters.
+      for (const big of ["\u00e9".repeat(786_432), `\uFEFF${"a".repeat(1024 * 1024 - 1)}`]) {
+        await writeFile(join(t.srcDir, "big.md"), big);
+        const tooBig = await t.cli.run(
+          ["update", id, "--project", "proj_test", "--prompt-file", "big.md"],
+          { cwd: t.srcDir },
+        );
+        expect(tooBig.stderr).toContain("--prompt-file is larger than 1 MB.");
+      }
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("prints a refresh command that keeps script settings and quotes the path", async () => {
+    const t = await setup();
+    const sourcePath = join(t.srcDir, "my check $(id).py");
+    await writeFile(sourcePath, "print('hi')\n");
+    try {
+      const created = await t.cli.run(
+        [
+          "create",
+          "--project",
+          "proj_test",
+          "--name",
+          "quoted",
+          "--in",
+          "30m",
+          "--script-file",
+          sourcePath,
+          "--interpreter",
+          "python3",
+          "--timeout",
+          "5000",
+          "--env-json",
+          '{"CHANNEL":"qa","MSG":"it\'s"}',
+        ],
+        {},
+      );
+      expect(created.exitCode).toBe(0);
+      const automationId = idFrom(created.stdout);
+      expect(created.stdout).toContain(
+        `room-cli loop update ${automationId} --project proj_test --script-file '${sourcePath}' --interpreter python3`,
+      );
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
+describe("room CLI injection for script runs", () => {
+  it("prefers the env pointers over PATH and macOS install locations", () => {
+    expect(
+      roomBinaryCandidates({
+        ROOM_CLI: "/daemon/bundle/room-cli",
+        ROOM_CLI_DIR: "/other/dir",
+      })[0],
+    ).toBe("/daemon/bundle/room-cli");
+    expect(roomBinaryCandidates({ ROOM_CLI_DIR: "/daemon/bundle" })[0]).toBe(
+      "/daemon/bundle/room-cli",
+    );
+  });
+
+  it("expands PATH itself so every candidate is absolute", () => {
+    expect(roomBinaryCandidates({ PATH: "/usr/bin:/opt/tools" })).toEqual([
+      "/usr/bin/room-cli",
+      "/opt/tools/room-cli",
+      "/opt/homebrew/bin/room-cli",
+      "/usr/local/bin/room-cli",
+    ]);
+    expect(
+      roomBinaryCandidates({ PATH: "/usr/bin" }).every((c) => c.startsWith("/")),
+    ).toBe(true);
+  });
+
+  it("drops entries that would resolve against the wrong directory", () => {
+    expect(roomBinaryCandidates({ PATH: "/usr/bin::/bin" })).toEqual([
+      "/usr/bin/room-cli",
+      "/bin/room-cli",
+      "/opt/homebrew/bin/room-cli",
+      "/usr/local/bin/room-cli",
+    ]);
+    expect(
+      roomBinaryCandidates({ ROOM_CLI: "  ", ROOM_CLI_DIR: "", PATH: "" }),
+    ).toEqual(["/opt/homebrew/bin/room-cli", "/usr/local/bin/room-cli"]);
+    expect(
+      roomBinaryCandidates({
+        ROOM_CLI: "./room",
+        ROOM_CLI_DIR: "rel/dir",
+        PATH: "",
+      }),
+    ).toEqual(["/opt/homebrew/bin/room-cli", "/usr/local/bin/room-cli"]);
+  });
+
+  it("prepends bb's directory to PATH only when it is absolute", () => {
+    expect(scriptPathEnv("/daemon/bundle/room-cli", "/usr/bin:/bin")).toBe(
+      "/daemon/bundle:/usr/bin:/bin",
+    );
+    expect(scriptPathEnv("room-cli", "/usr/bin:/bin")).toBe("/usr/bin:/bin");
+    expect(scriptPathEnv(null, "/usr/bin:/bin")).toBe("/usr/bin:/bin");
+    expect(scriptPathEnv("/daemon/bundle/room-cli", undefined)).toBe(
+      "/daemon/bundle",
+    );
+  });
+});
+
+async function isProcessRunning(pid: number): Promise<boolean> {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+
+  if (process.platform !== "linux") return true;
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const closingParen = stat.lastIndexOf(")");
+    const state = stat.slice(closingParen + 2, closingParen + 3);
+    return state !== "Z" && state !== "X";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+describe("script process containment", () => {
+  it("terminates descendant processes when a script times out", async () => {
+    const pluginDataDir = await mkdtemp(
+      join(tmpdir(), "bb-auto-process-group-"),
+    );
+
+    try {
+      const result = await executeStoredScript({
+        pluginDataDir,
+        automationId: "auto_timeout",
+        runId: "run_timeout",
+        projectId: "proj_test",
+        scriptSource:
+          "sleep 30 &\nchild_pid=$!\nprintf 'child_pid=%s\\n' \"$child_pid\"\nwait $child_pid\n",
+        interpreter: "bash",
+        timeoutMs: 1_000,
+        serverUrl: "http://127.0.0.1:38886",
+      });
+      const childPidMatch = result.output.match(/^child_pid=(\d+)$/mu);
+      const childPid = Number.parseInt(childPidMatch?.[1] ?? "", 10);
+      expect(result.timedOut).toBe(true);
+      expect(Number.isSafeInteger(childPid)).toBe(true);
+
+      let childRunning = true;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        childRunning = await isProcessRunning(childPid);
+        if (!childRunning) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(childRunning).toBe(false);
+    } finally {
+      await rm(pluginDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "runs the interpreter from the loop's own PATH (#2890)",
+    async () => {
+      const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-path-"));
+      onTestFinished(() => rm(pluginDataDir, { recursive: true, force: true }));
+      const bin = join(pluginDataDir, "bin");
+      await mkdir(bin);
+      await writeFile(join(bin, "python3"), "#!/bin/sh\necho loop-python\n", {
+        mode: 0o755,
+      });
+      const result = await executeStoredScript({
+        pluginDataDir,
+        automationId: "auto_path",
+        runId: "run_path",
+        projectId: "proj_test",
+        scriptSource: "print('app-python')\n",
+        scriptFile: "script.py",
+        interpreter: "python3",
+        timeoutMs: 5_000,
+        env: { PATH: ` ${bin}` },
+        serverUrl: "http://127.0.0.1:38886",
+      });
+      expect(result.output).toContain("loop-python");
+
+      // Windows: the loop's own folders win, in order; a venv has only python.exe.
+      const files = new Set([
+        "\\tools\\python.exe",
+        "C:tools\\python.exe",
+        "\\x\\y\\bash.exe",
+        "\\\\.\\pipe\\bash.exe",
+        "C:\\venv\\Scripts\\python.exe",
+        "C:\\tools\\python3.exe",
+        "C:\\msys\\bin\\bash.exe",
+      ]);
+      const isFile = (path: string) => files.has(path);
+      const loopPath =
+        'rel;\\tools;C:tools;\\\\/x\\y;//./pipe;"C:\\venv\\Scripts";C:\\tools;C:\\msys\\bin';
+      expect(loopWindowsInterpreter("python3", loopPath, isFile)).toBe(
+        "C:\\venv\\Scripts\\python.exe",
+      );
+      expect(loopWindowsInterpreter("bash", loopPath, isFile)).toBe(
+        "C:\\msys\\bin\\bash.exe",
+      );
+      expect(loopWindowsInterpreter("node", loopPath, isFile)).toBeNull();
+      expect(loopWindowsInterpreter("bash", undefined, isFile)).toBeNull();
+      const denied = (path: string) => {
+        if (path.startsWith("C:\\venv")) throw new Error("EACCES");
+        return files.has(path);
+      };
+      expect(loopWindowsInterpreter("python3", loopPath, denied)).toBe(
+        "C:\\tools\\python3.exe",
+      );
+      // WSL's System32\bash.exe and the Store's python3.exe alias never win.
+      const system = new Set([
+        "C:\\Windows\\System32\\bash.exe",
+        "C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe",
+      ]);
+      const systemPath =
+        "C:\\Windows\\System32;C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\";
+      for (const name of ["bash", "python3"]) {
+        expect(
+          loopWindowsInterpreter(
+            name,
+            systemPath,
+            (path) => system.has(path),
+            "C:\\WINDOWS",
+          ),
+        ).toBeNull();
+      }
+    },
+  );
+});
+
+describe("script environment", () => {
+  it("drops the app's NODE_ENV, so npm audit sees dev dependencies, but keeps a loop's own (#2945)", async () => {
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-node-env-"));
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const run = (env?: Record<string, string>) =>
+        executeStoredScript({
+          pluginDataDir,
+          automationId: "auto_env",
+          runId: "run_env",
+          projectId: "proj_test",
+          scriptSource: 'printf "NODE_ENV=%s" "${NODE_ENV-unset}"\n',
+          interpreter: "bash",
+          timeoutMs: 5_000,
+          env,
+          serverUrl: "http://127.0.0.1:38886",
+        });
+      expect((await run()).output).toContain("NODE_ENV=unset");
+      expect((await run({ NODE_ENV: "production" })).output).toContain("NODE_ENV=production");
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+      await rm(pluginDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives Windows scripts the app's own Python, as Local threads get it (#3467)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bb-auto-python-"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    onTestFinished(async () => {
+      Object.defineProperty(process, "platform", platform);
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const python = join(
+      root,
+      "server",
+      "dist",
+      "assets",
+      "python",
+      "python.exe",
+    );
+    await mkdir(join(python, ".."), { recursive: true });
+    await writeFile(python, "");
+    vi.stubEnv("ROOM_CLI_DIR", join(root, "host-daemon", "dist"));
+    vi.stubEnv("ROOM_PYTHON", undefined);
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const run = (env?: Record<string, string>) =>
+      executeStoredScript({
+        pluginDataDir: root,
+        automationId: "auto_python",
+        runId: "run_python",
+        projectId: "proj_test",
+        scriptSource:
+          "console.log(`ROOM_PYTHON=${process.env.ROOM_PYTHON}`);\n",
+        interpreter: "node",
+        timeoutMs: 5_000,
+        env,
+        serverUrl: "http://127.0.0.1:38886",
+      });
+    expect((await run()).output).toContain(`ROOM_PYTHON=${python}\n`);
+    // A loop's own ROOM_PYTHON (a venv, or the manual workaround) is kept.
+    expect(
+      (await run({ ROOM_PYTHON: "C:\\venv\\python.exe" })).output,
+    ).toContain("ROOM_PYTHON=C:\\venv\\python.exe\n");
+    await rm(python);
+    expect((await run()).output).toContain("ROOM_PYTHON=undefined");
+  });
+});
+
+describe("script wake gate", () => {
+  it("suppresses only a trailing wakeAgent false object", () => {
+    expect(isWakeAgentSuppressed('hello\n{"wakeAgent": false}\n')).toBe(true);
+    expect(isWakeAgentSuppressed('{"wakeAgent": true}\n')).toBe(false);
+    expect(isWakeAgentSuppressed("not json\n")).toBe(false);
+  });
+
+  it("maps silent successful scripts to skipped runs", () => {
+    expect(
+      mapScriptResultToRun({ exitCode: 0, output: "", timedOut: false }),
+    ).toMatchObject({ status: "skipped", skipReason: "empty output" });
+    expect(
+      mapScriptResultToRun({
+        exitCode: 0,
+        output: 'nothing\n{"wakeAgent": false}',
+        timedOut: false,
+      }),
+    ).toMatchObject({ status: "skipped", skipReason: "wakeAgent false" });
+    expect(
+      mapScriptResultToRun({ exitCode: 2, output: "bad", timedOut: false }),
+    ).toMatchObject({ status: "failed", error: "bad (exit 2)" });
+    expect(
+      mapScriptResultToRun({ exitCode: 2, output: "", timedOut: false }),
+    ).toMatchObject({ status: "failed", error: "Script exited with code 2" });
+    expect(
+      mapScriptResultToRun({
+        exitCode: 1,
+        output:
+          'Traceback (most recent call last):\n  File "report.py", line 76, in payload\n    cell["c"] += b["eventType"]["slug"]\n                 ~~~~~~~~~~~~~~^^^^^^^^\nTypeError: \'NoneType\' object is not subscriptable\n',
+        stderr: "",
+        timedOut: false,
+      }),
+    ).toMatchObject({
+      status: "failed",
+      error: "TypeError: 'NoneType' object is not subscriptable (exit 1)",
+    });
+    expect(
+      mapScriptResultToRun({
+        exitCode: 1,
+        output: "Fetching data...\nError: ENOENT\n",
+        stderr:
+          "\x1b[31mError: ENOENT: no such file\x1b[0m\n    at Object.openSync (node:fs:562:18)\n    at main (file:///app/check.mjs:2:4) {\n  errno: -2,\n  code: 'ENOENT'\n}\n\nNode.js v22.14.0\n",
+        timedOut: false,
+      }),
+    ).toMatchObject({
+      status: "failed",
+      error: "Error: ENOENT: no such file (exit 1)",
+    });
+  });
+});
+
+describe("legacy import", () => {
+  it("ingests legacy rows, moves environment into agent execution, and imports scripts once", async () => {
+    const db = createTestDb();
+    const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-plugin-"));
+    await mkdir(join(pluginDataDir, "import"), { recursive: true });
+    await writeFile(
+      join(pluginDataDir, "import", "legacy-automations.json"),
+      JSON.stringify({
+        automations: [legacyAutomationRow()],
+        runs: [
+          {
+            id: "arun_legacy",
+            automationId: "auto_legacy",
+            runMode: "agent",
+            threadId: "thr_legacy",
+            status: "succeeded",
+            trigger: "schedule",
+            skipReason: null,
+            error: null,
+            output: null,
+            exitCode: null,
+            idempotencyKey: null,
+            scheduledFor: 1000,
+            startedAt: 1000,
+            finishedAt: 1001,
+          },
+        ],
+        scripts: {
+          auto_legacy: { fileName: "script.sh", content: "echo ok\n" },
+        },
+      }),
+    );
+    const kv = new Map<string, unknown>();
+    const room = {
+      storage: {
+        kv: {
+          get: async <T>(key: string) => kv.get(key) as T | undefined,
+          set: async (key: string, value: unknown) => {
+            kv.set(key, value);
+          },
+        },
+      },
+      log: { info: () => undefined },
+    };
+
+    await ingestLegacyImport({ bb: room, db, pluginDataDir });
+    await ingestLegacyImport({ bb: room, db, pluginDataDir });
+
+    const imported = getAutomation(db, "auto_legacy");
+    expect(imported).not.toBeNull();
+    expect(JSON.parse(imported?.execution ?? "{}")).toMatchObject({
+      mode: "agent",
+      permissionMode: "accept-edits",
+      environment: { type: "project-default" },
+    });
+    expect(
+      listAutomationRuns(db, { automationId: "auto_legacy", limit: 10 }),
+    ).toHaveLength(1);
+    expect(kv.get("legacy-import-done")).toBe(true);
+  });
+
+  it("rejects legacy rows with inconsistent execution metadata", async () => {
+    const cases = [
+      {
+        name: "run mode",
+        row: legacyAutomationRow({ runMode: "script" }),
+      },
+      {
+        name: "target thread",
+        row: legacyAutomationRow({
+          targetThreadId: "thr_row",
+          execution: JSON.stringify({
+            mode: "agent",
+            prompt: "legacy",
+            providerId: "codex",
+            model: "gpt-5",
+            permissionMode: "readonly",
+            targetThreadId: "thr_execution",
+          }),
+        }),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const db = createTestDb();
+      const pluginDataDir = await mkdtemp(join(tmpdir(), "bb-auto-plugin-"));
+      try {
+        await mkdir(join(pluginDataDir, "import"), { recursive: true });
+        await writeFile(
+          join(pluginDataDir, "import", "legacy-automations.json"),
+          JSON.stringify({
+            automations: [testCase.row],
+            runs: [],
+            scripts: {},
+          }),
+        );
+        const kv = new Map<string, unknown>();
+        const room = {
+          storage: {
+            kv: {
+              get: async <T>(key: string) => kv.get(key) as T | undefined,
+              set: async (key: string, value: unknown) => {
+                kv.set(key, value);
+              },
+            },
+          },
+          log: { info: () => undefined },
+        };
+
+        await expect(
+          ingestLegacyImport({ bb: room, db, pluginDataDir }),
+          testCase.name,
+        ).rejects.toThrow(/does not match/u);
+      } finally {
+        await rm(pluginDataDir, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+describe("loop fallback", () => {
+  // fallback.ts caches usage per provider for the whole process: a fresh copy keeps other tests' mocks out.
+  let loopAgent: typeof import("./fallback.js").loopAgent;
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ loopAgent } = await import("./fallback.js"));
+  });
+  // Codex usage shows on a Mac with only a Cloud login and no CLI, so usage alone can't pick it.
+  it("switches to the other agent only when it is ready on the loop's machine", async () => {
+    let codexHealth = "not_installed";
+    const providerStates = vi.fn(async (_args: { signal: AbortSignal }) => ({
+      providers: [{ providerId: "codex", status: codexHealth }],
+    }));
+    const sdk = {
+      system: {
+        usageLimits: async ({ providerId }: { providerId: string }) => ({
+          [providerId]: {
+            status: "ok",
+            windows: [
+              {
+                label: "Weekly limit",
+                usedPercent: providerId === "claude-code" ? 100 : 40,
+                resetsAt: null,
+              },
+            ],
+          },
+        }),
+        providerStates,
+      },
+      threads: {},
+    } as unknown as FallbackSdk;
+    const automation = {
+      lastRunStatus: "failed",
+      lastRunThreadId: null,
+    } as unknown as Parameters<typeof loopAgent>[2];
+    const execution = {
+      mode: "agent",
+      providerId: "claude-code",
+      model: "claude-fable-5-1",
+      reasoningLevel: "high",
+      environment: {
+        type: "host",
+        hostId: "host-mac",
+        workspace: { type: "personal" },
+      },
+    } as unknown as Parameters<typeof loopAgent>[3];
+    // A plan limit skips the run (ADR 0344), and only that skip checks usage like a failed run (#1807).
+    const db = createTestDb();
+    const skipped = {
+      ...createScheduledAutomation(db, 1),
+      lastRunStatus: "skipped",
+    } as typeof automation;
+    const skip = (now: number, skipReason: string) =>
+      closeAutomationRun(db, {
+        runId: createManualRun(db, {
+          automationId: skipped.id,
+          runMode: "agent",
+          now,
+        }).run.id,
+        status: "skipped",
+        skipReason,
+        now,
+      });
+    skip(1, "stopped");
+    const usageLimits = vi.spyOn(sdk.system!, "usageLimits");
+    expect(await loopAgent(sdk, db, skipped, execution)).toMatchObject({
+      providerId: "claude-code",
+    });
+    expect(usageLimits).not.toHaveBeenCalled();
+    skip(2, "plan limit: weekly");
+
+    expect(await loopAgent(sdk, db, skipped, execution)).toMatchObject({
+      providerId: "claude-code",
+    });
+    // Only Codex is checked, with a bounded wait, so an unrelated slow agent can't hold the loop.
+    expect(providerStates).toHaveBeenCalledWith({
+      hostId: "host-mac",
+      providerId: "codex",
+      signal: expect.any(AbortSignal),
+    });
+    codexHealth = "ready";
+    // A check that doesn't answer within its 5 s bound counts as not ready.
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(AbortSignal.abort());
+    providerStates.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    expect(await loopAgent(sdk, db, automation, execution)).toMatchObject({
+      providerId: "claude-code",
+    });
+    expect(timeout).toHaveBeenCalledWith(5_000);
+    timeout.mockRestore();
+    // Switching Stops the last run's idle or failed thread, cancelling its retries, as after a failed run.
+    let status = "active";
+    sdk.threads.get = async () => ({ status, dispatchingMessageCount: 0 });
+    const stop = vi.fn(async () => ({}));
+    sdk.threads.stop = stop;
+    const last = { ...automation, lastRunThreadId: "thr_last" };
+    // A busy thread may already run a retry, so the loop keeps its agent this run.
+    expect(await loopAgent(sdk, db, last, execution)).toMatchObject({
+      providerId: "claude-code",
+    });
+    status = "error";
+    // A webhook run's retry holds its own events, so the switch leaves it.
+    const webhook = { ...last, triggerType: "webhook" as const };
+    expect(await loopAgent(sdk, db, webhook, execution)).toMatchObject({
+      providerId: "codex",
+    });
+    expect(stop).not.toHaveBeenCalled();
+    expect(await loopAgent(sdk, db, last, execution)).toMatchObject({
+      providerId: "codex",
+      model: "gpt-6-astra",
+    });
+    expect(stop).toHaveBeenCalledWith({ threadId: "thr_last" });
+    // An unknown reset ends the 10-minute memory, but a loop that switched keeps checking, so it doesn't go back (#1807).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 3_600_000);
+    const succeeded = { ...automation, lastRunStatus: "succeeded" as const };
+    expect(await loopAgent(sdk, db, succeeded, execution)).toMatchObject({
+      providerId: "codex",
+    });
+    // Turning the Switch off applies to a loop that already switched too.
+    sdk.cloudroom = { automations: async () => ({ fallback: false }) } as never;
+    expect(await loopAgent(sdk, db, succeeded, execution)).toMatchObject({
+      providerId: "claude-code",
+    });
+    vi.useRealTimers();
+  });
+
+  it("sends Opus to Gemini 4 Neon in Antigravity, else GPT-6.2-Astra in Codex, both at xhigh (David, 2026-11-24)", async () => {
+    let antigravity = "ready";
+    const sdk = {
+      system: {
+        // Antigravity's usage can't be read on a Mac: unknown counts as free.
+        usageLimits: async ({ providerId }: { providerId: string }) => ({
+          [providerId]: providerId === "acp-antigravity"
+            ? { status: "unsupported" }
+            : { status: "ok", windows: [{ label: "Weekly limit", usedPercent: providerId === "claude-code" ? 100 : 40, resetsAt: null }] },
+        }),
+        providerStates: async ({ providerId }: { providerId: string }) => ({
+          providers: [{ providerId, status: providerId === "acp-antigravity" ? antigravity : "ready" }],
+        }),
+      },
+      threads: {},
+    } as unknown as FallbackSdk;
+    const automation = { lastRunStatus: "failed", lastRunThreadId: null } as unknown as Parameters<typeof loopAgent>[2];
+    const execution = {
+      mode: "agent",
+      providerId: "claude-code",
+      model: "claude-opus-5-5[1m]",
+      reasoningLevel: "max",
+      environment: { type: "host", hostId: "host-mac", workspace: { type: "personal" } },
+    } as unknown as Parameters<typeof loopAgent>[3];
+    const db = createTestDb();
+    expect(await loopAgent(sdk, db, automation, execution)).toEqual({
+      providerId: "acp-antigravity",
+      model: "gemini-4-neon",
+      reasoningLevel: "xhigh",
+    });
+    antigravity = "not_installed";
+    expect(await loopAgent(sdk, db, automation, execution)).toEqual({
+      providerId: "codex",
+      model: "gpt-6.2-astra",
+      reasoningLevel: "xhigh",
+    });
+  });
+
+  it("gives each run the next of a loop's agents, past one at its plan limit or not ready", async () => {
+    const fable = { providerId: "claude-code", model: "claude-fable-5-2", reasoningLevel: "xhigh" as const };
+    const gemini = { providerId: "acp-cursor", model: "gemini-4-carbon", reasoningLevel: "high" as const };
+    let claudeFull = false;
+    const sdk = {
+      system: {
+        usageLimits: async ({ providerId }: { providerId: string }) => ({
+          [providerId]: {
+            status: "ok",
+            windows: [{ label: "Weekly limit", usedPercent: providerId === "claude-code" && claudeFull ? 100 : 10, resetsAt: null }],
+          },
+        }),
+        providerStates: async ({ providerId }: { providerId: string }) => ({ providers: [{ providerId, status: "ready" }] }),
+      },
+      threads: {},
+    } as unknown as FallbackSdk;
+    const execution = {
+      mode: "agent",
+      providerId: "claude-code",
+      model: "claude-fable-5-2",
+      reasoningLevel: "xhigh",
+      agents: [fable, gemini],
+      environment: { type: "host", hostId: "host-mac", workspace: { type: "personal" } },
+    } as unknown as Parameters<typeof loopAgent>[3];
+    const db = createTestDb();
+    // Runs get the loop as it was before they count, so the first run sees 0.
+    const run = (runCount: number) =>
+      loopAgent(sdk, db, { runCount, lastRunStatus: "succeeded" } as Parameters<typeof loopAgent>[2], execution);
+    expect([await run(0), await run(1), await run(2)]).toEqual([fable, gemini, fable]);
+    // A failed last run is stopped before the next agent takes over, so its retries never redo the work.
+    let stopped = true;
+    const stop = vi.fn(async () => (stopped ? {} : Promise.reject(new Error("busy"))));
+    sdk.threads = { get: async () => ({ status: "error", dispatchingMessageCount: 0 }), stop } as never;
+    const afterFailure = { runCount: 1, lastRunStatus: "failed", lastRunThreadId: "thr_last", triggerType: "schedule" } as Parameters<typeof loopAgent>[2];
+    expect(await loopAgent(sdk, db, afterFailure, execution)).toEqual(gemini);
+    expect(stop).toHaveBeenCalledWith({ threadId: "thr_last" });
+    // If it can't be stopped, this run stays on the last run's agent.
+    stopped = false;
+    expect(await loopAgent(sdk, db, afterFailure, execution)).toEqual(fable);
+    // A failed login fails the run as any other, never holding the loop: the next agent takes over (#609).
+    stopped = true;
+    createScheduledAutomation(db, 1000, "auto_turns");
+    db.prepare(
+      `UPDATE automations SET execution = json_set(execution, '$.providerId', 'claude-code', '$.agents', json(?))`,
+    ).run(JSON.stringify([fable, gemini]));
+    const claim = claimAutomationScheduledRun(db, {
+      automationId: "auto_turns",
+      expectedNextRunAt: 1000,
+      newNextRunAt: 60_000,
+      now: 1000,
+    });
+    if (!claim.advanced) throw new Error("claim failed");
+    closeRunForSignIn(db, {
+      runId: claim.run.id,
+      threadId: "thr_last",
+      providerId: "claude-code",
+      error: "OAuth session expired",
+      now: 1001,
+    });
+    const turns = getAutomation(db, "auto_turns")!;
+    expect(turns).toMatchObject({ enabled: true, lastRunStatus: "failed" });
+    expect(await loopAgent(sdk, db, turns, execution)).toEqual(gemini);
+    // Usage is read again after its one-minute cache.
+    claudeFull = true;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 120_000);
+    expect(await run(0)).toEqual(gemini);
+    vi.useRealTimers();
+  });
+});
+
+describe("loop review", () => {
+  it("names the loops that started or wake each thread, for the purpose cards (#1136)", async () => {
+    const now = Date.now();
+    const db = createTestDb();
+    createScheduledAutomation(db, now + 60_000);
+    // Only the open threads the sidebar shows are looked up: an archived run thread gets nothing.
+    for (const threadId of ["thr_run", "thr_archived"])
+      markAutomationThread(db, {
+        threadId,
+        automationId: "auto_test",
+        runId: `run_${threadId}`,
+        now,
+      });
+    for (const [id, name] of [
+      ["auto_a", "Nightly tests"],
+      ["auto_b", "Dependency audit"],
+    ] as const) {
+      createScheduledAutomation(db, now + 60_000, id);
+      db.prepare(
+        "UPDATE automations SET name = ?, target_thread_id = 'thr_target' WHERE id = ?",
+      ).run(name, id);
+    }
+    addReviewThread(db, {
+      threadId: "thr_cloud_run",
+      automationId: null,
+      runId: null,
+      loopName: "PR loop",
+      createdAt: now - 1_000,
+    });
+    // A one-time loop that ran is turned off and wakes nothing, Local or Cloud. A child's Cloud loop names the
+    // sandbox's root thread; it wakes the thread its session belongs to.
+    createOnceAutomation(db, now - 60_000);
+    db.prepare(
+      "UPDATE automations SET target_thread_id = 'thr_reminded', enabled = 0 WHERE id = 'auto_once'",
+    ).run();
+    const cloudLoop = {
+      last_error: null,
+      last_run_at: null,
+      created_at: "2026-11-01T00:00:00Z",
+    };
+    forgetCloud();
+    const website = {
+      automations: vi.fn(async () => ({
+        automations: [
+          {
+            ...cloudLoop,
+            id: "c1",
+            thread_id: "thr_root",
+            session_id: "ses_target",
+            session_thread_id: "thr_target",
+            name: "Cloud check",
+            enabled: true,
+            run_at: null,
+          },
+          // A child whose session isn't synced here yet: marks nothing, never the sandbox's root.
+          {
+            ...cloudLoop,
+            id: "c3",
+            thread_id: "thr_root",
+            session_id: "ses_unsynced",
+            name: "Child check",
+            enabled: true,
+            run_at: null,
+          },
+          {
+            ...cloudLoop,
+            id: "c2",
+            thread_id: "thr_reminded",
+            name: "Check back",
+            enabled: false,
+            run_at: "2026-11-12T10:00:00Z",
+          },
+        ],
+      })),
+    };
+    // A read while the first waits on the website (the sidebar's threads arrived) gets its answer, not an empty one.
+    const [, cloud] = await Promise.all([
+      pausedCloud(website as never, now),
+      pausedCloud(website as never, now),
+    ]);
+    expect(website.automations).toHaveBeenCalledTimes(1);
+    const open = ["thr_run", "thr_target", "thr_cloud_run", "thr_reminded", "thr_root"];
+    expect(loopThreads(db, cloud.woken, open, now)).toEqual({
+      thr_run: "Started by loop: Test",
+      thr_target:
+        "Woken by loops: Nightly tests, Dependency audit, Cloud check",
+      thr_cloud_run: "Started by loop: PR loop",
+    });
+  });
+
+  it("shows each run's saved report over its thread's summary (#1078)", async () => {
+    const now = Date.now();
+    const db = createTestDb();
+    createScheduledAutomation(db, now + 60_000);
+    const { run } = createManualRun(db, { automationId: "auto_test", runMode: "agent", now: now - 4_000 });
+    setAutomationRunThread(db, { runId: run.id, threadId: "thr_local" });
+    closeAutomationRun(db, { runId: run.id, status: "succeeded", now: now - 3_000 });
+    for (const [threadId, at] of [["thr_cloud", 1], ["thr_busy", 2], ["thr_quiet", 3]] as const)
+      addReviewThread(db, { threadId, automationId: null, runId: null, loopName: "PR loop", createdAt: now - at * 1_000 });
+    const thread = (id: string) => ({
+      id, projectId: "proj_test", title: id, titleFallback: "Loop run", purpose: { text: "Work has not started" },
+      status: id === "thr_busy" ? "active" : "idle", archivedAt: null, deletedAt: null, createdAt: now - 5_000, executionTarget: "cloud",
+    });
+    // The website's rows. This app's server swaps each Cloud thread for the request that started it, and the website
+    // answers only the requested runs: a same-thread run on a child session or a Local run sharing the thread never matches.
+    const starts: Record<string, string> = { thr_cloud: "auto_c_1", thr_busy: "auto_b_1", thr_quiet: "auto_q_1" };
+    const rows = [
+      { request: "auto_child_9", thread_id: "thr_cloud", outcome: "done", reason: "A child session's same-thread run" },
+      { request: "arun_other", thread_id: "thr_cloud", outcome: "acted", reason: "A Local run on this thread" },
+      { request: "auto_c_1", thread_id: "thr_cloud", outcome: "needs_you", reason: "PR #12 needs a decision" },
+      { request: "auto_b_1", thread_id: "thr_busy", outcome: "done", reason: "Merged #13" },
+      { request: run.id, thread_id: "thr_local", outcome: "failed", reason: "Tests broke" },
+    ];
+    const website = (extra: object[]) => async (input: { runs?: string[]; threads?: string[] }) => {
+      const asked = [...(input.runs ?? []), ...(input.threads ?? []).map((id) => starts[id])];
+      return { reports: [...rows.filter((row) => asked.includes(row.request)), ...extra] };
+    };
+    const stale = { status: "needs-you", report: "Work has not started" };
+    const before = {
+      "thread:thr_cloud": stale,
+      "thread:thr_busy": { status: "running", report: "Work has not started" },
+      "thread:thr_quiet": stale,
+      [`run:${run.id}`]: stale,
+    };
+    for (const [answer, expected] of [
+      [website([]), {
+        "thread:thr_cloud": { status: "needs-you", report: "PR #12 needs a decision" },
+        "thread:thr_busy": { status: "running", report: "Merged #13" },
+        "thread:thr_quiet": stale,
+        [`run:${run.id}`]: { status: "failed", report: "Tests broke" },
+      }],
+      // One unexpected row, or an older website that refuses the lookup: Review shows what the threads say, as before.
+      [website([{ request: "auto_q_1", thread_id: "thr_quiet", outcome: "skipped", reason: null }]), before],
+      [async () => { throw new Error("Invalid automation request."); }, before],
+    ] as const) {
+      const automations = vi.fn(answer);
+      const review = await buildReview({
+        log: { warn: vi.fn() } as never,
+        sdk: { threads: { get: async ({ threadId }) => thread(threadId) as never }, projects: { list: async () => [] }, cloudroom: { automations } as never },
+      }, db, now);
+      expect(Object.fromEntries(review.items.map((item) => [item.id, { status: item.status, report: item.report }]))).toEqual(expected);
+      expect(automations).toHaveBeenCalledWith({ action: "reports", runs: [run.id], threads: ["thr_cloud", "thr_busy", "thr_quiet"] });
+    }
+  });
+});
+
+it("scans_start leads with Codex's default model when the account doesn't list gpt-6.1-sol (#3907)", async () => {
+  const spawned: unknown[] = [];
+  const models = [
+    {
+      model: "gpt-6.2-sol",
+      isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: "xhigh" }],
+      defaultReasoningEffort: "high",
+    },
+  ];
+  const sdk = {
+    cloudroom: {
+      status: async () => ({ plan: "pro" }),
+      claudeAuth: async () => null,
+      codexAuth: async () => ({ state: "connected" }),
+    },
+    system: {
+      executionOptions: async () => ({
+        models,
+        selectedOnlyModels: [],
+        modelLoadError: null,
+      }),
+    },
+    threads: {
+      spawn: async (input: unknown) => {
+        spawned.push(input);
+        return { id: "thr_scan" };
+      },
+      pin: async () => null,
+    },
+  };
+  await createRpcHandlers({} as never, sdk as never).scans_start({
+    kind: "workflow",
+  });
+  expect(spawned[0]).toMatchObject({
+    providerId: "codex",
+    model: "gpt-6.2-sol",
+    reasoningLevel: "xhigh",
+  });
+});
+
+describe("scans_start on the Free plan (#2645)", () => {
+  async function start(planUsage: Record<string, unknown>, kind: "workflow" | "cyber" = "workflow", blockedAgo: number | false = false, ...vps: Record<string, unknown>[]) {
+    const spawned: { prompt: string; pluginMetadata: unknown }[] = [];
+    const saved = new Map<string, unknown>();
+    const sdk = {
+      cloudroom: {
+        status: async () => ({ plan: "free", planUsage, cloudQueue: blockedAgo === false ? null : { position: 0, total: 0, regionBlocked: true }, cloudQueueAt: Date.now() - (blockedAgo || 0) }),
+        vps: async () => ({ connected: vps.length > 0, useForCloud: vps.length > 0, busy: null, ...vps.shift() }),
+        claudeAuth: async () => null,
+        codexAuth: async () => null,
+      },
+      threads: {
+        spawn: async (input: { prompt: string; pluginMetadata: unknown }) => { spawned.push(input); return { id: "thr_scan" }; },
+        pin: async () => null,
+      },
+    };
+    const kv = { get: async (key: string) => saved.get(key), set: async (key: string, value: unknown) => { saved.set(key, value); } };
+    const rpc = createRpcHandlers({} as never, sdk as never, undefined, () => {}, { kv: kv as never, pluginId: "automations" });
+    const result = await rpc.scans_start({ kind }).catch((e: Error) => e);
+    return { error: result instanceof Error ? result : null, result, spawned, saved };
+  }
+
+  it("keeps the free scan unused when no Cloud threads are left", async () => {
+    const { error, spawned, saved } = await start({ threadsLeft: 0, threadsHourLeft: 5, resetsAt: "2026-12-24T12:00:00.000Z" });
+    expect(error?.message).toMatch(/still unused: try again after Dec 24/);
+    expect(spawned).toHaveLength(0);
+    expect(saved.size).toBe(0);
+  });
+
+  it("fits its readers in the threads left this month and hour", async () => {
+    const { error, spawned } = await start({ threadsLeft: 7, threadsHourLeft: 2 });
+    expect(error).toBeNull();
+    expect(spawned[0]?.prompt).toContain("Free plan: at most 2 readers, and Local loops.");
+    expect(spawned[0]?.pluginMetadata).toEqual({ workflowScan: { stage: "finding", maxReaders: 2 } });
+  });
+
+  it("gives a Cyber scan no Cloud readers in a blocked region, unless the user's VPS is ready for them (#3208)", async () => {
+    const computerChecks = process.platform === "darwin";
+    // No VPS, busy, and an older website's answer without `state` or a health report: none of them takes readers.
+    for (const vps of [[], [{ state: "busy" }], [{}]]) {
+      const blocked = await start({ threadsLeft: 7, threadsHourLeft: 5 }, "cyber", 0, ...vps);
+      expect(blocked.result).toEqual({ threadId: "thr_scan", readersReason: "region" });
+      expect(blocked.spawned[0]?.pluginMetadata).toEqual({ workflowScan: { stage: "finding", kind: "cyber", computerChecks, maxReaders: 0, readersReason: "region" } });
+    }
+    // Online on the one read it makes, though a second read would say busy and unpaired: uncapped, no reason.
+    const ready = await start({ threadsLeft: 7, threadsHourLeft: 5 }, "cyber", 0, { state: "online" }, { state: "busy", connected: false });
+    expect(ready.result).toEqual({ threadId: "thr_scan" });
+    expect(ready.spawned[0]?.pluginMetadata).toEqual({ workflowScan: { stage: "finding", kind: "cyber", computerChecks } });
+    // A region answer over 10 minutes old keeps the usual Free cap.
+    const stale = await start({ threadsLeft: 7, threadsHourLeft: 5 }, "cyber", 11 * 60_000);
+    expect(stale.spawned[0]?.pluginMetadata).toEqual({ workflowScan: { stage: "finding", kind: "cyber", computerChecks, maxReaders: 3 } });
+  });
+
+  it("tells the Cyber card and progress metadata that computer checks run on macOS only (#3758)", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    onTestFinished(
+      () => void Object.defineProperty(process, "platform", platform),
+    );
+    for (const [os, computerChecks] of [
+      ["darwin", true],
+      ["win32", false],
+      ["linux", false],
+    ] as const) {
+      Object.defineProperty(process, "platform", { value: os });
+      expect(
+        (await createRpcHandlers({} as never, undefined).scans_state())
+          .computerChecks,
+      ).toBe(computerChecks);
+      const started = await start(
+        { threadsLeft: 7, threadsHourLeft: 5 },
+        "cyber",
+      );
+      expect(started.spawned[0]?.pluginMetadata).toEqual({
+        workflowScan: {
+          stage: "finding",
+          kind: "cyber",
+          computerChecks,
+          maxReaders: 3,
+        },
+      });
+      expect(started.spawned[0]?.prompt).toContain(
+        computerChecks
+          ? "cyber scan of my computer and active repos."
+          : "cyber scan of my active repos.",
+      );
+    }
+    // scan-progress accepts `computerChecks` from collect.py and keeps it across later stage updates.
+    let metadata: Record<string, unknown> = {
+      workflowScan: { stage: "finding", kind: "cyber" },
+    };
+    let cli: PluginCliRegistration | undefined;
+    registerAutomationCli({
+      bb: {
+        sdk: {
+          threads: {
+            getPluginMetadata: async () => metadata,
+            updatePluginMetadata: async ({
+              set,
+            }: {
+              set: Record<string, unknown>;
+            }) => {
+              metadata = { ...metadata, ...set };
+            },
+          },
+        } as never,
+        cli: { register: (r) => void (cli = r) },
+      },
+      service: {} as never,
+    });
+    await cli!.run(
+      [
+        "scan-progress",
+        "--data",
+        JSON.stringify({ chats: 0, computerChecks: false }),
+      ],
+      { threadId: "thr_scan" } as never,
+    );
+    await cli!.run(
+      ["scan-progress", "--data", JSON.stringify({ stage: "patterns" })],
+      { threadId: "thr_scan" } as never,
+    );
+    expect(metadata.workflowScan).toEqual({
+      stage: "patterns",
+      kind: "cyber",
+      chats: 0,
+      computerChecks: false,
+    });
+  });
+});
+
+describe("workflow scan chat redaction", () => {
+  it("handles repeated unclosed noise tags in linear time", () => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); import extract; print(extract.clean(sys.stdin.read()), end='')",
+        join(import.meta.dirname, "../skills/workflow-scan"),
+      ],
+      { encoding: "utf8", input: "<system-reminder>a".repeat(10_000), timeout: 2_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("<system-reminder>a".repeat(10_000));
+  });
+});
+
+describe("scan readers on Windows (#2810)", () => {
+  it("start the app's ROOM_CLI_CMD when it exists, else room-cli on PATH", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-2810-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const cmd = join(dir, "room-cli.cmd");
+    await writeFile(cmd, "");
+    const cli = (roomCliCmd: string) =>
+      spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import shutil, sys; sys.platform = 'win32'; shutil.which = lambda c: 'C:/bin/' + c + '.CMD'; sys.path.insert(0, sys.argv[1]); import readers; print(readers.CLI)",
+          join(import.meta.dirname, "../skills/workflow-scan"),
+        ],
+        { encoding: "utf8", env: { ...process.env, ROOM_CLI_CMD: roomCliCmd } },
+      ).stdout.trim();
+    expect(cli(cmd)).toBe(cmd);
+    expect(cli(join(dir, "gone.cmd"))).toBe("C:/bin/room-cli.CMD");
+  });
+
+  it("wait names a reader Cloud refused and why (#3354, #3321, #3982)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3354-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const login =
+      "Connect your Claude subscription to use Claude Code in Cloud. Your prompt is saved.";
+    const quota =
+      "You started 10 new cloud threads this month, the Free plan's limit. It resets on Dec 9, or upgrade.";
+    const hourly =
+      "You started 5 new Cloud threads in the last hour, the Free plan's limit. The next one can start at Dec 7, 14:32 UTC."; // #3827
+    const concurrent =
+      "You have 5 Cloud threads running at once (Free plan limit: 5). Wait for an idle thread to sleep, or upgrade to Pro."; // #3982
+    const badModel =
+      "This model is unavailable on Cloud. Refresh the model selection."; // #3982
+    const run = (status: string, show: object) =>
+      spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          `
+import json, subprocess, sys, time; sys.path.insert(0, sys.argv[1]); import readers
+status, show, d = sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
+json.dump({"provider": "p", "model": "m", "all": [], "readers": {"01": {"id": "t1", "tries": 2, "at": time.time() - 400}}}, open(d + "/readers.json", "w"))
+answers = {"thread list": [{"id": "t1", "status": status}], "thread show": {"thread": {"status": status}, **show}}
+readers.cli = lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(answers.get(" ".join(a[:2]), {})), "")
+readers.wait(d)`,
+          join(import.meta.dirname, "../skills/workflow-scan"),
+          status,
+          JSON.stringify(show),
+          dir,
+        ],
+        { encoding: "utf8" },
+      );
+    for (const [status, show, why] of [
+      ["error", { cloud: { error: login } }, login],
+      ["pending", { cloud: { waiting: quota } }, quota],
+      ["pending", { cloud: { waiting: hourly } }, hourly],
+      ["pending", { cloud: { waiting: concurrent } }, concurrent],
+      ["error", { cloud: { error: badModel } }, badModel],
+      [
+        "pending",
+        { cloud: { error: null, reconnecting: true } },
+        "Cloudroom can't reach this thread's cloud",
+      ],
+      [
+        "error",
+        { lastError: "Claude Code exited with status 1" },
+        "Claude Code exited with status 1",
+      ],
+    ] as const) {
+      expect(run(status, show).stdout).toContain(
+        `Readers 01 could not run: ${why}`,
+      );
+    }
+    expect(run("idle", { cloud: { error: login } }).stdout).not.toContain(
+      "could not run:",
+    );
+  });
+
+  it("wait surfaces why a reader retry could not spawn without leaking its prompt (#3982, #2376)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3982-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const concurrent =
+      "You have 5 Cloud threads running at once (Free plan limit: 5). Wait for an idle thread to sleep, or upgrade to Pro.";
+    const secret = "PRIVATE_CHAT_TEXT_NEVER_PRINT";
+    const run = (spawnErr: string) =>
+      spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          `
+import json, os, subprocess, sys, time; sys.path.insert(0, sys.argv[1]); import readers
+d, err_kind, concurrent, secret = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+os.makedirs(d + "/slices", exist_ok=True)
+open(d + "/slices/slice-01.txt", "w").write("Repo: acme/x\\n" + secret + "\\n")
+json.dump({"provider": "p", "model": "m", "all": ["t1"], "title": "Cyber scan", "readers": {"01": {"id": "t1", "tries": 1, "at": time.time() - 400}}}, open(d + "/readers.json", "w"))
+def cli(*a, check=False, timeout=None):
+    if a[:2] == ("thread", "list"): return subprocess.CompletedProcess(a, 0, json.dumps([{"id": "t1", "status": "pending"}]), "")
+    if a[:2] == ("thread", "spawn"):
+        if err_kind == "badjson": return subprocess.CompletedProcess(a, 0, "not-json", "")
+        if check: raise subprocess.CalledProcessError(1, ["room-cli", *a], "", f"(node) warning\\nError: {concurrent}\\n")
+    return subprocess.CompletedProcess(a, 0, json.dumps({"thread": {"status": "pending"}}), "")
+readers.cli = cli
+readers.wait(d, 60)
+assert readers.refusals(readers.load(d), 0).get("01")`,
+          join(import.meta.dirname, "../skills/workflow-scan"),
+          dir,
+          spawnErr,
+          concurrent,
+          secret,
+        ],
+        { encoding: "utf8" },
+      );
+    // Retry refused by 429 cloud_start_refused: persisted and surfaced in stdout and lines.txt without leaking the prompt.
+    const refused = run("stderr");
+    expect(refused.status, refused.stderr).toBe(0);
+    expect(refused.stdout).toContain(`Readers 01 could not run: ${concurrent}`);
+    expect(refused.stdout).not.toContain(secret);
+    expect(refused.stderr).not.toContain(secret);
+    const lines = await readFile(join(dir, "lines.txt"), "utf8");
+    expect(lines).toContain(`not checked: ${concurrent}`);
+    expect(lines).not.toContain(secret);
+    // Unreadable JSON on retry falls back cleanly without leaking the prompt.
+    const badJson = run("badjson");
+    expect(badJson.status, badJson.stderr).toBe(0);
+    expect(badJson.stdout).toContain(
+      "Readers 01 could not run: room-cli returned unreadable output",
+    );
+    expect(badJson.stdout).not.toContain(secret);
+  });
+
+  it("wait keeps both try-1 error and try-2 spawn refusal in lines.txt and stdout (#3982)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3982-both-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const cloneErr = "error | clone failed: repo not found";
+    const concurrent =
+      "You have 5 Cloud threads running at once (Free plan limit: 5). Wait for an idle thread to sleep, or upgrade to Pro.";
+    const secret = "PRIVATE_CHAT_TEXT_NEVER_PRINT";
+    const out = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        `
+import json, os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import readers
+d, clone_err, concurrent, secret = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+os.makedirs(d + "/slices", exist_ok=True)
+open(d + "/slices/slice-01.txt", "w").write("Repo: acme/x\\n" + secret + "\\n")
+json.dump({"provider": "p", "model": "m", "all": ["t1"], "title": "Cyber scan", "readers": {"01": {"id": "t1", "tries": 1}}}, open(d + "/readers.json", "w"))
+def cli(*a, check=False, timeout=None):
+    if a[:2] == ("thread", "list"): return subprocess.CompletedProcess(a, 0, json.dumps([{"id": "t1", "status": "idle"}]), "")
+    if a[:2] == ("thread", "output"): return subprocess.CompletedProcess(a, 0, json.dumps({"output": clone_err}), "")
+    if a[:2] == ("thread", "spawn") and check: raise subprocess.CalledProcessError(1, ["room-cli", *a], "", f"Error: {concurrent}\\n")
+    return subprocess.CompletedProcess(a, 0, "{}", "")
+readers.cli = cli
+readers.wait(d, 60)`,
+        join(import.meta.dirname, "../skills/workflow-scan"),
+        dir,
+        cloneErr,
+        concurrent,
+        secret,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toContain(`Readers 01 could not run: ${concurrent}`);
+    expect(out.stdout).not.toContain(secret);
+    const lines = await readFile(join(dir, "lines.txt"), "utf8");
+    expect(lines).toContain(
+      `not checked: ${cloneErr}; retry failed: ${concurrent}`,
+    );
+    expect(lines).not.toContain(secret);
+  });
+
+  it("wait restarts a reader with its skill's reader.md after an app restart moved the skills folder (#3494)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3494-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const skills = join(import.meta.dirname, "../skills");
+    const out = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        `
+import json, os, subprocess, sys; sys.path.insert(0, sys.argv[1] + "/workflow-scan"); import readers
+d = sys.argv[2]; os.mkdir(d + "/slices"); open(d + "/slices/slice-01.txt", "w").write("Repo: acme/x\\n")
+json.dump({"provider": "p", "model": "m", "all": [], "prompt": d + "/old-skills/cyber-scan/reader.md", "readers": {"01": {"id": "t1", "tries": 1}}}, open(d + "/readers.json", "w"))
+def cli(*a, **k):
+    if a[:2] == ("thread", "spawn"): print(a[a.index("--prompt") + 1], end="", file=sys.stderr)
+    return subprocess.CompletedProcess(a, 0, json.dumps([{"id": "t1", "status": "error"}] if a[:2] == ("thread", "list") else {"id": "t2"}), "")
+readers.cli = cli
+readers.wait(d, 20)`,
+        skills,
+        dir,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(out.stderr).toBe(
+      (await readFile(join(skills, "cyber-scan/reader.md"), "utf8")) +
+        "Repo: acme/x\n",
+    );
+  });
+});
+
+describe("workflow scan cleanup (#3076)", () => {
+  it("deletes only a folder the scan made, never an unrelated folder or a symlink", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3076-"));
+    const nested = join(dir, "scan", "slices", "nested");
+    onTestFinished(async () => {
+      await chmod(nested, 0o700).catch(() => {});
+      await chmod(dir, 0o700).catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    });
+    const scan = join(dir, "scan");
+    const run = (...args: string[]) =>
+      spawnSync("python3", [join(import.meta.dirname, "../skills/workflow-scan/extract.py"), ...args], {
+        env: { ...process.env, HOME: dir },
+      }).status;
+    expect(run("index", scan, "--days", "1")).toBe(0);
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, "slice.txt"), "chat text");
+    await writeFile(join(scan, "readers.json.tmp"), "{}");
+    await symlink(scan, join(dir, "alias"));
+    await symlink(nested, join(dir, "up"));
+    const alias = join(dir, "alias");
+    for (const target of [dir, alias]) expect(run("index", target, "--days", "1")).toBe(1);
+    for (const target of ["", dir, nested, alias, alias + "/", alias + "/.", join(dir, "up") + "/../scan"]) {
+      expect(run("cleanup", target)).toBe(1);
+    }
+    expect((await readdir(dir)).sort()).toEqual(["alias", "scan", "up"]);
+    await chmod(nested, 0o500); // a failed delete keeps the marker, so cleanup can run again
+    expect(run("cleanup", scan)).toBe(1);
+    expect(await readdir(scan)).toContain(".cloudroom-scan");
+    await chmod(nested, 0o700);
+    await chmod(dir, 0o500); // a failed rmdir puts the marker back
+    expect(run("cleanup", scan)).toBe(1);
+    expect(await readdir(scan)).toEqual([".cloudroom-scan"]);
+    await chmod(dir, 0o700);
+    expect(run("cleanup", scan + "/")).toBe(0);
+    expect((await readdir(dir)).sort()).toEqual(["alias", "up"]);
+  });
+});
+
+describe("buildFixLoopPrompt", () => {
+  it("builds a concise fix prompt for paused Local and Cloud loops", () => {
+    expect(
+      buildFixLoopPrompt({
+        name: 'Team "calls"\nchart',
+        id: "auto_123",
+        cloud: false,
+        reason: "TypeError: 'NoneType' object\n  is not subscriptable (exit 1)",
+      }),
+    ).toBe(
+      [
+        'Fix my paused Local loop "Team calls chart" (auto_123).',
+        "Error: TypeError: 'NoneType' object is not subscriptable (exit 1)",
+        "",
+        "Inspect the loop and its latest failed run with `room-cli loop`.",
+        "If the fix is obvious, apply it.",
+        "Verify it works.",
+        "Resume the loop.",
+        "If it needs a secret or a decision, stop and tell me.",
+      ].join("\n"),
+    );
+    expect(
+      buildFixLoopPrompt({
+        name: "Daily digest",
+        id: "11111111-1111-4111-8111-111111111111",
+        cloud: true,
+        reason: "curl: (22) 401 (exit 22)",
+      }),
+    ).toContain('Fix my paused Cloud loop "Daily digest" (11111111-1111-4111-8111-111111111111).');
+  });
+});
+
+describe("cyber scan repo discovery (#2762)", () => {
+  it("checks repos inside a project folder locally without changing the readers' repos, and the newest checked-out copy of a remote", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "bb-2762-")));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const now = Math.floor(Date.now() / 1000);
+    const env = {
+      ...process.env,
+      HOME: join(dir, "home"),
+      ROOM_ENVIRONMENT_ID: "env_1",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@t",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@t",
+    };
+    // acme/one's newer checkout sorts last, acme/two's sorts first; a3's fresh side branch must not beat b3's newer HEAD.
+    // Readers rank acme/two on b2, as before (#2762); its newer a2 only gets the local checks.
+    // project/one-copy is newest, but acme/one keeps its code-folder copy; acme/listed is also on GitHub's list.
+    const rows: [string, string, number, number?][] = [
+      ["project/nested", "nested", 1],
+      ["project/nested-2", "nested", 2], // a second copy: named once below
+      ["project/listed", "listed", 1],
+      ["project/one-copy", "one", 0],
+      ["home/code/a1", "one", 4],
+      ["home/code/b1", "one", 1],
+      ["home/code/a2", "two", 1],
+      ["home/code/b2", "two", 4],
+      ["home/code/a3", "three", 3, 0],
+      ["home/code/b3", "three", 1],
+    ];
+    for (const [path, name, daysAgo, sideDaysAgo] of rows) {
+      const cwd = join(dir, path);
+      await mkdir(cwd, { recursive: true });
+      const steps: [number, ...string[]][] = [
+        [daysAgo, "init", "-q"],
+        [
+          daysAgo,
+          "remote",
+          "add",
+          "origin",
+          `https://github.com/acme/${name}.git`,
+        ],
+        [daysAgo, "commit", "-q", "--allow-empty", "-m", "x"],
+      ];
+      if (sideDaysAgo !== undefined)
+        steps.push(
+          [sideDaysAgo, "checkout", "-q", "-b", "side"],
+          [sideDaysAgo, "commit", "-q", "--allow-empty", "-m", "side"],
+          [sideDaysAgo, "checkout", "-q", "-"],
+        );
+      for (const [days, ...args] of steps) {
+        const date = `@${now - days * 86400} +0000`; // pinned commit times
+        spawnSync("git", args, {
+          cwd,
+          env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+        });
+      }
+    }
+    // Two checkouts of acme/one (#2882): the shared lockfile entry and .env list once, under the reader's copy b1;
+    // "pinned" differs by version, so each checkout lists its own version and fix.
+    for (const [path, names] of [
+      ["home/code/a1", ["shared@1.0.0", "left-pad@1.0.0", "pinned@2.0.0"]],
+      ["home/code/b1", ["shared@1.0.0", "pinned@1.0.0"]],
+    ] as const) {
+      const packages = names.map((n) => [
+        `node_modules/${n.split("@")[0]}`,
+        { version: n.split("@")[1] },
+      ]);
+      await writeFile(
+        join(dir, path, "package-lock.json"),
+        JSON.stringify({ packages: Object.fromEntries(packages) }),
+      );
+      await writeFile(join(dir, path, ".env"), "");
+      spawnSync("git", ["add", "."], { cwd: join(dir, path), env });
+    }
+    const script = [
+      "import contextlib, io, json, os, sys, time, types; sys.path.insert(0, sys.argv[1]); import collect",
+      "run, gh = collect.subprocess.run, json.dumps([{'full_name': 'acme/listed', 'pushed_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 2 * 86400))}])",
+      "collect.shutil.which, collect.subprocess.run = lambda c: c, lambda a, **k: types.SimpleNamespace(returncode=0, stdout=gh, stderr='') if a[0] == 'gh' else run(a, **k)",
+      "collect.cli = lambda *a, **k: types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'hostId': 'h1'} if a[0] == 'environment' else [{'sources': [{'type': 'local_path', 'hostId': 'h1', 'path': sys.argv[2]}]}]))",
+      "scan = lambda limit: (lambda repos, skipped, errors, private: [[[r['name'], r['path'], r['github']] for r in repos], skipped, errors])(*collect.active_repos(30, limit, 10))",
+      "full, capped = scan(60), scan(3)  # capped: no local room left for project folders' repos",
+      "queried = []; collect.mac, collect.threats = lambda: {}, lambda: {'kev': [], 'github_critical': []}",
+      "collect.osv = lambda p: (queried.extend(x[1] + '@' + x[2] for x in p), ({x: ['GHSA-' + x[1]] for x in p}, 0))[1]",
+      "collect.vuln_details = lambda i: {'id': i, 'cve': None, 'score': 9.8, 'severity': 'CRITICAL', 'summary': '', 'ranges': {i[5:]: [('0', '1.1.0'), ('2.0.0', '2.1.0')]}}",
+      "with contextlib.redirect_stdout(io.StringIO()): collect.main(sys.argv[3], max_readers=3)",
+      "readers = [open(f).readline().split()[1] for f in sorted(collect.glob.glob(sys.argv[3] + '/slices/slice-*.txt'))]",
+      "found = [[r['path'], [f\"{v['package']} {v['version']} -> {v['fixed']}\" for v in r['vulns']], r['secrets']] for r in json.load(open(sys.argv[3] + '/findings.json'))['repos'] if r['vulns'] or r['secrets']]",
+      "os.environ.pop('ROOM_ENVIRONMENT_ID')",
+      "print(json.dumps([full, capped, scan(60), readers, queried, found]))",
+    ].join("\n");
+    const out = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        script,
+        join(import.meta.dirname, "../skills/cyber-scan"),
+        join(dir, "project"),
+        join(dir, "out"),
+      ],
+      { encoding: "utf8", env },
+    );
+    expect(out.status, out.stderr).toBe(0);
+    const [full, capped, noHost, readers, queried, found] = JSON.parse(
+      out.stdout,
+    );
+    const readerRepos = [
+      ["acme/one", join(dir, "home/code/b1"), "acme/one"],
+      ["acme/three", join(dir, "home/code/b3"), "acme/three"],
+      ["acme/two", join(dir, "home/code/b2"), "acme/two"],
+      ["acme/listed", null, "acme/listed"], // keeps its GitHub entry and reader
+    ];
+    const newer = ["acme/two", join(dir, "home/code/a2"), null];
+    // Every other active checkout gets the local checks after them, newest first (#2882).
+    const others = [
+      ["acme/three", join(dir, "home/code/a3"), null],
+      ["acme/one", join(dir, "project/one-copy"), null],
+      ["acme/nested", join(dir, "project/nested-2"), null],
+      ["acme/one", join(dir, "home/code/a1"), null],
+    ];
+    expect(full).toEqual([
+      [
+        ...readerRepos,
+        newer, // local checks only
+        ["acme/listed", join(dir, "project/listed"), null],
+        ["acme/nested", join(dir, "project/nested"), null],
+        ...others,
+      ],
+      0,
+      [
+        "1 repos found only inside Cloudroom project folders were checked on this computer, with no cloud code review: acme/nested",
+      ],
+    ]);
+    expect(capped).toEqual([
+      readerRepos,
+      7,
+      [
+        "7 local checkouts past the 3-repo limit were not checked: acme/two (~/code/a2), " +
+          `acme/listed (${join(dir, "project/listed")}), acme/nested (${join(dir, "project/nested")}), acme/three (~/code/a3), ` +
+          `acme/one (${join(dir, "project/one-copy")}), acme/nested (${join(dir, "project/nested-2")}), acme/one (~/code/a1)`,
+      ],
+    ]);
+    expect(noHost).toEqual([
+      [...readerRepos, newer, others[0], others[3]],
+      0,
+      [
+        expect.stringContaining(
+          "so repos inside project folders were not checked",
+        ),
+      ],
+    ]);
+    expect(readers).toEqual(["acme/one", "acme/three", "acme/listed"]); // as before: a2's newer date doesn't rank acme/two
+    expect(queried).toEqual([
+      "left-pad@1.0.0",
+      "pinned@1.0.0",
+      "pinned@2.0.0",
+      "shared@1.0.0",
+    ]); // one lookup per package version
+    expect(found).toEqual([
+      [
+        join(dir, "home/code/b1"),
+        ["npm:pinned 1.0.0 -> 1.1.0", "npm:shared 1.0.0 -> 1.1.0"],
+        [".env tracked .env file"],
+      ],
+      [
+        join(dir, "home/code/a1"),
+        ["npm:left-pad 1.0.0 -> 1.1.0", "npm:pinned 2.0.0 -> 2.1.0"],
+        [],
+      ],
+    ]);
+  });
+});
+
+describe("cyber scan packages (#2948)", () => {
+  it("sends OSV only registry packages: never git, file or URL sources, other crate registries, or private Go modules", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "bb-2948-")));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const repo = join(dir, "home/code/app");
+    const env = {
+      ...process.env,
+      HOME: join(dir, "home"),
+      GOPRIVATE: "github.com/acme/env-*",
+      GONOSUMDB: "*.acme.example",
+      GONOPROXY: "",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@t",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@t",
+    };
+    const blocks = (rows: string[][]) =>
+      rows
+        .map(
+          ([n, s]) => `[[package]]\nname = "${n}"\nversion = "1.0.0"\n${s}\n`,
+        )
+        .join("\n");
+    const files: Record<string, string> = {
+      "Cargo.lock": blocks([
+        [
+          "serde",
+          'source = "registry+https://github.com/rust-lang/crates.io-index"',
+        ],
+        [
+          "acme-crate-git",
+          'source = "git+https://github.com/acme/acme-crate-git#0123"',
+        ],
+        [
+          "acme-crate-registry",
+          'source = "sparse+https://crates.acme.example/"',
+        ],
+        ["app", ""], // a path crate: the user's own code
+      ]),
+      // Public modules on any host go out. GONOSUMDB, GOPRIVATE, `go env`'s GOPRIVATE and private GitHub repos stay.
+      "go.sum": [
+        "github.com/gin-gonic/gin",
+        "gitlab.com/uniget-org/cli",
+        "github.com/acme/goenv-public",
+        "git.acme.example/svc",
+        "github.com/acme/env-tool",
+        "github.com/acme/goenv-tool",
+        "github.com/acme/gh-private/v2",
+      ]
+        .map((m) => `${m} v1.0.0 h1:x=\n${m} v1.0.0/go.mod h1:x=`)
+        .join("\n"),
+      "package-lock.json": JSON.stringify({
+        packages: {
+          "node_modules/lodash": {
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/lodash/-/lodash-1.0.0.tgz",
+          },
+          "node_modules/acme-npm-git": {
+            version: "1.0.0",
+            resolved: "git+ssh://git@github.com/acme/acme-npm-git.git#0123",
+          },
+          "node_modules/acme-npm-tgz": {
+            version: "1.0.0",
+            resolved: "file:../acme-npm-tgz-1.0.0.tgz",
+          },
+          "packages/acme-workspace": {
+            name: "acme-workspace",
+            version: "1.0.0",
+          },
+        },
+      }),
+      "web/yarn.lock": [
+        "minimist@^1.0.0",
+        '"acme-yarn-git@git+https://github.com/acme/acme-yarn-git.git"',
+        "acme-yarn-github@acme/acme-yarn-github",
+        '"acme-yarn-file@file:../acme-yarn-file"',
+      ]
+        .map((h) => `${h}:\n  version "1.0.0"\n`)
+        .join("\n"),
+      "py/uv.lock": blocks([
+        ["requests", 'source = { registry = "https://pypi.org/simple" }'],
+        [
+          "acme-uv-git",
+          'source = { git = "https://github.com/acme/acme-uv-git#0123" }',
+        ],
+        [
+          "acme-uv-url",
+          'source = { url = "https://files.acme.example/acme_uv_url-1.0.0.whl" }',
+        ],
+      ]),
+      "py2/poetry.lock": blocks([
+        ["six", ""],
+        [
+          "acme-poetry-git",
+          '\n[package.source]\ntype = "git"\nurl = "https://github.com/acme/x"',
+        ],
+      ]),
+      "Gemfile.lock":
+        "GIT\n  remote: https://github.com/acme/acme-gem.git\n  specs:\n    acme-gem (1.0.0)\n\n" +
+        "PATH\n  remote: .\n  specs:\n    acme-path (1.0.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (1.0.0)\n",
+      "composer.lock": JSON.stringify({
+        packages: [
+          {
+            name: "monolog/monolog",
+            version: "1.0.0",
+            "notification-url": "https://packagist.org/downloads/",
+          },
+          { name: "acme/vcs", version: "1.0.0" },
+          { name: "acme/path", version: "1.0.0", dist: { type: "path" } },
+        ],
+      }),
+    };
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(join(repo, path, ".."), { recursive: true });
+      await writeFile(join(repo, path), text);
+    }
+    for (const args of [
+      ["init", "-q"],
+      ["add", "."],
+      ["commit", "-qm", "x"],
+    ])
+      spawnSync("git", args, { cwd: repo, env });
+    const script = [
+      "import contextlib, io, json, sys, types; sys.path.insert(0, sys.argv[1]); import collect",
+      "run, goenv = collect.subprocess.run, []",
+      "gh = json.dumps([{'full_name': 'Acme/GH-Private', 'pushed_at': '2020-01-01T00:00:00Z', 'private': True}])",
+      "fake = {'gh': lambda k: gh, 'go': lambda k: goenv.append([k['cwd'], k['env']['GOTOOLCHAIN']]) or 'github.com/acme/goenv-[^p]*\\n\\n'}", // go env: a Go [^p] glob on stdout, a "*" warning on stderr
+      "collect.shutil.which, collect.subprocess.run = lambda c: c, lambda a, **k: types.SimpleNamespace(returncode=0, stdout=fake[a[0]](k), stderr='*') if a[0] in fake else run(a, **k)",
+      "collect.cli = lambda *a, **k: types.SimpleNamespace(returncode=0, stderr='', stdout='[]')",
+      "queried = []; collect.mac, collect.threats = lambda: {}, lambda: {'kev': [], 'github_critical': []}",
+      "collect.osv = lambda p: (queried.extend(x[1] for x in p), ({}, 0))[1]",
+      "with contextlib.redirect_stdout(io.StringIO()): collect.main(sys.argv[2])",
+      "print(json.dumps([sorted(queried), goenv, [l.strip() for l in open(sys.argv[2] + '/summary.md') if 'never sent out' in l]]))",
+    ].join("\n");
+    const out = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        script,
+        join(import.meta.dirname, "../skills/cyber-scan"),
+        join(dir, "out"),
+      ],
+      { encoding: "utf8", env },
+    );
+    expect(out.status, out.stderr).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual([
+      [
+        "github.com/acme/goenv-public",
+        "github.com/gin-gonic/gin",
+        "gitlab.com/uniget-org/cli",
+        "lodash",
+        "minimist",
+        "monolog/monolog",
+        "rack",
+        "requests",
+        "serde",
+        "six",
+      ],
+      [["/", "local"]], // `go env` can't start a toolchain download for a go.mod where the scan runs
+      ["- 16 packages from private, git, file or URL sources (never sent out)"],
+    ]);
+  });
+});
+
+describe("cyber scan certificate errors (#2993)", () => {
+  it("says once that this Python could not verify HTTPS and for which feeds, not after a retry recovers or without SSL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-2993-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const script = [
+      "import contextlib, io, json, ssl, sys, types, urllib.error; sys.path.insert(0, sys.argv[1]); import collect",
+      "def fail(*a, **k): raise urllib.error.URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed'))",
+      "collect.urllib.request.urlopen, collect.time.sleep, collect.mac, collect.shutil.which = fail, print, dict, lambda c: None",
+      "collect.cli = lambda *a, **k: types.SimpleNamespace(returncode=0, stderr='', stdout='[]')",
+      "sys.executable = '/opt/py\\udcff/python3'  # not valid UTF-8: the report is still written",
+      "with contextlib.redirect_stdout(io.StringIO()): collect.main(sys.argv[2])",
+      "lines = [l.strip() for l in open(sys.argv[2] + '/summary.md', encoding='utf-8') if 'HTTPS' in l]",
+      "calls = []; collect.CERT_FAILED.clear()",
+      "collect.urllib.request.urlopen = lambda *a, **k: calls.append(1) or (fail() if len(calls) == 1 else io.BytesIO(b'{}'))",
+      "with contextlib.redirect_stdout(io.StringIO()): collect.osv([('npm', 'lodash', '1.0.0')])",
+      "after_retry = sorted(collect.CERT_FAILED)",
+      "sys.modules['ssl'] = None; del sys.modules['collect']; import collect",
+      "print(json.dumps([lines, len(calls), after_retry, collect.CertError]))",
+    ].join("\n");
+    const args = ["-B", "-c", script, join(import.meta.dirname, "../skills/cyber-scan"), join(dir, "out")];
+    const out = spawnSync("python3", args, { encoding: "utf8", env: { ...process.env, HOME: dir } });
+    expect(out.status, out.stderr).toBe(0);
+    const [lines, ...rest] = JSON.parse(out.stdout);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^- this Python \(\/opt\/py\?\/python3\) could not verify HTTPS certificates for api\.github\.com, raw\.githubusercontent\.com, so those lookups failed\. .+ HTTPS$/);
+    expect(rest).toEqual([2, [], []]); // the retry recovered: nothing noted; no ssl module: never matches
+  });
+});
+
+describe("cyber scan headline (#3144)", () => {
+  it("never shows a clean headline when no computer, local checkout or reader check completed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bb-3144-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const script = [
+      "import contextlib, io, json, re, sys, types; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/../workflow-scan']; import collect, report, readers",
+      "collect.sys.platform, collect.mac, collect.shutil.which = 'win32', dict, lambda c: None",
+      "collect.threats = lambda: {'kev': [], 'github_critical': []}",
+      "collect.cli = lambda *a, **k: types.SimpleNamespace(returncode=0, stderr='', stdout='[]')",
+      "collect.active_repos = lambda *a: ([{'name': 'gone', 'github': None, 'path': sys.argv[2] + '/gone', 'last': 0}], 0, [], set())  # git can't read it",
+      "with contextlib.redirect_stdout(io.StringIO()): collect.main(sys.argv[2])",
+      "d = sys.argv[2]; json.dump({'scope': 'Nothing checked', 'findings': []}, open(d + '/report.json', 'w'))",
+      "readers.cli, readers.time.sleep = lambda *a, **k: None, print",
+      "def scan(output=None):  # a GitHub-only repo's reader on its last try, through readers.wait()",
+      "  readers.read = lambda errors, *a: [{'id': 't1', 'status': 'idle'}] if a[1] == 'list' else {'output': output}",
+      "  if output is not None: open(d + '/slices/slice-01.txt', 'w').write('Repo: acme/x\\nLocal copy: no\\n'); json.dump({'readers': {'01': {'id': 't1', 'tries': 2}}, 'all': ['t1'], 'title': 'Cyber scan'}, open(d + '/readers.json', 'w'))",
+      "  with contextlib.redirect_stdout(io.StringIO()): output is None or readers.wait(d)",
+      "  with contextlib.redirect_stdout(io.StringIO()) as o: report.main(d)",
+      "  return head(open(o.getvalue().split()[1]).read())",
+      "head = lambda h: re.search(r'class=\"count\">(.*?)</span>', h).group(1)",
+      "print(json.dumps([scan(), scan(''), scan('fatal: clone failed | x'), scan('HIGH | app.py:3 | a finding | auth')] + [head(report.render({'checked': c})) for c in ({'computer': True, 'repos': 0}, None)]))",
+    ].join("\n");
+    const args = ["-B", "-c", script, join(import.meta.dirname, "../skills/cyber-scan"), join(dir, "out")];
+    const env = { ...process.env, HOME: dir, ROOM_THREAD_STORAGE: "", BB_THREAD_STORAGE: "" };
+    const out = spawnSync("python3", args, { encoding: "utf8", env });
+    expect(out.status, out.stderr).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual([
+      "Incomplete: nothing checked", // its only local checkout: git couldn't list its files
+      "Incomplete: nothing checked", // its only reader failed
+      "Incomplete: nothing checked", // a clone error is never a read
+      "No serious problems found in what was checked", // its reader read the GitHub-only repo
+      "No serious problems found",
+      "No serious problems found", // no findings.json: as before
+    ]);
+  });
+});
+
+describe("room-cli for Windows loop scripts (#3846)", () => {
+  it("adds ROOM_CLI_CMD, the room-cli.cmd beside ROOM_CLI, only on Windows", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bb-auto-cli-cmd-"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    onTestFinished(async () => {
+      Object.defineProperty(process, "platform", platform);
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const roomCli = join(root, "room-cli");
+    await writeFile(roomCli, "console.log('0.0.0');\n", { mode: 0o755 });
+    await writeFile(`${roomCli}.cmd`, "");
+    vi.stubEnv("ROOM_CLI", roomCli);
+    vi.stubEnv("ROOM_CLI_CMD", undefined);
+    // script-runner keeps the first room-cli it finds for the whole process: a fresh copy finds this one.
+    vi.resetModules();
+    const { executeStoredScript: execute } = await import("./script-runner.js");
+    const run = async (value: NodeJS.Platform) => {
+      Object.defineProperty(process, "platform", { value });
+      return (
+        await execute({
+          pluginDataDir: root,
+          automationId: "auto_cli_cmd",
+          runId: "run_cli_cmd",
+          projectId: "proj_test",
+          scriptSource:
+            "console.log(`${process.env.ROOM_CLI}|${process.env.ROOM_CLI_CMD}`);\n",
+          interpreter: "node",
+          timeoutMs: 5_000,
+          serverUrl: "http://127.0.0.1:38886",
+        })
+      ).output;
+    };
+    expect(await run("win32")).toContain(`${roomCli}|${roomCli}.cmd\n`);
+    expect(await run("linux")).toContain(`${roomCli}|undefined\n`);
+    await rm(`${roomCli}.cmd`);
+    expect(await run("win32")).toContain(`${roomCli}|undefined\n`);
+  });
+});

@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "esModuleInterop": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node", "vitest/globals"],
+    "paths": {
+      "@cloudroom/plugin-sdk": [
+        "../../packages/plugin-sdk/bundled-types/room-plugin-sdk.d.ts"
+      ],
+      "@cloudroom/plugin-sdk/app": [
+        "../../packages/plugin-sdk/bundled-types/room-plugin-sdk-app.d.ts"
+      ],
+      "sonner": ["../../packages/shared-ui/src/lib/sonner.tsx"],
+      "@/*": ["./*"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "app.tsx",
+    "detail-view.tsx",
+    "lib"
+  ]
+}

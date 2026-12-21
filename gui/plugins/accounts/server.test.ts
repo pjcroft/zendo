@@ -1,0 +1,1509 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  createFakePluginHost,
+  makeThreadResponse,
+  makeTurnFailedEvent,
+} from "@cloudroom/plugin-sdk/testing";
+import plugin from "./server.js";
+import { AntigravityLogin, readAgyLogin } from "./src/antigravity.js";
+
+const dirs: string[] = [];
+afterEach(() =>
+  Promise.all(
+    dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
+  ),
+);
+
+const account = (id: string) => ({
+  id,
+  provider: "claude-code" as const,
+  email: `${id}@example.com`,
+  plan: null,
+  accountKey: null,
+  createdAt: 0,
+});
+
+// A turn starts on account A, the user picks B, then the turn's rate limit lands (#1151). Host "h" is this computer.
+it.each([
+  {
+    name: "Local turn that ran on A",
+    target: "local",
+    ranOnA: true,
+    limited: ["claude-code:a"],
+  },
+  {
+    name: "Local turn on A that a message joined after the switch (#1300)",
+    target: "joined",
+    ranOnA: true,
+    limited: ["claude-code:a"],
+  },
+  {
+    name: "Local turn this plugin never saw start",
+    target: "local",
+    ranOnA: false,
+    limited: [],
+  },
+  {
+    name: "Cloud turn, which uses the selected account",
+    target: "cloud",
+    ranOnA: false,
+    limited: ["claude-code:b"],
+  },
+  {
+    name: "Cloud turn started on A before the switch to B",
+    target: "started-cloud",
+    ranOnA: false,
+    limited: ["claude-code:a"],
+  },
+  {
+    name: "turn on another machine with no saved token, which runs on its own login (#531)",
+    target: "machine-own",
+    ranOnA: true,
+    limited: [],
+  },
+  {
+    name: "turn on another machine with a profile account that gets A's saved one-year token",
+    target: "machine",
+    ranOnA: true,
+    limited: ["claude-code:a"],
+  },
+  {
+    name: "turn on another machine that got A's one-year token",
+    target: "machine-token",
+    ranOnA: true,
+    limited: ["claude-code:a"],
+  },
+  {
+    name: "machine thread moved to Cloud, as before #531",
+    target: "machine-cloud",
+    ranOnA: true,
+    limited: ["claude-code:a"],
+  },
+] as const)("a rate limit on a $name", async ({ target, ranOnA, limited }) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  let status: "idle" | "active" = "idle";
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: {
+      threads: {
+        get: async ({ threadId }: { threadId: string }) =>
+          makeThreadResponse({
+            id: threadId,
+            providerId: "claude-code",
+            executionTarget: target.endsWith("cloud") ? "cloud" : "local",
+            status,
+          }),
+      },
+    },
+  });
+  await fs.writeFile(path.join(dataDir, "host-id"), "h\n");
+  // A has a saved one-year token except in the machine-own row; profile rows also have a local folder.
+  const secrets = path.join(dataDir, "plugins", "accounts", "secrets");
+  await fs.mkdir(secrets, { recursive: true });
+  if (target !== "machine-own")
+    await fs.writeFile(
+      path.join(secrets, "a.json"),
+      JSON.stringify({ accessToken: "t", refreshToken: "", expiresAt: null }),
+    );
+  const profile = ["machine", "machine-own", "machine-cloud"].includes(target) ? "pa" : null;
+  await bb.storage.kv.set("accounts:v1", [
+    { ...account("a"), profile },
+    account("b"),
+  ]);
+  await bb.storage.kv.set("order:v1", { "claude-code": ["a", "b"] });
+  await plugin(bb);
+  if (target === "started-cloud") {
+    await harness.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "t", providerId: "claude-code", executionTarget: "cloud" }),
+    });
+  }
+  if (ranOnA)
+    await harness.resolveProviderEnv("claude-code", {
+      threadId: "t",
+      projectId: "p",
+      hostId: target.startsWith("machine") ? "m" : "h",
+    });
+  status = "active";
+  await harness.callRpc("accounts.use", { provider: "claude-code", id: "b" });
+  // A message joining the running turn asks for the env again; the turn stays on A.
+  if (target === "joined")
+    await harness.resolveProviderEnv("claude-code", {
+      threadId: "t",
+      projectId: "p",
+      hostId: "h",
+    });
+  await harness.emitThreadEvent(
+    "turn.failed",
+    makeTurnFailedEvent({
+      threadId: "t",
+      errorInfo: {
+        category: "rate-limit",
+        providerCode: null,
+        httpStatusCode: 429,
+      },
+    }),
+  );
+  expect(Object.keys((await bb.storage.kv.get("limits:v1")) ?? {})).toEqual(
+    limited,
+  );
+});
+
+it(
+  "Antigravity rejects a malformed token file with many braces without hanging",
+  { timeout: 1_000 },
+  () => {
+    expect(() => readAgyLogin("}".repeat(1_000_000))).toThrow(
+      "saved Antigravity login can't be read",
+    );
+  },
+);
+
+// If agy's Keychain fallback or an SSH login overwrites ~/.gemini/antigravity-cli/antigravity-oauth-token while an
+// added account is active, Cloudroom backs it up, places the selected account back, and restores the backup on This Mac.
+it("Antigravity self-heals when a foreign token overwrites the shared file and restores it on This Mac", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  try {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": {
+              status: "ok",
+              accountEmail: "mac@example.com",
+              planLabel: null,
+              windows: [],
+            },
+          }),
+        },
+        threads: {
+          get: async ({ threadId }: { threadId: string }) =>
+            makeThreadResponse({
+              id: threadId,
+              providerId: "acp-antigravity",
+              executionTarget: "local",
+            }),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    const login = (grant: string, email: string) =>
+      JSON.stringify({
+        token: { access_token: "fake", refresh_token: grant },
+        id_token_email: email,
+      });
+    const file = (home: string) =>
+      path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    const added = file(
+      path.join(dataDir, "plugins", "accounts", "antigravity", "b"),
+    );
+    await fs.mkdir(path.dirname(added), { recursive: true });
+    await fs.writeFile(added, login("grant-b", "b@example.com"));
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("b"), provider: "acp-antigravity", email: "b@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["local", "b"],
+    });
+    await plugin(bb);
+    const turn = (threadId: string) =>
+      harness.resolveProviderEnv("acp-antigravity", {
+        threadId,
+        projectId: "p",
+        hostId: "h",
+      });
+    await harness.callRpc("accounts.use", {
+      provider: "acp-antigravity",
+      id: "b",
+    });
+    // agy rewrites in place, so two refreshes at once can leave a longer login's tail after this one (#3996): still
+    // ours, so cut clean for agy and never backed up as another login (the restore below gets This Mac's).
+    await fs.appendFile(file(dataDir), 'ken_email":"b@example.com"}');
+    await turn("after-tail");
+    expect(await fs.readFile(file(dataDir), "utf8")).toBe(
+      login("grant-b", "b@example.com"),
+    );
+    // Simulate agy falling back from Keychain and overwriting the shared file with This Mac's token.
+    await fs.writeFile(file(dataDir), login("grant-mac", "mac@example.com"));
+    const env = await turn("after-clobber");
+    expect(env).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", value: "true" }),
+        expect.objectContaining({ name: "CLOUDROOM_ANTIGRAVITY_ACCOUNT", value: "b" }),
+      ]),
+    );
+    expect(JSON.parse(await fs.readFile(file(dataDir), "utf8"))).toMatchObject({
+      token: { refresh_token: "grant-b" },
+    });
+    // A second unrecognized overwrite must not clobber the first saved backup.
+    await fs.writeFile(file(dataDir), login("grant-second-unknown", "other@example.com"));
+    await turn("after-second-clobber");
+    // Returning to This Mac restores the original backed-up token file instead of deleting it.
+    await harness.callRpc("accounts.use", {
+      provider: "acp-antigravity",
+      id: "local",
+    });
+    expect(JSON.parse(await fs.readFile(file(dataDir), "utf8"))).toMatchObject({
+      token: { refresh_token: "grant-mac" },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+// If the selected added account's own saved login is missing or corrupt, never silently fall back to This Mac.
+it("Antigravity fails closed with ProviderLoginError when the selected account login is broken", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  try {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": { status: "unauthenticated" },
+          }),
+        },
+        threads: {
+          get: async ({ threadId }: { threadId: string }) =>
+            makeThreadResponse({
+              id: threadId,
+              providerId: "acp-antigravity",
+              executionTarget: "local",
+            }),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("b"), provider: "acp-antigravity", email: "b@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["b", "local"],
+    });
+    await plugin(bb);
+    let thrown: unknown;
+    try {
+      await harness.resolveProviderEnv("acp-antigravity", {
+        threadId: "t1",
+        projectId: "p",
+        hostId: "h",
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).name).toBe("ProviderLoginError");
+    expect((thrown as Error).message).toContain("b@example.com");
+    expect((thrown as Error).message).toContain("login can't be read");
+    const listed = (await harness.callRpc("accounts.list", {
+      provider: "acp-antigravity",
+    })) as Array<{ id: string; error: string | null }>;
+    expect(listed.find((entry) => entry.id === "b")?.error).toBeTruthy();
+    // A tail a longer login left after this one (agy rewrites in place) is cut off, in the account's own file too.
+    // A login that really is broken still says so plainly, never a JSON.parse position (#3996).
+    const turn = (threadId: string) =>
+      harness.resolveProviderEnv("acp-antigravity", {
+        threadId,
+        projectId: "p",
+        hostId: "h",
+      });
+    const token = ".gemini/antigravity-cli/antigravity-oauth-token";
+    const own = path.join(dataDir, "plugins/accounts/antigravity/b", token);
+    const login = JSON.stringify({
+      token: { access_token: "fake", refresh_token: "grant-b" },
+    });
+    await fs.mkdir(path.dirname(own), { recursive: true });
+    await fs.writeFile(own, `${login}ant-b"}}`);
+    await turn("t2");
+    expect(await fs.readFile(own, "utf8")).toBe(login);
+    expect(await fs.readFile(path.join(dataDir, token), "utf8")).toBe(login);
+    await fs.writeFile(own, login.slice(0, 30));
+    await expect(turn("t3")).rejects.toThrow("login can't be read");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+// Reload reads the added Antigravity account in use again, keeping a quota agy prints after the email and buckets
+// under agy's own names. An account agy reports no limits for says so, even when not in use (#3647). The fake agy runs
+// the session's statusLine hook as agy does, with the quota in the account's HOME.
+it("Antigravity Reload reads the added account in use again, and every account shows a late quota or why it has none", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  const bin = path.join(dataDir, "bin");
+  const home = path.join(dataDir, "plugins", "accounts", "antigravity", "b");
+  await fs.mkdir(bin);
+  await fs.writeFile(
+    path.join(bin, "agy"),
+    [
+      "#!/usr/bin/env python3",
+      "import json, os, subprocess, sys, time",
+      'hook = json.loads(sys.argv[2])["statusLine"]["command"]',
+      'quota = os.path.join(os.environ["HOME"], "quota.json")',
+      "def say(status):",
+      '    subprocess.run(["/bin/sh", "-c", hook], input=json.dumps(status).encode())',
+      '    print("ok", flush=True)',
+      'say({"email": "b@example.com"})',
+      "if not os.path.exists(quota):",
+      "    time.sleep(0.5)",
+      "    sys.exit()",
+      "time.sleep(2.5)",
+      'say({"email": "b@example.com", "quota": json.load(open(quota))})',
+      "time.sleep(30)",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const left = (fraction: number) =>
+    fs.writeFile(
+      path.join(home, "quota.json"),
+      JSON.stringify({ "gemini-3-pro": { remaining_fraction: fraction } }),
+    );
+  vi.stubEnv("HOME", dataDir);
+  vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+  try {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": { status: "unauthenticated" },
+          }),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    const login = path.join(
+      home,
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await fs.mkdir(path.dirname(login), { recursive: true });
+    await fs.writeFile(
+      login,
+      JSON.stringify({
+        token: { access_token: "fake", refresh_token: "grant-b" },
+      }),
+    );
+    await left(0.75);
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("b"), provider: "acp-antigravity", email: "b@example.com" },
+      { ...account("c"), provider: "acp-antigravity", email: "c@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["b", "c", "local"],
+    });
+    await plugin(bb);
+    const reload = async () =>
+      (await harness.callRpc("accounts.list", {
+        provider: "acp-antigravity",
+        refresh: true,
+      })) as Array<{ id: string; error: string | null; windows: unknown[] }>;
+    expect(
+      (await reload()).find((entry) => entry.id === "b")?.windows,
+    ).toMatchObject([{ label: "gemini-3-pro", usedPercent: 25 }]);
+    await left(0.5);
+    expect(await reload()).toMatchObject([
+      {
+        id: "b",
+        error: null,
+        windows: [{ label: "gemini-3-pro", usedPercent: 50 }],
+      },
+      {
+        id: "c",
+        error:
+          "Antigravity didn't report this account's limits. Reload to try again.",
+        windows: [],
+      },
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 20_000);
+
+// Picking an added Antigravity account syncs its OAuth login to Cloud and reports failures when cloud: true.
+it("Antigravity accounts.use syncs the selected account to Cloud", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  try {
+    const synced: Array<{ oauth: Record<string, unknown> }> = [];
+    let failCloud = false;
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({}),
+        },
+        cloudroom: {
+          antigravityAccount: async (input: { oauth: Record<string, unknown> }) => {
+            if (failCloud) throw new Error("cloud down");
+            synced.push(input);
+            return { connected: true, email: "b@example.com", catalog: "gemini-4-neon\tGemini\thigh\thigh" };
+          },
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    const file = (home: string) =>
+      path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    const login = (grant: string, email: string) =>
+      JSON.stringify({
+        token: { access_token: "fresh-access", refresh_token: grant },
+        id_token_email: email,
+      });
+    for (const id of ["b", "c"]) {
+      const target = file(path.join(dataDir, "plugins", "accounts", "antigravity", id));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, login(`grant-${id}`, `${id}@example.com`));
+    }
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("b"), provider: "acp-antigravity", email: "b@example.com" },
+      { ...account("c"), provider: "acp-antigravity", email: "c@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["local", "b", "c"],
+    });
+    await plugin(bb);
+    await harness.callRpc("accounts.use", {
+      provider: "acp-antigravity",
+      id: "b",
+      cloud: true,
+    });
+    expect(synced).toHaveLength(1);
+    expect(synced[0]?.oauth).toMatchObject({
+      token: { refresh_token: "grant-b" },
+      id_token_email: "b@example.com",
+    });
+    expect(await bb.storage.kv.get("antigravity-cloud:v1")).toBe("b");
+
+    failCloud = true;
+    await expect(
+      harness.callRpc("accounts.use", {
+        provider: "acp-antigravity",
+        id: "c",
+        cloud: true,
+      }),
+    ).rejects.toThrow("Cloud didn't switch accounts: cloud down");
+
+    // Removing c succeeds while b is still in Cloud; removing b (now the last added account in Cloud) is blocked.
+    await harness.callRpc("accounts.remove", { provider: "acp-antigravity", id: "c" });
+    await expect(
+      harness.callRpc("accounts.remove", { provider: "acp-antigravity", id: "b" }),
+    ).rejects.toThrow("Cloud still runs on this account");
+
+    // Disconnect clears Antigravity's Cloud tracking state too.
+    await harness.callRpc("accounts.clear", { provider: "acp-antigravity" });
+    expect(await bb.storage.kv.get("antigravity-cloud:v1")).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+// This computer's Antigravity login, also added as an account in another case, shows once (#3707): the copy takes over
+// from This Mac in use (not the next account), Cloud follows it, and removing it brings This Mac back.
+it("Antigravity hides This Mac while an added account has its email, and shows it again once that account is removed", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  try {
+    const retried: string[] = [];
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": {
+              status: "ok",
+              accountEmail: "Mac@Example.com",
+              planLabel: null,
+              windows: [],
+            },
+          }),
+        },
+        cloudroom: { antigravityAccount: async () => ({ connected: true }) },
+        threads: {
+          retry: async ({ threadId }: { threadId: string }) =>
+            void retried.push(threadId),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    // The same login takes over, so a thread limited on This Mac doesn't continue on it.
+    await bb.storage.kv.set("limited-threads:v1", {
+      t: { provider: "acp-antigravity", account: "local" },
+    });
+    const login = path.join(dataDir, "plugins", "accounts", "antigravity", "b");
+    await fs.mkdir(path.join(login, ".gemini", "antigravity-cli"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(login, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+      JSON.stringify({
+        token: { access_token: "a", refresh_token: "grant-b" },
+      }),
+    );
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("c"), provider: "acp-antigravity", email: "c@example.com" },
+      {
+        ...account("b"),
+        provider: "acp-antigravity",
+        email: "mac@example.com",
+        createdAt: 1,
+      },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["local", "c", "b"],
+    });
+    await plugin(bb);
+    const list = () =>
+      harness.callRpc("accounts.list", { provider: "acp-antigravity" });
+    expect(await list()).toMatchObject([
+      { id: "c", inUse: false },
+      { id: "b", inUse: true },
+    ]);
+    await vi.waitFor(async () =>
+      expect(await bb.storage.kv.get("antigravity-cloud:v1")).toBe("b"),
+    );
+    // This Mac, hidden, can't be approved for Cloud first: its copy still goes, and This Mac asks for that approval.
+    for (const id of ["c", "b"])
+      await harness.callRpc("accounts.remove", {
+        provider: "acp-antigravity",
+        id,
+      });
+    expect(await list()).toMatchObject([
+      { id: "local", inUse: true, needsSignIn: true },
+    ]);
+    expect(retried).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+// Adding this computer's own Antigravity login while This Mac is in use keeps the selection on the copy, not the next
+// account; the same email in another case is refused (#3707). Each fake sign-in's id is its email.
+it("Antigravity adding This Mac's own login moves the selection to the copy", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  const emails = ["mac@example.com", "MAC@example.com"];
+  vi.spyOn(AntigravityLogin.prototype, "start").mockImplementation(
+    async () => ({ sessionId: emails.shift()!, authorizeUrl: "" }),
+  );
+  vi.spyOn(AntigravityLogin.prototype, "complete").mockImplementation(
+    async (email) => ({
+      home: "",
+      login: JSON.stringify({
+        token: { access_token: "a", refresh_token: email },
+        id_token_email: email,
+      }),
+    }),
+  );
+  try {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": {
+              status: "ok",
+              accountEmail: "Mac@Example.com",
+              planLabel: null,
+              windows: [],
+            },
+          }),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("c"), provider: "acp-antigravity", email: "c@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["local", "c"],
+    });
+    await plugin(bb);
+    const list = () =>
+      harness.callRpc("accounts.list", { provider: "acp-antigravity" });
+    const add = async () => {
+      const { sessionId } = (await harness.callRpc(
+        "antigravity.start",
+        null,
+      )) as {
+        sessionId: string;
+      };
+      await harness.callRpc("antigravity.complete", { sessionId, code: "c" });
+    };
+    expect(await list()).toMatchObject([
+      { id: "local", inUse: true },
+      { id: "c", inUse: false },
+    ]);
+    await add();
+    expect(await list()).toMatchObject([
+      { id: "c", inUse: false },
+      { email: "mac@example.com", inUse: true },
+    ]);
+    await expect(add()).rejects.toThrow("MAC@example.com is already added.");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+});
+
+// Without a Keychain, agy's status names whichever login sits in the shared file, so once an added account is placed
+// there it names that account. This Mac's own login (backed up) is still another one and stays selectable (#3707).
+it("Antigravity keeps This Mac while a file-backed status names the added account placed in its file", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("HOME", dataDir);
+  const file = (home: string) =>
+    path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  const login = (email: string) =>
+    JSON.stringify({
+      token: { access_token: "a", refresh_token: `grant-${email}` },
+      id_token_email: email,
+    });
+  try {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        system: {
+          usageLimits: async () => ({
+            "acp-antigravity": {
+              status: "ok",
+              accountEmail: JSON.parse(await fs.readFile(file(dataDir), "utf8"))
+                .id_token_email,
+              planLabel: null,
+              windows: [],
+            },
+          }),
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    const added = file(
+      path.join(dataDir, "plugins", "accounts", "antigravity", "c"),
+    );
+    await fs.mkdir(path.dirname(added), { recursive: true });
+    await fs.writeFile(added, login("c@example.com"));
+    await fs.mkdir(path.dirname(file(dataDir)), { recursive: true });
+    await fs.writeFile(file(dataDir), login("mac@example.com"));
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("c"), provider: "acp-antigravity", email: "c@example.com" },
+    ]);
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": ["local"],
+      "acp-antigravity": ["local", "c"],
+    });
+    await plugin(bb);
+    const use = (id: string) =>
+      harness.callRpc("accounts.use", { provider: "acp-antigravity", id });
+    await use("c");
+    expect(
+      await harness.callRpc("accounts.list", { provider: "acp-antigravity" }),
+    ).toMatchObject([
+      { id: "c", inUse: true },
+      { id: "local", inUse: false },
+    ]);
+    await use("local");
+    expect(JSON.parse(await fs.readFile(file(dataDir), "utf8"))).toMatchObject({
+      id_token_email: "mac@example.com",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+// Each Keychain call takes 2 s: the MCP sign-in copy makes up to 4, past the env's 5 s deadline.
+it(
+  "a slow Keychain never holds up the account's CLAUDE_CONFIG_DIR",
+  { timeout: 15_000 },
+  async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+    dirs.push(dataDir);
+    const bin = path.join(dataDir, "bin");
+    const keychain = path.join(dataDir, "keychain");
+    await fs.mkdir(bin);
+    await fs.mkdir(keychain);
+    await fs.writeFile(
+      path.join(bin, "security"),
+      `#!/bin/sh
+sleep 2
+[ "$1" = find-generic-password ] || { cat >/dev/null; exit 0; }
+while [ $# -gt 0 ]; do [ "$1" = -s ] && s="$2"; shift; done
+[ -f "${keychain}/$s" ] && cat "${keychain}/$s" || exit 44
+`,
+      { mode: 0o755 },
+    );
+    const fakeToken = {
+      accessToken: "fake",
+      expiresAt: Date.now() + 3_600_000,
+    };
+    await fs.writeFile(
+      path.join(keychain, "Claude Code-credentials"),
+      Buffer.from(JSON.stringify({ mcpOAuth: { linear: fakeToken } })).toString(
+        "hex",
+      ),
+    );
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "");
+    vi.stubEnv("HOME", dataDir);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
+    try {
+      const { bb, harness } = createFakePluginHost({
+        pluginId: "accounts",
+        dataDir,
+      });
+      await fs.writeFile(path.join(dataDir, "host-id"), "h");
+      await bb.storage.kv.set("accounts:v1", [
+        { ...account("a"), profile: "pa" },
+      ]);
+      await bb.storage.kv.set("order:v1", { "claude-code": ["a"] });
+      await plugin(bb);
+      const started = Date.now();
+      const env = await harness.resolveProviderEnv("claude-code", {
+        threadId: "t",
+        projectId: "p",
+        hostId: "h",
+      });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(
+        env.find((entry) => entry.name === "CLAUDE_CONFIG_DIR")?.value,
+      ).toBe(path.join(dataDir, "plugins", "accounts", "profiles", "pa"));
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+// This computer is the server's host-id file, never the only connected host: until it reads, another machine gets
+// no folder that exists only here; a failed read keeps a known id; a one-year token never waits for it (#2758).
+it("an SSH host keeps its own login while this computer is unknown", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  // The server's fallback would name the only connected host, the SSH one.
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: { system: { config: async () => ({ primaryHostId: "m" }) as never } },
+  });
+  const secrets = path.join(dataDir, "plugins", "accounts", "secrets");
+  await fs.mkdir(secrets, { recursive: true });
+  await fs.writeFile(
+    path.join(secrets, "b.json"),
+    JSON.stringify({ accessToken: "fake", refreshToken: "", expiresAt: null }),
+  );
+  await bb.storage.kv.set("accounts:v1", [
+    { ...account("a"), profile: "pa" },
+    account("b"),
+  ]);
+  await bb.storage.kv.set("order:v1", { "claude-code": ["a", "b"] });
+  await plugin(bb);
+  // Reads of host-id wait for the test while any are queued; otherwise the real file (never written) is missing.
+  const pending: ((id: string | Error) => void)[] = [];
+  const queued: Promise<string>[] = [];
+  let hostIdReads = 0;
+  const readFile = fs.readFile;
+  vi.spyOn(fs, "readFile").mockImplementation(((file: string, ...rest: []) => {
+    if (!String(file).endsWith("host-id")) return readFile(file, ...rest);
+    hostIdReads++;
+    return queued.shift() ?? readFile(file, ...rest);
+  }) as typeof fs.readFile);
+  const queueRead = () =>
+    queued.push(
+      new Promise<string>((resolve, reject) =>
+        pending.push((id) => (typeof id === "string" ? resolve(id) : reject(id))),
+      ),
+    );
+  const env = async (hostId: string, name: string) =>
+    (await harness.resolveProviderEnv("claude-code", { projectId: "p", hostId }))
+      .some((entry) => entry.name === name && entry.value !== "");
+  const folder = (hostId: string) => env(hostId, "CLAUDE_CONFIG_DIR");
+  expect(await folder("m")).toBe(false);
+  expect(await folder("h")).toBe(false);
+  // A failed read that started first lands right after a read that found this computer.
+  queueRead();
+  queueRead();
+  const turns = [folder("h"), folder("h")];
+  await vi.waitFor(() => expect(queued).toHaveLength(0));
+  pending[1]!("h");
+  pending[0]!(new Error("EIO"));
+  await Promise.all(turns);
+  expect(await folder("m")).toBe(false);
+  expect(await folder("h")).toBe(true);
+  // A one-year token never waits for host-id.
+  await harness.callRpc("accounts.use", { provider: "claude-code", id: "b" });
+  const reads = hostIdReads;
+  expect(await env("m", "CLAUDE_CODE_OAUTH_TOKEN")).toBe(true);
+  expect(hostIdReads).toBe(reads);
+  vi.restoreAllMocks();
+});
+
+// Usage lived only in memory, so a restart emptied every account that isn't in use: those are not checked again.
+it("accounts not in use keep their usage bars and reset times across a restart", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+  });
+  const home = path.join(dataDir, "plugins", "accounts");
+  await fs.mkdir(path.join(home, "secrets"), { recursive: true });
+  for (const id of ["a", "b", "c", "d"])
+    await fs.writeFile(
+      path.join(home, "secrets", `${id}.json`),
+      JSON.stringify({ accessToken: id, refreshToken: "", expiresAt: null }),
+    );
+  // D has a full login, so its usage is read without a reply.
+  await fs.mkdir(path.join(home, "profiles", "pd"), { recursive: true });
+  await fs.writeFile(
+    path.join(home, "profiles", "pd", ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "d-full" } }),
+  );
+  await bb.storage.kv.set("accounts:v1", [
+    account("a"),
+    account("b"),
+    account("c"),
+    { ...account("d"), profile: "pd" },
+  ]);
+  await bb.storage.kv.set("order:v1", {
+    "claude-code": ["a", "b", "c", "d"],
+  });
+  // C was last read before its weekly limit reset.
+  await bb.storage.kv.set("usage:v1", {
+    c: [{ label: "Weekly limit", usedPercent: 90, resetsAt: Date.now() - 1 }],
+  });
+  const reset = Math.floor(Date.now() / 1_000) + 2 * 86_400;
+  const weekly = (
+    usedPercent: number,
+    resetsAt: number | null = reset * 1_000,
+  ) => [{ label: "Weekly limit", usedPercent, resetsAt }];
+  const fullWeekly = (percent: number) => [
+    { label: "Five-hour limit", usedPercent: 0, resetsAt: null }, ...weekly(percent),
+  ];
+  const asked: string[] = [];
+  let online = true;
+  let full = 40;
+  // While set, D's read waits for it.
+  let hold: Promise<void> | null = null;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/api/oauth/profile"))
+      return new Response(null, { status: 503 });
+    const token = new Headers(init.headers).get("authorization")!.slice(7);
+    asked.push(token);
+    if (token === "d-full") await hold;
+    if (!online) throw new Error("offline");
+    if (url.endsWith("/api/oauth/usage"))
+      return Response.json({
+        seven_day: {
+          utilization: full,
+          resets_at: new Date(reset * 1_000).toISOString(),
+        },
+      });
+    return new Response("{}", {
+      headers: {
+        "anthropic-ratelimit-unified-7d-utilization":
+          token === "a" ? "0.2" : "0.75",
+        "anthropic-ratelimit-unified-7d-reset": String(reset),
+      },
+    });
+  });
+  const rows = async (host: typeof harness) =>
+    Object.fromEntries(
+      (
+        (await host.callRpc("accounts.list", { provider: "claude-code" })) as {
+          id: string;
+          windows: unknown;
+          error: string | null;
+        }[]
+      ).map((row) => [row.id, row.error ?? row.windows]),
+    );
+  // When each of D's bars was last confirmed by a read.
+  const checked = async (host: typeof harness) =>
+    (
+      (await host.callRpc("accounts.list", { provider: "claude-code" })) as {
+        id: string;
+        windows: { checkedAt?: number | null }[];
+      }[]
+    )
+      .find((row) => row.id === "d")!
+      .windows.map((window) => window.checkedAt);
+  try {
+    await plugin(bb);
+    // B had nothing saved, so one reply fills its row. C's saved bar and D's full login need none.
+    await vi.waitFor(async () =>
+      expect(await rows(harness)).toMatchObject({
+        a: weekly(20),
+        b: weekly(75),
+        c: weekly(0, null),
+        d: fullWeekly(40),
+      }),
+    );
+    expect(asked.sort()).toEqual(["a", "b", "d-full"]);
+
+    // A restart while D's read is still waiting: the old run's read ends quietly, the new run's lands.
+    asked.length = 0;
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    let next = await harness.lifecycle.reload(plugin);
+    await vi.waitFor(() => expect(asked).toContain("d-full"));
+    next = await next.harness.lifecycle.reload(plugin);
+    full = 55;
+    release();
+    await vi.waitFor(async () =>
+      expect(await rows(next.harness)).toMatchObject({ d: fullWeekly(55) }),
+    );
+    const lastRead = await checked(next.harness);
+    expect(lastRead.every((at) => at! > Date.now() - 60_000)).toBe(true);
+
+    // Offline after a restart: every saved bar stays, and D shows no error.
+    asked.length = 0;
+    hold = null;
+    online = false;
+    next = await next.harness.lifecycle.reload(plugin);
+    await vi.waitFor(() => expect(asked.sort()).toEqual(["a", "d-full"]));
+    expect(await rows(next.harness)).toMatchObject({
+      b: weekly(75),
+      c: weekly(0, null),
+      d: fullWeekly(55),
+    });
+    // D's full login ended and Claude Code can't renew it (#1979): Sign in again, even after a restart.
+    await fs.writeFile(
+      path.join(home, "profiles", "pd", ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "d-full",
+          refreshToken: "r",
+          expiresAt: 1,
+          refreshTokenExpiresAt: 1,
+        },
+      }),
+    );
+    next = await next.harness.lifecycle.reload(plugin);
+    await vi.waitFor(async () =>
+      expect((await rows(next.harness)).d).toMatch(/Sign in again/),
+    );
+    // Its bars can't be read now: they keep the last read's time, so the page greys them once it's old.
+    expect(await checked(next.harness)).toEqual(lastRead);
+    // Removing an account drops its saved bars.
+    await next.harness.callRpc("accounts.remove", {
+      provider: "claude-code",
+      id: "b",
+    });
+    expect(
+      Object.keys((await next.bb.storage.kv.get("usage:v1")) ?? {}).sort(),
+    ).toEqual(["a", "c", "d"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["added", "local"])("reconciles %s Claude warnings on Reload", async (login) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "claude-recovery-"));
+  dirs.push(dataDir);
+  const home = path.join(dataDir, "plugins/accounts");
+  const profile = path.join(home, "profiles/added");
+  await fs.mkdir(profile, { recursive: true });
+  await fs.mkdir(path.join(home, "secrets"));
+  await fs.writeFile(
+    path.join(home, "secrets/added.json"),
+    JSON.stringify({ accessToken: "fixture", refreshToken: "", expiresAt: null }),
+  );
+  const native = path.join(dataDir, "native");
+  await fs.mkdir(native);
+  await fs.writeFile(
+    path.join(native, ".claude.json"),
+    JSON.stringify({
+      oauthAccount: { emailAddress: "mac@example.com", organizationUuid: "mac-org" },
+    }),
+  );
+  for (const dir of [native, profile])
+    await fs.writeFile(
+      path.join(dir, ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: { accessToken: path.basename(dir) },
+      }),
+    );
+  vi.stubEnv("CLAUDE_CONFIG_DIR", native);
+  if (process.platform === "darwin") {
+    await fs.writeFile(path.join(dataDir, "security"), "#!/bin/sh\nexit 44\n", { mode: 0o700 });
+    vi.stubEnv("PATH", `${dataDir}:${process.env.PATH}`);
+  }
+  // Plans Cloud was sent.
+  const sent: (string | undefined)[] = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: {
+      threads: {
+        get: async () =>
+          makeThreadResponse({ providerId: "claude-code", executionTarget: "cloud" }),
+      },
+      cloudroom: {
+        claudeAuth: async (input) => {
+          sent.push(input?.plan);
+          return { state: "connected" } as never;
+        },
+      },
+    },
+  });
+  const reset = Date.now() + 3_600_000;
+  const window = (utilization: number) => ({
+    utilization,
+    resets_at: new Date(reset).toISOString(),
+  });
+  const usage: Record<string, unknown> = { five_hour: window(98), seven_day: null };
+  let replyProbes = 0;
+  let offline = false;
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("/api/oauth/profile"))
+      return Response.json({
+        organization: {
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_5x",
+        },
+      });
+    if (!url.endsWith("/api/oauth/usage")) {
+      replyProbes++;
+      throw new Error("unexpected inference request");
+    }
+    return offline ? new Response(null, { status: 503 }) : Response.json(usage);
+  });
+  const current = async (refresh = false) => {
+    const rows = (await harness.callRpc("accounts.list", {
+      provider: "claude-code",
+      refresh,
+    })) as Array<{
+      id: string;
+      limitedUntil: number | null;
+      windows: { label: string; usedPercent: number }[];
+    }>;
+    return rows.find((row) => row.id === login)!;
+  };
+  const block = async (key: string) => {
+    const { errors } = await harness.emitThreadEvent(
+      "turn.failed",
+      makeTurnFailedEvent({
+        threadId: "t",
+        errorInfo: { category: "rate-limit", providerCode: null, httpStatusCode: 429 },
+        rateLimits: {
+          providerId: "claude-code",
+          kind: "subscription-window",
+          status: "blocked",
+          windows: [{ providerKey: key, label: null, status: "blocked", resetsAtMs: reset }],
+          reachedReason: key,
+          overageStatus: null,
+          overageReason: null,
+        },
+      }),
+    );
+    expect(errors).toEqual([]);
+    expect((await current(true)).limitedUntil).toBe(reset);
+  };
+  try {
+    await bb.storage.kv.set("accounts:v1", [
+      { ...account("added"), profile: "added", plan: "pro", tier: "pro" },
+    ]);
+    await bb.storage.kv.set("cloud:v1", "added");
+    await bb.storage.kv.set("order:v1", {
+      "claude-code": login === "local" ? ["local", "added"] : ["added", "local"],
+    });
+    await bb.storage.kv.set("mac-login:v1", true);
+    await plugin(bb);
+    // Saved as Pro, Max on Claude's side: the page and Cloud get Max (#2534).
+    await vi.waitFor(async () => {
+      const rows = (await harness.callRpc("accounts.list", {
+        provider: "claude-code",
+      })) as { id: string; plan: string | null }[];
+      expect(rows.find((row) => row.id === "added")?.plan).toBe("Max");
+      expect(sent).toEqual(login === "added" ? ["max"] : []);
+    });
+    await current(true);
+    await block("five_hour");
+    offline = true;
+    delete usage.five_hour;
+    expect((await current(true)).limitedUntil).toBe(reset);
+    offline = false;
+    expect(await current(true)).toMatchObject({
+      limitedUntil: null,
+      windows: [
+        { label: "Five-hour limit", usedPercent: 0 },
+        { label: "Weekly limit", usedPercent: 0 },
+      ],
+    });
+    expect(replyProbes).toBe(0);
+
+    usage.five_hour = window(98);
+    await block("five_hour");
+    usage.five_hour = {
+      utilization: 98,
+      resets_at: new Date(Date.now() + 5 * 3_600_000 + 5_000).toISOString(),
+    };
+    expect((await current(true)).limitedUntil).toBeNull();
+
+    usage.limits = [
+      {
+        kind: "weekly_scoped",
+        scope: { model: { display_name: "Fable" } },
+        percent: 100,
+        resets_at: new Date(reset).toISOString(),
+      },
+    ];
+    await block("seven_day_fable");
+    delete usage.limits;
+    expect((await current(true)).limitedUntil).toBe(reset);
+    usage.limits = [];
+    const removed = await current(true);
+    expect(removed.limitedUntil).toBeNull();
+    expect(removed.windows.some((w) => w.label.includes("Fable"))).toBe(false);
+
+    usage.seven_day_overage_included = window(100);
+    await block("seven_day_overage_included");
+    usage.extra_usage = { is_enabled: true, used_credits: 1, monthly_limit: 100 };
+    expect((await current(true)).limitedUntil).toBe(reset);
+    usage.seven_day_overage_included = window(10);
+    expect((await current(true)).limitedUntil).toBeNull();
+
+    usage.extra_usage = { is_enabled: true, used_credits: 100, monthly_limit: 100 };
+    await block("overage");
+    usage.extra_usage = { is_enabled: true, used_credits: 100, monthly_limit: 200 };
+    expect((await current(true)).limitedUntil).toBeNull();
+  } finally {
+    await harness.dispose();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
+// A Local thread A's limit stopped never continues on B after the user picks B when B's last read said a Local turn there
+// fails: its key was rejected (401), or its full login can't be renewed. It keeps waiting for the next switch (#2678).
+// A rejected one-year token alone doesn't count when the Local turn runs on a full login Claude Code renews.
+it.each([
+  { b: "rejected", retries: 0 },
+  { b: "login ended", retries: 0 },
+  { b: "rejected, login ended", retries: 0 },
+  { b: "rejected, full login renews", retries: 1 },
+  { b: "fine", retries: 1 },
+])(
+  "a limited thread on a switch to an account that is $b",
+  async ({ b, retries }) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+    dirs.push(dataDir);
+    const retried: unknown[] = [];
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "accounts",
+      dataDir,
+      sdk: {
+        threads: {
+          get: async () => makeThreadResponse({ providerId: "claude-code" }),
+          retry: async (input) => {
+            retried.push(input);
+            return {} as never;
+          },
+        },
+      },
+    });
+    await fs.writeFile(path.join(dataDir, "host-id"), "h\n");
+    const home = path.join(dataDir, "plugins", "accounts");
+    await fs.mkdir(path.join(home, "secrets"), { recursive: true });
+    for (const id of ["a", "b"])
+      await fs.writeFile(
+        path.join(home, "secrets", `${id}.json`),
+        JSON.stringify({ accessToken: id, refreshToken: "", expiresAt: null }),
+      );
+    await fs.mkdir(path.join(home, "profiles", "pb"), { recursive: true });
+    await fs.writeFile(
+      path.join(home, "profiles", "pb", ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "b",
+          refreshToken: "r",
+          expiresAt: 1,
+          refreshTokenExpiresAt: b.endsWith("login ended") ? 1 : null,
+        },
+      }),
+    );
+    await bb.storage.kv.set("accounts:v1", [
+      account("a"),
+      { ...account("b"), profile: b.includes("login") ? "pb" : null },
+    ]);
+    // B is in use first, so its own read runs at start.
+    await bb.storage.kv.set("order:v1", { "claude-code": ["b", "a"] });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+      url.endsWith("/v1/messages") &&
+      new Headers(init.headers).get("authorization") === "Bearer b" &&
+      b.startsWith("rejected")
+        ? new Response(null, { status: 401 })
+        : new Response("{}", {
+            headers: { "anthropic-ratelimit-unified-7d-utilization": "0.1" },
+          }),
+    );
+    try {
+      await plugin(bb);
+      await vi.waitFor(async () => {
+        const rows = (await harness.callRpc("accounts.list", {
+          provider: "claude-code",
+        })) as { id: string; signedOut: boolean; localSignedOut: boolean }[];
+        expect(rows.find((row) => row.id === "b")).toMatchObject({
+          signedOut: b !== "fine",
+          localSignedOut: retries === 0,
+        });
+      });
+      await harness.callRpc("accounts.use", {
+        provider: "claude-code",
+        id: "a",
+      });
+      await harness.resolveProviderEnv("claude-code", {
+        threadId: "t",
+        projectId: "p",
+        hostId: "h",
+      });
+      await harness.emitThreadEvent(
+        "turn.failed",
+        makeTurnFailedEvent({
+          threadId: "t",
+          errorInfo: {
+            category: "rate-limit",
+            providerCode: null,
+            httpStatusCode: 429,
+          },
+        }),
+      );
+      await harness.callRpc("accounts.use", {
+        provider: "claude-code",
+        id: "b",
+      });
+      expect(retried).toHaveLength(retries);
+    } finally {
+      await harness.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+// The usage box hears only its own plugin's signals, so a switch from Settings or a thread's limit card left it on the
+// old account until its next poll (#2261).
+it("a switch tells the usage box to read again", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  const callRpc = vi.fn(async () => null);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: { plugins: { callRpc } },
+  });
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  await bb.storage.kv.set("accounts:v1", [account("a"), account("b")]);
+  await bb.storage.kv.set("order:v1", { "claude-code": ["a", "b"] });
+  try {
+    await plugin(bb);
+    callRpc.mockClear();
+    await harness.callRpc("accounts.use", { provider: "claude-code", id: "b" });
+    expect(callRpc).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: "provider-usage", method: "accountsChanged" }),
+    );
+  } finally {
+    await harness.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+// Unnamed, a Codex usage read answers with the saved account in use, so This Mac's bars name this computer once its
+// host-id is known (#3759).
+it("This Mac's Codex bars read this computer's own login, never the saved account in use", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("CODEX_HOME", dataDir);
+  const email = Buffer.from('{"email":"mac@example.com"}').toString(
+    "base64url",
+  );
+  await fs.writeFile(
+    path.join(dataDir, "auth.json"),
+    JSON.stringify({ tokens: { id_token: `x.${email}.x` } }),
+  );
+  const bars = (usedPercent: number) => [
+    { label: "Weekly limit", usedPercent, resetsAt: null },
+  ];
+  const usageLimits = vi.fn(async (query?: { hostId?: string }) => ({
+    codex: {
+      status: "ok",
+      accountEmail: null,
+      planLabel: null,
+      windows: bars(query?.hostId ? 5 : 80),
+    },
+  }));
+  const work = {
+    id: "w",
+    name: null,
+    email: "w@example.com",
+    plan: "Pro",
+    inUse: true,
+    error: null,
+    credits: null,
+  };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: {
+      system: { usageLimits },
+      cloudroom: {
+        codexAccounts: async () => ({
+          signedIn: true,
+          accounts: [{ ...work, windows: bars(80) }],
+        }),
+      },
+      plugins: { callRpc: async () => null },
+    },
+  });
+  const thisMac = async () =>
+    (
+      (await harness.callRpc("accounts.list", { provider: "codex" })) as {
+        id: string;
+        windows: unknown;
+      }[]
+    ).find((entry) => entry.id === "local")?.windows;
+  try {
+    await plugin(bb);
+    await thisMac();
+    // Every read, before and after the host-id exists, shows in the calls checked below: none is ever unnamed.
+    await fs.writeFile(path.join(dataDir, "host-id"), "h");
+    await thisMac();
+    await vi.waitFor(async () => expect(await thisMac()).toEqual(bars(5)));
+    expect(usageLimits.mock.calls).toEqual([
+      [{ providerId: "codex", hostId: "h" }],
+    ]);
+  } finally {
+    await harness.dispose();
+    vi.unstubAllEnvs();
+  }
+});
+
+// Sign in again passes --email (falling back if the CLI rejects it), catches a wrong account right after Step 1
+// before opening Tab 2 (setup-token), and blocks overwriting a revoked legacy account that lacks a saved org.
+it("Claude Sign in again stops after Step 1 on wrong account, guards revoked legacy rows, and falls back if --email fails", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  const bin = path.join(dataDir, "bin");
+  await fs.mkdir(bin, { recursive: true });
+  const argsLog = path.join(dataDir, "claude-args.log");
+  const rejectEmailFlag = path.join(dataDir, "reject-email");
+  const fakeClaude = path.join(bin, "claude");
+  await fs.writeFile(
+    fakeClaude,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "${argsLog}"
+if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
+  if [ -f "${rejectEmailFlag}" ] && printf '%s' "$*" | grep -q -- '--email'; then
+    echo "error: unknown option '--email'" >&2
+    exit 1
+  fi
+  "$BROWSER" "https://claude.ai/oauth/authorize?code=true&state=test"
+  sleep 0.4
+  echo "Login successful"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  printf '{"loggedIn":true,"email":"wrong@example.com","orgId":"org_wrong","subscriptionType":"max","planTier":"max_20x"}\\n'
+  exit 0
+fi
+if [ "$1" = "setup-token" ]; then
+  "$BROWSER" "https://claude.ai/oauth/authorize?code=true&step=2"
+  exit 0
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+  vi.stubEnv("HOME", dataDir);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dataDir, "native"));
+  const secrets = path.join(dataDir, "plugins", "accounts", "secrets");
+  await fs.mkdir(secrets, { recursive: true });
+  await fs.writeFile(
+    path.join(secrets, "legacy.json"),
+    JSON.stringify({ accessToken: "revoked", refreshToken: "", expiresAt: null }),
+  );
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  const { bb, harness } = createFakePluginHost({ pluginId: "accounts", dataDir });
+  await bb.storage.kv.set("accounts:v1", [
+    { ...account("modern"), email: "right@example.com", org: "org_right", profile: "p1" },
+    { ...account("legacy"), email: "legacy@example.com", org: null, profile: null },
+  ]);
+  await bb.storage.kv.set("order:v1", { "claude-code": ["modern", "legacy"] });
+  try {
+    await plugin(bb);
+    // 1. Modern account: --email passed, wrong account caught immediately after Step 1, setup-token never runs.
+    const modern = (await harness.callRpc("claude.start", { id: "modern" })) as {
+      sessionId: string;
+    };
+    let polled: { status: string; message: string | null; authorizeUrl?: string | null } = {
+      status: "pending",
+      message: null,
+    };
+    await vi.waitFor(async () => {
+      polled = (await harness.callRpc("claude.poll", {
+        sessionId: modern.sessionId,
+      })) as typeof polled;
+      expect(polled.status).toBe("error");
+    });
+    expect(polled.message).toContain("Signed in as wrong@example.com, expected right@example.com.");
+    expect(polled.authorizeUrl).toBeNull();
+    const firstLog = await fs.readFile(argsLog, "utf8");
+    expect(firstLog).toContain("auth login --claudeai --email right@example.com");
+    expect(firstLog).not.toContain("setup-token");
+
+    // 2. Legacy account with no saved org + revoked token + CLI rejecting --email: falls back cleanly AND blocks wrong email.
+    await fs.writeFile(rejectEmailFlag, "1");
+    const legacy = (await harness.callRpc("claude.start", { id: "legacy" })) as {
+      sessionId: string;
+    };
+    await vi.waitFor(async () => {
+      polled = (await harness.callRpc("claude.poll", {
+        sessionId: legacy.sessionId,
+      })) as typeof polled;
+      expect(polled.status).toBe("error");
+    });
+    expect(polled.message).toContain("Signed in as wrong@example.com, expected legacy@example.com.");
+    const fullLog = await fs.readFile(argsLog, "utf8");
+    expect(fullLog).toContain("auth login --claudeai --email legacy@example.com");
+    expect(fullLog).toContain("auth login --claudeai\n");
+    expect(fullLog).not.toContain("setup-token");
+    // Neither account was overwritten.
+    const saved = (await bb.storage.kv.get("accounts:v1")) as { id: string; email: string }[];
+    expect(saved.map((entry) => [entry.id, entry.email])).toEqual([
+      ["modern", "right@example.com"],
+      ["legacy", "legacy@example.com"],
+    ]);
+  } finally {
+    await harness.dispose();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});

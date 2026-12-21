@@ -1,0 +1,26 @@
+{
+  "name": "room-plugin-slack-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "room": ">=0.0",
+    "roomPluginSdk": ">=0.4.3"
+  },
+  "room": {
+    "name": "Slack bot",
+    "description": "Demonstrate a signed webhook bot backed by BB agent threads.",
+    "branding": {
+      "icon": "Zap"
+    },
+    "server": "./server.ts"
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "devDependencies": {
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@types/node": "^22.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}

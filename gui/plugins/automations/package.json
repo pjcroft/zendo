@@ -1,0 +1,63 @@
+{
+  "name": "room-plugin-automations",
+  "version": "0.1.0",
+  "description": "Loops: run agents and scripts on a schedule, locally or in the cloud, and review what they did.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./detail-view": "./detail-view.tsx",
+    "./overview-view": "./overview-view.tsx",
+    "./cloud-view": "./cloud-view.tsx",
+    "./loop-dialog": "./loop-dialog.tsx",
+    "./rpc-types": "./src/rpc-types.ts",
+    "./templates": "./templates.ts"
+  },
+  "engines": {
+    "room": ">=0.0",
+    "roomPluginSdk": ">=0.4.84"
+  },
+  "room": {
+    "name": "Loops",
+    "description": "Run agents and scripts on a schedule, locally or in the cloud, and review what they did.",
+    "branding": {
+      "icon": "Repeat"
+    },
+    "server": "./src/server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "keywords": [
+    "room-plugin"
+  ],
+  "scripts": {
+    "typecheck": "bun check",
+    "test": "vitest run --config vitest.config.ts",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "@cloudroom/process-utils": "workspace:*",
+    "@cloudroom/shared-ui": "workspace:*",
+    "cron-parser": "^5.5.0",
+    "zod": "^4.3.6",
+    "@cloudroom/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@radix-ui/react-dialog": "^1.1.19",
+    "@radix-ui/react-dropdown-menu": "^2.1.20",
+    "@testing-library/react": "^16.3.2",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "13.0.3",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}

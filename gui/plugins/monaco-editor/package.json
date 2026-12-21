@@ -1,0 +1,48 @@
+{
+  "name": "room-plugin-monaco-editor",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Edit text and code files directly inside Cloudroom with Monaco.",
+  "engines": {
+    "room": ">=0.0"
+  },
+  "room": {
+    "name": "File Editor",
+    "description": "Edit files in Cloudroom with the Monaco editor instead of the read-only preview.",
+    "branding": {
+      "icon": "Code"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "keywords": [
+    "cloudroom-plugin",
+    "editor"
+  ],
+  "scripts": {
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "bun check -p tsconfig.json",
+    "build:monaco": "node scripts/stage-assets.mjs",
+    "prepare:bundled": "room-plugin-build prepare-bundled"
+  },
+  "dependencies": {
+    "@cloudroom/shared-ui": "workspace:*",
+    "monaco-editor": "^0.56.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom/plugin-build": "workspace:*",
+    "@cloudroom/plugin-sdk": "workspace:*",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.28.0",
+    "jsdom": "^29.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}
