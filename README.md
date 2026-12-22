@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="assets/zendo-logo.png" width="128" alt="Zendo — a brush-stroke Z in an ensō circle, with a small red seal">
+  <img src="assets/page-banner.jpg" width="100%" alt="Zendo — a brush-stroke Z in an ensō circle. One picker. Many models. One quiet room.">
 </p>
-
-<h1 align="center">Zendo</h1>
 
 <p align="center">
-  My own agent app. Every AI subscription I pay for, in one picker,
-  with threads that follow me between my Macs and a server at home doing the work.
+  <b>My own agent app.</b> Every AI subscription I pay for, in one picker,
+  with threads that follow me between my Macs while a server at home does the work.
 </p>
+
+<p align="center">Free and open source · Apache 2.0</p>
 
 ![A thread in Zendo, in the Gothic theme](assets/zendo-1-thread.png)
 
@@ -30,13 +30,34 @@ different app.
 Zendo is a fork of it rather than a fresh start. The name is mine; a lot of the
 foundation isn't, and the attribution below says so plainly.
 
-## What it does
+## The three things I like most
+
+### Switch models, keep the thread
+
+Start with one model and hand the next step to another, between replies. The conversation comes with you.
+
+![Illustration: one thread handed from Claude to Codex to Antigravity](assets/page-switch.jpg)
+
+### One thread leads, many models work
+
+Ask once. The lead model splits the job, picks who does what, and is woken as each one finishes.
+
+![Illustration: a lead thread splitting a job across four models and combining the results](assets/page-delegate.jpg)
+
+### See where good models disagree
+
+The Oracle convenes a panel that answers blind, then shows every ballot. [More below](#the-oracle).
+
+![Illustration: three models giving three different answers to one question](assets/page-oracle.jpg)
+
+*These three are illustrations from the project page. The screenshots below are the real interface with demo projects.*
+
+## What else it does
 
 - **One picker for every subscription.** Claude Code, Codex, Pi, OpenCode, and
   Antigravity sit side by side, each signed in with the subscription I already
   have, plus local models running on a machine at home. A long mechanical job
-  gets a cheap model; the checking gets a strong one. Switching doesn't mean
-  starting over.
+  gets a cheap model; the checking gets a strong one.
 - **The Oracle.** One button convenes a panel of models on a question. They
   answer blind, in their own threads, and their disagreements are shown rather
   than averaged away. [More below](#the-oracle).
