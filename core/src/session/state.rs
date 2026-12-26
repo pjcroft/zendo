@@ -1761,11 +1761,11 @@ mod tests {
         local.append("new", "receipt", start(json!({"harness":"codex","boundary":{"mode":"project","folders":[]}})), None).unwrap();
         assert_eq!(local.sessions["new"].boundary(), crate::boundary::Boundary::project());
         // The pill wins over the start, on either thread, and survives a reopen.
-        local.append("new", "thread_meta", patch("boundary", json!({"mode":"custom","folders":["/code/grants/nas/work/Acme"]}), 100, "meta_b"), None).unwrap();
+        local.append("new", "thread_meta", patch("boundary", json!({"mode":"custom","folders":["/code/grants/qnap/work/Prima"]}), 100, "meta_b"), None).unwrap();
         local.append("old", "thread_meta", patch("boundary", json!({"mode":"project","folders":[]}), 100, "meta_b"), None).unwrap();
         drop(local);
         let local = Local::open(&dir).unwrap();
-        assert_eq!(local.sessions["new"].boundary().folders, vec![std::path::PathBuf::from("/code/grants/nas/work/Acme")]);
+        assert_eq!(local.sessions["new"].boundary().folders, vec![std::path::PathBuf::from("/code/grants/qnap/work/Prima")]);
         assert_eq!(local.sessions["old"].boundary(), crate::boundary::Boundary::project());
         fs::remove_dir_all(&dir).unwrap();
     }

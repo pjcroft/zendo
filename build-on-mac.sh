@@ -41,7 +41,7 @@ cd "$HOME" 2>/dev/null || cd /
 # and the Core's workspace report doesn't run git at all any more,
 # which closes the deleted-check-copy class for good; a bot can still
 # clone a repository and use git itself, and linked sync still refuses
-# to carry .git. The App sidecar stops as a trial on the server, so the
+# to carry .git. The App sidecar stops as a trial on warroom, so the
 # App entry hides while it's off and an existing app thread opens as an
 # ordinary thread with its record untouched.
 #
@@ -57,7 +57,7 @@ cd "$HOME" 2>/dev/null || cd /
 # so it runs step 4/8 verbatim now, before the live cases, and the
 # proof requires it. Nothing else changed.
 # Build 74 answers one bad evening, 2026-12-20. Paul picked
-# /Volumes/Storage for fileserver's storage and Zendo linked a network
+# /Volumes/Storage for gmtek's storage and Zendo linked a network
 # share as a Mac folder, the thread that landed in the empty project
 # couldn't change its folder, and a brand-new thread's boundary pill
 # never appeared at all. All three are fixed where he met them. The
@@ -78,10 +78,10 @@ cd "$HOME" 2>/dev/null || cd /
 # and a folder change with the sidecar down included, and its proof
 # now requires every case the suite runs.
 # Build 75 is the share Paul actually wanted to pick from, 2026-12-21.
-# The server's own Zendo share is /code itself, but build 74's guard met a
+# Warroom's own Zendo share is /code itself, but build 74's guard met a
 # pick from it with the unknown-share warning and a "Link it anyway"
 # button -- a sync of the server to itself, through his Mac -- and
-# Samba vetoed grants, so the client folders weren't even in the
+# Samba vetoed grants, so the customer folders weren't even in the
 # share to pick. Now the share proves itself by the folders at the top
 # of both sides (the name only picks the candidate, Zendo-1 and the
 # data share included, another box's Zendo still warns), and a proved
@@ -90,11 +90,11 @@ cd "$HOME" 2>/dev/null || cd /
 # in its boundary on either Mac, and a project folder simply selects
 # the project the Core's registry says owns it. /code itself, a whole
 # device of grants, Zendo's own folders and hand-made folders get a
-# plain refusal with nothing to click through. Northwind's adopted
-# /Volumes/Work record can't first-sync a client tree on its own any
+# plain refusal with nothing to click through. Everest's adopted
+# /Volumes/Work record can't first-sync a customer tree on its own any
 # more, and its dead checkout row can be removed once the project
 # lives on the server only. No Core change: a plain start already
-# accepted a boundary, so the server doesn't restart for this build.
+# accepted a boundary, so warroom doesn't restart for this build.
 # Build 76 removes App, at Paul's word on 2026-12-21: "I like that we
 # removed the app function... let's remove that for the next build and
 # let's clean everything up." The trial stop becomes a deletion. The
@@ -108,18 +108,81 @@ cd "$HOME" 2>/dev/null || cd /
 # built are ordinary threads, its placed agents stay as ordinary
 # children under their Lead, and room-cli app-brief tells an old
 # thread's agent plainly that there's no brief to keep. This build
-# does change the Core, so the server gets a new binary and a restart;
+# does change the Core, so warroom gets a new binary and a restart;
 # removing the live sidecar unit, its bind mount, token and state is
 # the server side of the same job, not this script's. The smoke
 # suite proves the absence live -- no capability key, the old routes
 # answering 404, a project deleting without any App service -- and
 # seeds App's old file shapes by hand in a regression, because
 # nothing can make an App thread any more.
+# Build 77 gives Paul the update button he asked for on 2026-12-21:
+# "definitely need an update button or something", "and antigravity".
+# The model picker's popover footer always shows "Refresh model
+# lists"; clicking it makes the Core re-probe every harness
+# (POST /v1/catalog/refresh, forwarded by the app server's
+# /api/v1/cloudroom/warroom/catalog-refresh) and the button area is
+# replaced, popover still open, by one report line per harness:
+# model count and time, Claude's waiting update when there is one,
+# Pi honest that its refreshed catalogue is the whole OpenRouter
+# list while the picker still shows only his ticked models, and
+# Antigravity two-part — CLI checked now, sign-in list from the
+# saved file's date, refreshed only by signing in again. The refresh
+# path bypasses the cloud server's two catalogue caches (the
+# 60-second catalogue cache and the 30-second saved-response
+# reuse), a failed harness keeps its old list, and the picker is
+# never blanked.
+# Build 78 wires the plugin forms in, at Paul's word on 2026-12-21
+# after he hit "The plugin form is unavailable. Cancel to continue."
+# twice in one evening — both times an agent asking for his
+# OpenRouter key. Three renderers were dead, three different ways.
+# The secrets form's slot could be missing from the composer's
+# snapshot (the hub's plugins-changed spam drives reconcile bursts
+# that drop registrations), and the composer treated "not here
+# right now" as permanently unavailable: now a missing slot boots
+# the frontend runtime and re-reconciles behind a loading card, and
+# "unavailable" is only said once the frontends have settled.
+# Ask-user-question shipped disabled by default upstream; Zendo's
+# registry now enables it always, like secrets. And the computer
+# pick — which computer runs a Mac command when two could — had
+# its card in the retired Connect plugin, so every pick dead-ended
+# the same way and Cancel told the agent Paul had declined (six
+# picks died that evening, including the REA-Granola Mac writes).
+# The card now ships in the GUI itself, registered at boot under
+# the same ids. No Core change in this build: the Mac installer is
+# the whole delivery, and warroom's Core is not restarted.
 # Install rules didn't move: collision-proof 76-20261221 names,
 # /Applications/Zendo.app overwritten, the bundle gated before and
 # after with rollback, leftovers cleaned only after verification, and
 # ~/Library/Application Support/War Room never touched.
-BUILD_ID="76-20261221"
+# Build 79 is the widen Paul asked for on 2026-12-22, after a thread
+# in Zendo-landing-page built his Sumi page inside that project and
+# couldn't move it into the Sumi-landing-page project he'd just
+# created: "Permission denied", and the agent guessed its limits had
+# been frozen when the session started and prescribed a new thread.
+# They weren't frozen. The boundary machinery already stored a widen
+# on the thread's record, restarted the agent under the new ruleset
+# before its next turn, and kept an agent from granting itself
+# anything (the route is the desktop's signed click or nothing).
+# What was missing was the project itself, named as a project, in
+# the pill: the browser offered NAS grants and a raw /code listing,
+# where the sibling project sits between the grants tree and the
+# sync sidecars under its folder name. Now the Core's boundary
+# report names the registered project folders (its own registry:
+# direct children of /code, no chats, no grant trees, not the
+# thread's own), and the pill opens its browser on that list — one
+# click adds one, through the same human-click route as always.
+# The smoke suite re-lives the evening as a live case: an agent
+# refused in a sibling project, the report naming that project, one
+# widen through the app's route, the agent writing there on its
+# next turn, and the grant still on the record after the restart.
+# This build DOES change the Core (the report's projects list), so
+# warroom gets a new binary and a restart in Paul's window; the Mac
+# installer alone would leave the pill's list empty against the
+# old Core, which the pill reads as no projects, never as an error.
+# Build 80 gives Paul the skills cheat sheet on the main page: the
+# Skills button opens the live, read-only list from the Core. The
+# picker now keeps harness logos in brand colour even when unselected.
+BUILD_ID="80-20261225"
 TARBALL="${1:-$HOME/Downloads/zendo-build-$BUILD_ID.tar.gz}"
 DEST="$HOME/zendo-build-$BUILD_ID"
 # Remember where this script and the tarball actually are, before any cd,
@@ -131,7 +194,7 @@ OLD_RUNTIMES=""
 # NOT Trash: macOS won't let Terminal read ~/.Trash without Full Disk
 # Access (2026-12-17: "cp: .../.Trash/.../python.tar.gz: Operation not
 # permitted" killed the install). Paul shouldn't have to grant that to
-# install his own app, and a configured mirror below makes it unnecessary.
+# install his own app, and the G5 mirror below makes it unnecessary.
 for d in "$HOME"/zendo-build-* "$HOME/war-room-build" "$HOME"/war-room-build-*-tree; do
   [ "$d" = "$DEST" ] && continue
   if [ -d "$d/gui/apps/desktop/.bundled-runtimes" ]; then
@@ -192,6 +255,9 @@ sentinel_ok() {
   grep -q -F 'INTERACTIVE_LANE_SLOTS' "$DEST/gui/apps/app/src/lib/request-policy.ts" &&
   grep -q -F 'deletedThreadAt(this.db, canonical)' "$DEST/gui/apps/server/src/services/cloudroom/core-sync.ts" &&
   grep -q -F 'catalog_has_models' "$DEST/core/src/warroom.rs" &&
+  grep -q -F 'Refresh model lists' "$DEST/gui/apps/app/src/components/pickers/CatalogRefreshFooter.tsx" &&
+  grep -q -F 'catalog-refresh' "$DEST/gui/apps/app/src/lib/catalog-refresh.ts" &&
+  grep -q -F 'catalogRefresh' "$DEST/gui/apps/app/src/cloud/cloud-server.ts" &&
   grep -q -F 'the catalogue came back empty' "$DEST/gui/apps/app/src/lib/openrouter-models.ts" &&
   grep -q -F 'Zendo will reload the page you were on in about' "$DEST/gui/apps/desktop/src/local-view.ts" &&
   ! grep -q -F 'font-size: 17px;' "$DEST/gui/apps/app/src/lib/themes/oxblood.ts" &&
@@ -251,6 +317,9 @@ sentinel_ok() {
   grep -q -F '"POST /add-folder": "cloud"' "$DEST/gui/apps/server/src/services/cloudroom/routes.ts" &&
   [ -f "$DEST/gui/apps/server/test/app/add-folder-routes.test.ts" ] &&
   grep -q -F 'belongs to uid' "$DEST/core/src/workspace/mod.rs" &&
+  grep -q -F '/code/.chats' "$DEST/server-config/systemd/cloudroom.service" &&
+  [ -f "$DEST/smoke/verify_proof.py" ] &&
+  grep -q -F 'SMOKE GATE REFUSED' "$DEST/smoke/verify_proof.py" &&
   grep -q -F 'a_gone_folder_still_reports_its_identity' "$DEST/core/src/workspace/mod.rs" &&
   [ ! -f "$DEST/gui/apps/server/src/services/cloudroom/teleport.ts" ] &&
   [ ! -f "$DEST/gui/apps/app/src/components/thread/TeleportNotice.tsx" ] &&
@@ -263,6 +332,7 @@ sentinel_ok() {
   ! grep -q -F 'repo-suggestions' "$DEST/gui/apps/server/src/services/cloudroom/routes.ts" &&
   [ -f "$DEST/gui/apps/app/src/components/promptbox/BoundaryPill.render.test.tsx" ] &&
   grep -q -F "Couldn't read boundary" "$DEST/gui/apps/app/src/components/promptbox/BoundaryPill.tsx" &&
+  grep -q -F 'fresh-thread-boundary-answers' "$DEST/gui/apps/server/test/smoke/live-smoke.test.ts" &&
   grep -q -F "Change this thread's folder" "$DEST/gui/apps/app/src/components/thread/add-folder.tsx" &&
   grep -q -F 'folder_changed' "$DEST/gui/apps/server/src/services/threads/add-folder.ts" &&
   [ -f "$DEST/gui/apps/app/src/components/dialogs/MountedDriveGuard.tsx" ] &&
@@ -270,6 +340,7 @@ sentinel_ok() {
   grep -q -F '/v1/grants/mounts' "$DEST/core/src/warroom.rs" &&
   grep -q -F 'mounted-drive\/allow' "$DEST/gui/packages/config/src/human-click.ts" &&
   grep -q -F 'Taking the server grant adds' "$DEST/gui/apps/app/src/components/thread/add-folder.tsx" &&
+  grep -q -F 'add-folder-grant' "$DEST/smoke/verify_proof.py" &&
   [ -f "$DEST/gui/packages/db/drizzle/0150_project_grant_folder.sql" ] &&
   grep -q -F 'recognizeServerShare' "$DEST/gui/apps/server/src/services/linked-folder/mounted-drive.ts" &&
   grep -q -F 'adoptedVolumesBlock' "$DEST/gui/apps/server/src/services/linked-folder/service.ts" &&
@@ -277,6 +348,7 @@ sentinel_ok() {
   grep -q -F 'mounted-drive\/server-project' "$DEST/gui/packages/config/src/human-click.ts" &&
   grep -q -F 'grant_folder' "$DEST/gui/apps/server/src/services/cloudroom/core-meta.ts" &&
   [ -f "$DEST/gui/apps/server/test/app/server-share-routes.test.ts" ] &&
+  grep -q -F 'zendo-share-grant-second-mac' "$DEST/smoke/verify_proof.py" &&
   [ ! -d "$DEST/sidecar" ] &&
   [ ! -f "$DEST/core/src/app_threads.rs" ] &&
   [ ! -f "$DEST/gui/apps/server/src/routes/app-thread.ts" ] &&
@@ -288,9 +360,24 @@ sentinel_ok() {
   ! grep -q -F 'app_threads' "$DEST/gui/apps/app/src/hooks/queries/cloudroom-queries.ts" &&
   ! grep -q -F 'app-thread' "$DEST/gui/apps/server/src/services/cloudroom/routes.ts" &&
   ! grep -q -F 'AppComposerControls' "$DEST/gui/apps/app/src/components/promptbox/ExecutionControls.tsx" &&
+  ! grep -q -F 'warroom-app-threads' "$DEST/server-config/etc/fstab" &&
   grep -q -F 'App was removed in build 76' "$DEST/core/src/main.rs" &&
   [ -f "$DEST/gui/apps/server/src/services/cloudroom/legacy-app-gates.ts" ] &&
-  [ -f "$DEST/gui/apps/server/test/app/build76-removals.test.ts" ]
+  [ -f "$DEST/gui/apps/server/test/app/build76-removals.test.ts" ] &&
+  grep -q -F 'project-delete-without-app' "$DEST/smoke/verify_proof.py" &&
+  grep -q -F 'app-is-gone-live' "$DEST/gui/apps/server/test/smoke/live-smoke.test.ts" &&
+  grep -q -F 'Loading the plugin form' "$DEST/gui/apps/app/src/components/plugin/PluginPendingInteractionComposer.tsx" &&
+  [ -f "$DEST/gui/apps/app/src/components/plugin/ComputerPickCard.tsx" ] &&
+  grep -q -F 'ensureComputerPickSlot' "$DEST/gui/apps/app/src/lib/computer-pick-registration.ts" &&
+  grep -q -F 'computer-pick-renders-and-answers' "$DEST/smoke/run.py" &&
+  grep -q -F 'pub fn projects' "$DEST/core/src/workspace/mod.rs" &&
+  grep -q -F '"projects": projects' "$DEST/core/src/session/mod.rs" &&
+  grep -q -F 'Projects on this server' "$DEST/gui/apps/app/src/components/promptbox/BoundaryPill.tsx" &&
+  grep -q -F 'mid-thread-widen' "$DEST/smoke/verify_proof.py" &&
+  grep -q -F 'mid-thread-widen' "$DEST/gui/apps/server/test/smoke/live-smoke.test.ts" &&
+  grep -q -F '/v1/skills' "$DEST/core/src/api/mod.rs" &&
+  grep -q -F '<SkillsHeaderButton' "$DEST/gui/apps/app/src/components/layout/AppPageHeader.tsx" &&
+  grep -q -F 'getProviderIconTintStyle(provider)' "$DEST/gui/apps/app/src/components/pickers/ModelPickerHarnessStrip.tsx"
 }
 if sentinel_ok; then
   echo "Reusing verified Zendo build-$BUILD_ID source at $DEST"
@@ -307,25 +394,18 @@ else
 fi
 
 # The smoke gate (build 71, Paul's call after 70 tested clean and
-# broke starting a chat): in Paul's private tree this installer only
-# builds a tree his end-to-end suite passed exactly as it stands. The
-# suite drives the real GUI server against a production-shaped Core
-# -- new chats on every harness, Add a folder all three ways, App's
-# absence and a project delete without it, sync, a second Mac, a
-# delete that stays deleted -- and its proof carries the tree's
-# digest. That suite isn't in this public repository, because it
-# narrates one house's machines and accounts in detail, so the gate
-# runs only when smoke/ is actually there. A public build therefore
-# gets the source sentinel and the bundle gates, and nothing more; it
-# hasn't been through the suite, and this script won't pretend
-# otherwise.
-if [ -f "$DEST/smoke/verify_proof.py" ]; then
-  SMOKE_PYTHON="$(command -v python3 2>/dev/null || true)"
-  [ -n "$SMOKE_PYTHON" ] || SMOKE_PYTHON=/usr/bin/python3
-  "$SMOKE_PYTHON" "$DEST/smoke/verify_proof.py" "$DEST" || die "The smoke gate refused this source (the line above says why). Nothing has been built or changed, and the Zendo already installed is untouched."
-else
-  echo "No smoke/ suite in this tree (it isn't published), so the smoke gate didn't run."
-fi
+# broke starting a chat): this installer only builds a tree the
+# suite passed exactly as it stands. The suite drives the real GUI
+# server against a production-shaped Core on warroom -- new chats on
+# every harness, Add a folder all three ways, App's absence and a
+# project delete without it, sync, a second Mac, a delete that stays
+# deleted -- and its
+# proof carries the tree's digest. A missing proof, another build's
+# proof, or one file changed after the run all stop here, before the
+# long build, with the reason named. There's no flag around it.
+SMOKE_PYTHON="$(command -v python3 2>/dev/null || true)"
+[ -n "$SMOKE_PYTHON" ] || SMOKE_PYTHON=/usr/bin/python3
+"$SMOKE_PYTHON" "$DEST/smoke/verify_proof.py" "$DEST" || die "The smoke gate refused this source (the line above says why). Nothing has been built or changed, and the Zendo already installed is untouched."
 
 # Reuse only caches the packaging step re-verifies: pinned archives are
 # SHA-256 checked, Pi must match its pinned version, and Whisper's model is
@@ -466,18 +546,13 @@ $PNPM exec turbo run build typecheck \
 # check and aren't downloaded again.
 step "5/8  Runtime downloads (checksummed, resumable)"
 mkdir -p "$RUNTIMES"
-# Paul keeps a mirror of these pinned files on his own server, so a
-# Mac build doesn't depend on GitHub/Hugging Face being reachable —
-# on 2026-12-17 they weren't, from the MacBook, while the server
-# fetched the whole set in seconds. Those addresses aren't shipped:
-# set ZENDO_RUNTIME_MIRRORS to a space-separated list of your own
-# mirror base URLs (each serving the pinned filenames at its root)
-# and they're tried in order. Unset, which is the default, the
-# script simply fetches everything from upstream below, where the
-# real pinned URLs live. Every route passes the same pinned
-# checksum, so a stale or wrong mirror file is rejected and the next
-# route is tried.
-RUNTIME_MIRRORS="${ZENDO_RUNTIME_MIRRORS:-}"
+# The G5 keeps a mirror of these pinned files (zendo-runtime-mirror,
+# port 9864), so a Mac build doesn't depend on GitHub/Hugging Face being
+# reachable — on 2026-12-17 they weren't, from the MacBook, while the G5
+# fetched the whole set in seconds. LAN first, then tailnet, then the
+# internet. Every route passes the same pinned checksum, so a stale or
+# wrong mirror file is rejected and the next route is tried.
+RUNTIME_MIRRORS="http://192.168.2.123:9864 http://100.88.255.90:9864"
 fetch_verified() {
   name="$1"; url="$2"; want="$3"
   dest="$RUNTIMES/$name"
@@ -486,11 +561,11 @@ fetch_verified() {
   fi
   rm -f "$dest"
   for mirror in $RUNTIME_MIRRORS; do
-    echo "$name: trying a configured mirror ($mirror)..."
+    echo "$name: trying the G5 mirror ($mirror)..."
     if curl -fsSL --connect-timeout 5 --max-time 600 --speed-limit 1024 --speed-time 60 \
             -o "$dest.part" "$mirror/$name" 2>/dev/null; then
       if [ "$(shasum -a 256 "$dest.part" | awk '{print $1}')" = "$want" ]; then
-        mv "$dest.part" "$dest"; echo "$name: from a configured mirror, checksum OK"; return 0
+        mv "$dest.part" "$dest"; echo "$name: from the G5 mirror, checksum OK"; return 0
       fi
       echo "$name: mirror copy failed its checksum, ignoring it."
     else
@@ -530,17 +605,17 @@ if pi_ok; then echo "pi-1.8.0.tgz: already here, checksum OK"; else
   rm -f "$PI_TGZ"
   pi_done=""
   for mirror in $RUNTIME_MIRRORS; do
-    echo "pi-1.8.0.tgz: trying a configured mirror ($mirror)..."
+    echo "pi-1.8.0.tgz: trying the G5 mirror ($mirror)..."
     if curl -fsSL --connect-timeout 5 --max-time 300 -o "$PI_TGZ.part" "$mirror/pi-1.8.0.tgz" 2>/dev/null; then
       mv "$PI_TGZ.part" "$PI_TGZ"
-      if pi_ok; then pi_done=yes; echo "pi-1.8.0.tgz: from a configured mirror, checksum OK"; break; fi
+      if pi_ok; then pi_done=yes; echo "pi-1.8.0.tgz: from the G5 mirror, checksum OK"; break; fi
       rm -f "$PI_TGZ"; echo "pi-1.8.0.tgz: mirror copy failed its checksum, ignoring it."
     else
       rm -f "$PI_TGZ.part"; echo "pi-1.8.0.tgz: mirror $mirror not reachable, moving on."
     fi
   done
   if [ -z "$pi_done" ]; then
-    curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o "$PI_TGZ.part" "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz" || die "Couldn't download the Pi tarball from a configured mirror or npm. Everything else stays cached in $RUNTIMES; check the network and re-run."
+    curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o "$PI_TGZ.part" "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz" || die "Couldn't download the Pi tarball from the G5 mirror or npm. Everything else stays cached in $RUNTIMES; check the network and re-run."
     mv "$PI_TGZ.part" "$PI_TGZ"
     pi_ok || { rm -f "$PI_TGZ"; die "Pi tarball checksum mismatch — removed it. Re-run this script."; }
     echo "pi-1.8.0.tgz: checksum OK"
@@ -587,7 +662,7 @@ $PNPM run package
 # hexes are renderer literals in app.asar, while the cursor resync code,
 # the Short mode text and migration 0148's tag live in the unpacked
 # server dist, which gets its own grep below. A build 56 bundle has none
-# of them. The browser tool itself runs on the server, not in this bundle, so
+# of them. The browser tool itself runs on the G5, not in this bundle, so
 # its proof is a source sentinel (browser_tool.rs, Pi's browser_tabs),
 # not a bundle marker. Build 59's app thread follows the same split, and
 # every marker is a single string literal rather than JSX text, because
@@ -649,7 +724,7 @@ verify_bundle() {
   fi
   missing=""
   found=""
-  for marker in "typeface for Zendo" "plugin_frontend" "Paul reacted" "Cream canvas, sand sidebar" "Opening Zendo" "Humanize this message" "Humanize that draft" "#c9a876" "window-clamp: rescued off-screen window" "will be deleted permanently from the server and every Mac" "That thread was deleted on another Mac" "needs sign-in. Connect it in Settings" "Pick another model." "warroom/openrouter-models" "room.openRouter.lastGoodCatalog" "there's nothing to search yet" "This window crashed repeatedly" "Your agents kept running" "the catalogue came back empty" "Zendo will reload the page you were on in about" "NAS grants are read-only" "Answer first, nothing extra. The work itself keeps its length." "New threads start Lean" "#1d1b16" "#242425" "#f7efda" "#ffd60a" "Folder on this Mac" "runs on the server, files come back to" "Folder on the Zendo server" "files stay on the server" "Link a folder on this Mac" "They were meant to go" "Usage data stays here" "Zendo is up to date" "The sync didn't finish:" "Press Sync now to try again" "Project folder sync:" "isn't on this Mac any more, so this folder isn't syncing. Zendo won't recreate it behind your back." "That's gone forever, not archived, and it can't be undone. The folder on this Mac is not touched." "/delete-preview" "Give this thread a folder" "New folder on the server" "A project you already have" "All of /code" "This chat only" "Add when this turn ends" "sitting loose in /code" "Allow another folder" "into the folder" "Couldn't read boundary" "Waiting for the server to report this thread's boundary." "Change this thread's folder" "No project files move." "What stays, and what follows" "That's a network drive, not a folder on this Mac" "Use the server grant" "Taking the server grant adds" "/api/v1/mounted-drive/check" "Link it anyway" "That's already on the Zendo server" "is already a project on the server, so Zendo selected it" "Every thread here starts with that folder in its boundary" "already works in" "Pick it where you choose a project"; do
+  for marker in "typeface for Zendo" "plugin_frontend" "Paul reacted" "Cream canvas, sand sidebar" "Opening Zendo" "Humanize this message" "Humanize that draft" "#c9a876" "window-clamp: rescued off-screen window" "will be deleted permanently from the server and every Mac" "That thread was deleted on another Mac" "needs sign-in. Connect it in Settings" "Pick another model." "warroom/openrouter-models" "room.openRouter.lastGoodCatalog" "there's nothing to search yet" "This window crashed repeatedly" "Your agents kept running" "the catalogue came back empty" "Zendo will reload the page you were on in about" "NAS grants are read-only" "Answer first, nothing extra. The work itself keeps its length." "New threads start Lean" "#1d1b16" "#242425" "#f7efda" "#ffd60a" "Folder on this Mac" "runs on the server, files come back to" "Folder on the Zendo server" "files stay on the server" "Link a folder on this Mac" "They were meant to go" "Usage data stays here" "Zendo is up to date" "The sync didn't finish:" "Press Sync now to try again" "Project folder sync:" "isn't on this Mac any more, so this folder isn't syncing. Zendo won't recreate it behind your back." "That's gone forever, not archived, and it can't be undone. The folder on this Mac is not touched." "/delete-preview" "Give this thread a folder" "New folder on the server" "A project you already have" "All of /code" "This chat only" "Add when this turn ends" "sitting loose in /code" "Allow another folder" "into the folder" "Couldn't read boundary" "Waiting for the server to report this thread's boundary." "Change this thread's folder" "No project files move." "What stays, and what follows" "That's a network drive, not a folder on this Mac" "Use the server grant" "Taking the server grant adds" "/api/v1/mounted-drive/check" "Link it anyway" "That's already on the Zendo server" "is already a project on the server, so Zendo selected it" "Every thread here starts with that folder in its boundary" "already works in" "Pick it where you choose a project" "Projects on this server"; do
     if ! marker_is_ascii "$marker"; then
       echo "Bundle gate BROKEN ($label): the marker \"$marker\" contains a non-ASCII character, and markers must be ASCII only (see the rule above verify_bundle). This is a bug in this script, not a stale build, so don't go hunting through the app for it." >&2
       return 1

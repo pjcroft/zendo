@@ -3,12 +3,12 @@
 //! Paul, 2026-12-19: "also the old test folder is still on the server and it wont let me
 //! delete .... i think the folder should delete too when i delete teh thread", scoped to
 //! "Only when I delete the project". The old folder wouldn't go from Finder for two
-//! stacked reasons, both verified on the server that day: its only contents were
+//! stacked reasons, both verified on the G5 that day: its only contents were
 //! `.warroom/receipts`, which the [Zendo] share vetoes with `delete veto files = no`
 //! (so the folder looked empty and Samba still refused), and that tree is root-owned
 //! 0755 because the receipts service creates it as root, so the share's forced
 //! cloudroom-agent couldn't have emptied it even without the veto. This module is the
-//! core's half of the fix; a deploy-time script in Paul's private tree carries the
+//! core's half of the fix; `server-config/project-delete/` carries the deploy-time
 //! ownership repair, without which the preflight below refuses exactly those folders —
 //! plainly, and before touching anything.
 //!
@@ -395,7 +395,7 @@ mod tests {
         let (base, workspaces) = fixture("delete-whole");
         let root = workspaces.root().to_owned();
         let doomed = register(&workspaces, "bb_proj_doomed", "test");
-        let kept = register(&workspaces, "bb_proj_kept", "Northwind");
+        let kept = register(&workspaces, "bb_proj_kept", "Everest");
         fs::create_dir_all(doomed.path.join(".warroom/receipts")).unwrap();
         fs::write(doomed.path.join(".warroom/receipts/a.md"), "x").unwrap();
         fs::write(doomed.path.join("index.html"), "x").unwrap();
@@ -474,7 +474,7 @@ mod tests {
     async fn an_undeletable_tree_fails_the_preflight_with_everything_intact() {
         // The root-owned .warroom case, simulated the one way a test account can:
         // preflight keys on ownership, so this uses the changed-inode refusal for the
-        // intactness half and leaves ownership itself to the server-shaped script logic.
+        // intactness half and leaves ownership itself to the G5-shaped script logic.
         // What matters here is that a refusal deletes nothing at all.
         let (base, workspaces) = fixture("delete-intact");
         let doomed = register(&workspaces, "bb_proj_doomed", "test");

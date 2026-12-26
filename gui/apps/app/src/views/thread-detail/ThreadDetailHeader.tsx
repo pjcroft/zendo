@@ -267,6 +267,7 @@ export function ThreadDetailHeader({
 
   return (
     <AppPageHeader
+      showSkills={ownsWindowTopLeft}
       center={center}
       actions={actions}
       compact

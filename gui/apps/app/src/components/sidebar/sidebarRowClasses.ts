@@ -6,6 +6,36 @@ import {
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 import { CONTEXT_SELECTION_SURFACE_CLASS } from "@/components/ui/context-selection";
 
+/**
+ * Build 77 (Paul's pick): sidebar text at 85% of its previous size, and
+ * tighter thread rows. One root-level scale, applied on the sidebar root in
+ * AppSidebar: Tailwind's text utilities resolve through the --text-* tokens,
+ * so overriding the tokens (the pattern theme.css itself documents) scales
+ * thread titles, project/section labels and other sidebar copy together
+ * without editing dozens of text classes. Icons are spacing-sized
+ * (size-* utilities), not text-token-sized, so they do not scale with this.
+ * The coarse-pointer tokens are scaled from their bumped coarse baseline
+ * (theme.css's max-md:pointer-coarse :root values), not the desktop ones.
+ * Row height: --room-sidebar-row-height 1.75rem -> 1.5rem (-14%); with the
+ * halved inter-row gaps (space-y-0.5/px -> space-y-px/0 in the tree lists)
+ * the per-row stride drops 30px -> 25px (-17%). The coarse row height
+ * (--room-sidebar-row-height-coarse, 2.5rem) and every
+ * max-md:pointer-coarse sizing class are deliberately left untouched, so
+ * touch tap targets keep their full size.
+ */
+export const SIDEBAR_SCALE_CLASS = cn(
+  "[--text-2xs:0.53125rem] [--text-2xs--line-height:0.74375rem]",
+  "[--text-xs:0.6375rem] [--text-xs--line-height:0.85rem]",
+  "[--text-sm:0.690625rem] [--text-sm--line-height:1.0625rem]",
+  "[--text-base:0.796875rem] [--text-base--line-height:1.16875rem]",
+  "[--text-lg:0.95625rem] [--text-lg--line-height:1.4875rem]",
+  "max-md:pointer-coarse:[--text-2xs:0.584375rem] max-md:pointer-coarse:[--text-2xs--line-height:0.796875rem]",
+  "max-md:pointer-coarse:[--text-xs:0.74375rem] max-md:pointer-coarse:[--text-xs--line-height:1.0625rem]",
+  "max-md:pointer-coarse:[--text-sm:0.796875rem] max-md:pointer-coarse:[--text-sm--line-height:1.16875rem]",
+  "max-md:pointer-coarse:[--text-base:0.85rem] max-md:pointer-coarse:[--text-base--line-height:1.275rem]",
+  "[--room-sidebar-row-height:1.5rem]",
+);
+
 export const SIDEBAR_ROW_BASE_CLASS =
   "flex w-full items-center gap-2 rounded-md pr-0 text-sm transition-colors";
 

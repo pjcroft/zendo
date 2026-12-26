@@ -95,6 +95,11 @@ export function cloudModelOptions(rows: CloudModel[], preferred: ReasoningLevel 
 
 export interface CloudApi {
   models(): Promise<CloudModels>;
+  /** Build 77: the Core's per-harness catalogue refresh report
+   *  (`POST /v1/catalog/refresh` on the Core, relayed as
+   *  `/__cloud/catalog-refresh`). Rejects on a relay/Core without it;
+   *  the cloud server then falls back to a fresh models read. */
+  catalogRefresh(): Promise<Record<string, unknown>>;
   bootstrap(): Promise<CloudBootstrap>;
   threads(): Promise<CloudThreadSummary[]>;
   projects(): Promise<CloudProjectSummary[]>;
@@ -209,6 +214,13 @@ const post = (threadId: string, body: unknown) =>
 
 export const cloudApi: CloudApi = {
   models: () => request<CloudModels>("models", { signal: AbortSignal.timeout(5000) }),
+  catalogRefresh: () =>
+    request<Record<string, unknown>>("catalog-refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(120_000),
+    }),
   bootstrap: () => request<CloudBootstrap>("threads?include=projects"),
   threads: async () =>
     (await request<{ threads: CloudThreadSummary[] }>("threads")).threads,

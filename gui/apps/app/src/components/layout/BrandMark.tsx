@@ -6,6 +6,7 @@ import {
   MACOS_CHROME_CONTROL_AXIS_CLASS,
 } from "@/lib/room-desktop";
 import { Icon } from "@cloudroom/shared-ui/icon";
+import { SkillsHeaderButton } from "./SkillsHeaderButton";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 
 /**
@@ -72,9 +73,6 @@ export function TopRowBrandMark({
   usesDesktopChrome: boolean;
 }) {
   const [enabled] = useBrandMark();
-  if (!enabled) {
-    return null;
-  }
   return (
     <div
       className={cn(
@@ -83,7 +81,12 @@ export function TopRowBrandMark({
         usesDesktopChrome && MACOS_CHROME_CONTROL_AXIS_CLASS,
       )}
     >
-      <BrandMark />
+      <div className="relative">
+        {enabled ? <BrandMark /> : null}
+        <div className="absolute left-full top-1/2 ml-2 -translate-y-1/2">
+          <SkillsHeaderButton />
+        </div>
+      </div>
     </div>
   );
 }

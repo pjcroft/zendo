@@ -7,16 +7,16 @@
 //! every server harness passes through is the `pre_exec` that drops it to the agent account, so
 //! the ruleset goes on there and covers the whole process tree whatever tool does the writing.
 //!
-//! Writes only. Reads stay broad on purpose: an Northwind thread reading someone else's share to answer a
+//! Writes only. Reads stay broad on purpose: an Everest thread reading Kim's share to answer a
 //! question is useful, and it's writing there that was never intended. What Landlock doesn't
 //! cover, plainly: chmod and timestamps (the kernel has no access bit for them), the network
 //! (an agent can still ssh somewhere else, which is what the command guard watches), processes
 //! the Core starts outside a session such as the shared OpenClaw gateway and the computer-use
 //! browser, and the user's own terminal, which is theirs.
 //!
-//! Probed on the server before any of this was written (kernel 7.0, Landlock ABI 8, as the agent uid):
+//! Probed on the G5 before any of this was written (kernel 7.0, Landlock ABI 8, as uid 1001):
 //! writes, unlinks, truncates, renames and symlinks outside the ruleset came back EACCES on the
-//! local disk, on the NAS CIFS grants including partner-work, and on fileserver's SSHFS grant, while a
+//! local disk, on the QNAP CIFS grants including kim-work, and on gmtek's SSHFS grant, while a
 //! granted folder on each of those mounts wrote normally and its sibling stayed denied.
 
 use serde_json::{Value, json};
@@ -88,7 +88,7 @@ impl Boundary {
     /// smuggle full access in under a custom label — Full exists, and it says what it is. The
     /// grants root and a whole device under it are refused for the same reason: one grant is
     /// the unit the pill offers, and `/code/grants` as a "custom folder" would hand a thread
-    /// someone else's share along with everything else while the pill said Project +1.
+    /// Kim's share along with everything else while the pill said Project +1.
     pub fn valid(value: &Value) -> bool {
         let Some(boundary) = Self::from_json(value) else { return false };
         let listed = value["folders"].as_array().map_or(0, Vec::len);
@@ -107,7 +107,7 @@ impl Boundary {
 
     /// The boundary as the Core will store it, with every folder resolved to the real directory
     /// behind the name the user picked. Textual validation alone let a symlink pass as one
-    /// folder while `prepare` granted whatever it pointed at — `/etc`, someone else's share, the grants
+    /// folder while `prepare` granted whatever it pointed at — `/etc`, Kim's share, the grants
     /// root — and the pill went on showing the symlink. Canonicalising here, validating the
     /// result again and storing that is what makes the pill and the ruleset name the same
     /// folder. A folder that isn't there is refused with its name rather than stored on trust:
@@ -240,12 +240,6 @@ impl Plan {
             "scratch": self.scratch,
             "boundary": self.boundary.to_json(),
             "grants": ["/code/grants"],
-            // Grant folders holding someone else's data, comma-separated
-            // (e.g. "partner-work,partner"). Unset means none, and the
-            // guard then treats every grant the same.
-            "protectedShares": std::env::var("ZENDO_PROTECTED_SHARES")
-                .map(|value| value.split(',').map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect::<Vec<_>>())
-                .unwrap_or_default(),
         })
     }
 
@@ -423,7 +417,7 @@ pub fn prepare(plan: &Plan, workspace: &Path, home: &Path, cache: &Path, harness
         parent_fd: i32,
     }
     let add = |path: &Path, access: u64| -> std::io::Result<()> {
-        // stat first: an autofs grant (fileserver's SSHFS) mounts on lookup, and O_PATH alone
+        // stat first: an autofs grant (gmtek's SSHFS) mounts on lookup, and O_PATH alone
         // wouldn't necessarily trigger it.
         let canonical = path.canonicalize()?;
         let file = std::fs::File::open(&canonical).or_else(|_| {
@@ -491,17 +485,17 @@ mod tests {
     fn a_boundary_round_trips_and_refuses_disguised_full_access() {
         let custom = Boundary {
             mode: Mode::Custom,
-            folders: vec![PathBuf::from("/code/grants/nas/work/Acme")],
+            folders: vec![PathBuf::from("/code/grants/qnap/work/Prima")],
         };
         assert_eq!(Boundary::from_json(&custom.to_json()), Some(custom));
-        assert!(Boundary::valid(&json!({"mode":"custom","folders":["/code/grants/nas/work"]})));
+        assert!(Boundary::valid(&json!({"mode":"custom","folders":["/code/grants/qnap/work"]})));
         assert!(Boundary::valid(&json!({"mode":"project","folders":[]})));
         assert!(Boundary::valid(&json!({"mode":"full","folders":[]})));
         for bad in [
             json!({"mode":"custom","folders":["/"]}),
             json!({"mode":"custom","folders":["/code"]}),
             json!({"mode":"custom","folders":["/code/grants"]}),
-            json!({"mode":"custom","folders":["/code/grants/nas"]}),
+            json!({"mode":"custom","folders":["/code/grants/qnap"]}),
             json!({"mode":"custom","folders":["relative/path"]}),
             json!({"mode":"custom","folders":["/code/grants/../home"]}),
             json!({"mode":"everything","folders":[]}),
@@ -516,16 +510,16 @@ mod tests {
         let home = Path::new("/code/home");
         let plan = Plan::new(Boundary::project(), home, "cr_abc");
         let note = plan
-            .prompt_note(Path::new("/code/projects/northwind"), &Enforcement::Kernel)
+            .prompt_note(Path::new("/code/projects/everest"), &Enforcement::Kernel)
             .unwrap();
-        assert!(note.contains("/code/projects/northwind"));
+        assert!(note.contains("/code/projects/everest"));
         assert!(note.contains(".cloudroom-scratch/cr_abc"));
         assert!(note.contains("read-only"));
         assert!(note.contains("enforced by the kernel"));
         assert!(note.contains("$TMPDIR"));
         let full = Plan::new(Boundary::full(), home, "cr_abc");
         assert!(full
-            .prompt_note(Path::new("/code/projects/northwind"), &Enforcement::Kernel)
+            .prompt_note(Path::new("/code/projects/everest"), &Enforcement::Kernel)
             .is_none());
     }
 
@@ -536,7 +530,7 @@ mod tests {
         let home = Path::new("/code/home");
         let boundary = Boundary {
             mode: Mode::Custom,
-            folders: vec![PathBuf::from("/code/grants/nas/work/not-mounted-xyz")],
+            folders: vec![PathBuf::from("/code/grants/qnap/work/not-mounted-xyz")],
         };
         let plan = Plan::new(boundary, home, "cr_abc");
         for why in [
@@ -546,7 +540,7 @@ mod tests {
         ] {
             let note = plan
                 .prompt_note(
-                    Path::new("/code/projects/northwind"),
+                    Path::new("/code/projects/everest"),
                     &Enforcement::None(why.to_owned()),
                 )
                 .unwrap();
@@ -560,7 +554,7 @@ mod tests {
             assert!(note.contains("not-mounted-xyz isn't there"), "{note}");
         }
         let kernel = plan
-            .prompt_note(Path::new("/code/projects/northwind"), &Enforcement::Kernel)
+            .prompt_note(Path::new("/code/projects/everest"), &Enforcement::Kernel)
             .unwrap();
         assert!(kernel.contains("not-mounted-xyz isn't there"), "{kernel}");
         assert_eq!(plan.missing_folders().len(), 1);
@@ -574,7 +568,7 @@ mod tests {
     fn a_symlink_is_stored_as_the_folder_it_leads_to_or_refused() {
         let base = std::env::temp_dir().join(format!("zendo-canonical-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let real = base.join("share").join("Partner");
+        let real = base.join("share").join("Kim");
         std::fs::create_dir_all(&real).unwrap();
         std::fs::create_dir_all(base.join("project")).unwrap();
         let real = real.canonicalize().unwrap();
@@ -584,7 +578,7 @@ mod tests {
             &json!({"mode":"custom","folders":[link.to_string_lossy(), real.to_string_lossy()]}),
         )
         .unwrap();
-        assert_eq!(stored.folders, vec![real.clone()], "the pill must show the real folder, once");
+        assert_eq!(stored.folders, vec![real.clone()], "the pill must show Kim's folder, once");
 
         for (name, target) in [("root", "/"), ("etc", "/etc")] {
             let broad = base.join("project").join(name);
@@ -621,7 +615,7 @@ mod tests {
     fn the_ruleset_includes_a_harness_home_outside_the_account_home() {
         let plan = Plan::new(Boundary::project(), Path::new("/code/home"), "cr_abc");
         let folders = plan.write_folders(
-            Path::new("/code/projects/northwind"),
+            Path::new("/code/projects/everest"),
             Path::new("/code/home"),
             Path::new("/code/cache"),
             Some(Path::new("/srv/codex-home")),

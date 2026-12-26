@@ -2,7 +2,7 @@
 // thread, and this pass makes the GUI a client of that view. It replaces
 // tweak #28's adoption-only pass on a Core that carries `thread_sync`; an
 // older Core keeps the old behaviour exactly, so nothing here runs until the
-// server has the new build.
+// G5 has the new build.
 //
 // Each pass, in order:
 //   1. Backfill once per thread — a field the Core has never held takes this

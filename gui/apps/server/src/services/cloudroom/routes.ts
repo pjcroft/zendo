@@ -913,6 +913,10 @@ export function installCloudroomRoutes(app: Hono, deps: AppDeps, plugins: Plugin
     const [agents, warnings] = await Promise.all([macSignedInAgents(), macAgentWarnings()]);
     return context.json({ agents, installed: macInstalledAgents(), warnings });
   });
+  // Account-wide read: like other GETs, outside the thread mutation table.
+  app.get("/api/v1/cloudroom/skills", async (context) => {
+    return context.json(await cloudroom(deps).skills(context.req.raw.signal));
+  });
   // War Room fork (Tweak #23): the browser-target preference lives on the
   // connected core (warroom.browserTarget), so both of the user's apps
   // agree and the core-side mirror can hand it to agents. GET returns the
@@ -933,6 +937,17 @@ export function installCloudroomRoutes(app: Hono, deps: AppDeps, plugins: Plugin
       return context.json(await cloudroom(deps).openrouterModels(context.req.query("refresh") === "1"));
     } catch (error) {
       throw new ApiError(502, "openrouter_unavailable", error instanceof Error ? error.message : "The OpenRouter catalogue couldn't be fetched.");
+    }
+  });
+  // Build 77: the model picker's "Refresh model lists" button. The Core
+  // does the re-probing; this route only forwards its per-harness
+  // report. Nothing here caches the answer.
+  app.post("/api/v1/cloudroom/warroom/catalog-refresh", async context => {
+    z.object({}).strict().parse(await context.req.json().catch(() => ({})));
+    try {
+      return context.json(await cloudroom(deps).catalogRefresh());
+    } catch (error) {
+      throw new ApiError(502, "catalog_refresh_unavailable", error instanceof Error ? error.message : "The catalogue refresh couldn't reach the Core.");
     }
   });
   app.get("/api/v1/cloudroom/local-models", async context => context.json(await getLocalModelsSnapshot(deps)));

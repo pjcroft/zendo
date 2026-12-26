@@ -388,7 +388,42 @@ pub(crate) fn saved_models(config: &Config) -> io::Result<Vec<Model>> {
     Ok(saved)
 }
 
+/// When the hosted sign-in last saved its model list (`cloudroom-models` in the
+/// harness home), or `None` when there is no saved file. The saved half of the
+/// catalogue only changes on re-sign-in, so a refresh report carries this stamp
+/// to show how old that half is (build 77).
+pub(crate) fn saved_models_modified(config: &Config) -> Option<std::time::SystemTime> {
+    let profile = config.harnesses.get(&Kind::Antigravity)?;
+    std::fs::metadata(profile.home.join("cloudroom-models"))
+        .ok()?
+        .modified()
+        .ok()
+}
+
+/// Whole milliseconds between the saved list's stamp and `now`; a stamp in the
+/// future (clock skew, a restored home) reads as zero, never negative.
+pub(crate) fn saved_models_age_ms(modified: std::time::SystemTime, now: std::time::SystemTime) -> i64 {
+    now.duration_since(modified)
+        .map(|age| age.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub(crate) async fn models(config: &Config, storage: &Guard) -> io::Result<Vec<Model>> {
+    models_with_budget(config, storage, false).await
+}
+
+/// An explicit refresh (build 77's `POST /v1/catalog/refresh`): the CLI gets
+/// the full 30-second budget even when a saved list exists, unlike the
+/// 4-second background merge below.
+pub(crate) async fn models_explicit(config: &Config, storage: &Guard) -> io::Result<Vec<Model>> {
+    models_with_budget(config, storage, true).await
+}
+
+async fn models_with_budget(
+    config: &Config,
+    storage: &Guard,
+    explicit: bool,
+) -> io::Result<Vec<Model>> {
     let mut saved = saved_models(config)?;
     let profile = &config.harnesses[&Kind::Antigravity];
     // Merely listing the sandbox's agents must never download an unused CLI on an older image.
@@ -400,7 +435,7 @@ pub(crate) async fn models(config: &Config, storage: &Guard) -> io::Result<Vec<M
     }
     // The sign-in sandbox can save fewer models than this login offers here (#3350), so the installed CLI adds the
     // ones the saved list lacks. A CLI that can't answer within 4s keeps the saved list, inside the website's 10s.
-    let wait = Duration::from_secs(if saved.is_empty() { 30 } else { 4 });
+    let wait = Duration::from_secs(if explicit || saved.is_empty() { 30 } else { 4 });
     let text = match cli_models(config, profile, storage, wait).await {
         Ok(text) => text,
         Err(_) if !saved.is_empty() => return Ok(saved),
@@ -760,6 +795,54 @@ mod tests {
                 ("completed".into(), String::new(), Value::Null)
             );
         }
+    }
+
+    #[test]
+    fn saved_models_age_reads_the_saved_files_stamp() {
+        // Build 77: the refresh report carries the saved list's age, because
+        // that half only changes on re-sign-in.
+        let dir =
+            std::env::temp_dir().join(format!("cloudroom-agy-saved-age-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agy_home = dir.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&agy_home).unwrap();
+        let mut harnesses = std::collections::BTreeMap::new();
+        harnesses.insert(
+            Kind::Antigravity,
+            HarnessConfig {
+                binary: PathBuf::from("agy"),
+                home: agy_home.clone(),
+                model: "default".into(),
+                provider: None,
+            },
+        );
+        let config = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            token: String::new(),
+            state_dir: dir.clone(),
+            repository: dir.clone(),
+            api_url: None,
+            store: "test".into(),
+            instance: None,
+            account_home: dir.clone(),
+            default_harness: Kind::Antigravity,
+            harnesses,
+            storage: None,
+            rpc_timeout: Duration::from_secs(30),
+            diagnostic_upload: Duration::from_secs(1),
+            previous_exit_wait: Duration::ZERO,
+            boundary: None,
+        };
+        // No saved file yet: no stamp, so the report can say so instead of guessing.
+        assert!(super::saved_models_modified(&config).is_none());
+        std::fs::write(agy_home.join("cloudroom-models"), "m\tM\thigh\n").unwrap();
+        let modified = super::saved_models_modified(&config).expect("the saved file's stamp");
+        let now = std::time::SystemTime::now();
+        let age = super::saved_models_age_ms(modified, now);
+        assert!((0..60_000).contains(&age), "age {age}");
+        // A stamp ahead of the clock reads as zero, never negative.
+        assert_eq!(super::saved_models_age_ms(now, modified), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // #2634: a non-executable `agy` (EACCES) once read as a missing login.

@@ -7,6 +7,14 @@
 // names this pill, and a write the kernel refuses comes back as a plain permission error, so
 // the agent asks in chat and the user decides here. A fake approval prompt that timed out into
 // running the command would be worse than either.
+//
+// Build 79: the browser opens on the server's project folders, named by the Core's registry.
+// The widen Paul actually needed on 2026-12-22 — a thread in one project, its work in a
+// sibling project he'd just created — took a raw /code browse to reach, and in the event
+// neither he nor the agent found it: the agent guessed its limits were frozen at session
+// start and prescribed a new thread. They weren't; the grant machinery already restarted the
+// agent under the new ruleset before its next turn. What was missing was the project, named
+// as a project, one click from the pill.
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@cloudroom/shared-ui/icon";
@@ -31,6 +39,10 @@ interface Grant {
   mode: string;
   target: string;
 }
+interface ProjectFolder {
+  name: string;
+  path: string;
+}
 interface BoundaryReport {
   boundary: ThreadBoundary;
   workspace: string | null;
@@ -40,6 +52,8 @@ interface BoundaryReport {
   running: boolean;
   busy: boolean;
   grants?: Grant[];
+  /** The server's project folders, from the Core's registry (build 79). An older Core sends none. */
+  projects?: ProjectFolder[];
   /** From the Core after the change, never inferred here. An older Core sends none of them. */
   pending?: boolean;
   releasing?: boolean;
@@ -135,14 +149,20 @@ const MODES: { mode: BoundaryMode; label: string; note: string }[] = [
   },
 ];
 
+/** The projects section's heading, as one literal: it is also build 79's
+ *  bundle marker, and a marker split by JSX layout would fail good builds. */
+const PROJECTS_HEADING = "Projects on this server";
+
 function FolderBrowser({
   threadId,
   grants,
+  projects,
   onPick,
   onClose,
 }: {
   threadId: string;
   grants: Grant[];
+  projects: ProjectFolder[];
   onPick: (path: string) => void;
   onClose: () => void;
 }) {
@@ -159,16 +179,47 @@ function FolderBrowser({
         ),
       )) as unknown as { path: string; folders: string[] },
   });
-  // Grants first, because a share is what a thread usually needs adding, and its top is
+  // Projects first (build 79): the widen a thread usually needs mid-job is
+  // a sibling project's folder, and until now finding one meant browsing
+  // the raw root — grants, chat folders and sync sidecars included — by
+  // folder name. The Core's registry names them, so one click adds one.
+  // Grants next, because a share is the other usual need, and its top is
   // rarely the right thing to grant — the browser opens there so a subfolder is one click away.
   const roots = [...new Map(grants.map((g) => [g.target, g])).values()];
   if (path === null) {
     return (
       <div className="space-y-1">
         <p className="px-1 pb-1 text-xs text-muted-foreground">
-          NAS grants, then anywhere else under /code.
+          {projects.length
+            ? "Projects and NAS grants, then anywhere else under /code."
+            : "NAS grants, then anywhere else under /code."}
         </p>
         <div className="max-h-56 space-y-0.5 overflow-y-auto">
+          {projects.length ? (
+            <>
+              <p className="px-2 pt-1 text-xs font-medium text-muted-foreground">
+                {PROJECTS_HEADING}
+              </p>
+              {projects.map((project) => (
+                <button
+                  key={project.path}
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
+                  onClick={() => onPick(project.path)}
+                >
+                  <Icon
+                    name="Folder"
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    Add
+                  </span>
+                </button>
+              ))}
+            </>
+          ) : null}
           {roots.map((grant) => (
             <button
               key={grant.target}
@@ -360,6 +411,7 @@ export function BoundaryPill({
         (previous: BoundaryReport | null) => ({
           ...report,
           grants: previous?.grants ?? report.grants,
+          projects: previous?.projects ?? report.projects,
         }),
       );
       setNote(boundaryChangeNote(report));
@@ -446,6 +498,7 @@ export function BoundaryPill({
           <FolderBrowser
             threadId={threadId}
             grants={report.grants ?? []}
+            projects={report.projects ?? []}
             onClose={() => setBrowsing(false)}
             onPick={(path) =>
               apply({

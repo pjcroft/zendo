@@ -46,7 +46,6 @@ import {
 } from "@/components/thread/ThreadPurposeHoverCard";
 import { usePointerCoarse } from "@cloudroom/shared-ui/hooks/use-pointer-coarse";
 import {
-  COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS,
   COARSE_POINTER_GLYPH_BOX_CLASS,
   COARSE_POINTER_ICON_SIZE_CLASS,
   COARSE_POINTER_ROW_ACTION_SIZE_CLASS,
@@ -811,9 +810,11 @@ function ThreadRowComponent({
     SIDEBAR_ROW_BASE_CLASS,
     LIST_HOVER_TRANSITION,
     stickyLevel === undefined && "relative",
-    options.isCompact
-      ? COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS
-      : COARSE_POINTER_ROW_HEIGHT_CLASS,
+    // Build 77: child (compact) rows use the same row-height token as
+    // top-level rows, so the tighter --room-sidebar-row-height applies to
+    // them too. Coarse stays on the coarse token (2.5rem, up from the
+    // compact class's h-9), so touch targets do not shrink.
+    COARSE_POINTER_ROW_HEIGHT_CLASS,
     showActive
       ? SIDEBAR_ROW_SELECTED_STATE_CLASS
       : SIDEBAR_ROW_INTERACTIVE_STATE_CLASS,
@@ -1123,7 +1124,7 @@ function ThreadRowComponent({
           <span
             className={cn(
               "flex shrink-0 items-center justify-end max-md:pointer-coarse:pointer-events-none",
-              COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS,
+              COARSE_POINTER_ROW_HEIGHT_CLASS,
             )}
           >
             <span

@@ -20,12 +20,12 @@ import { createTestAppHarness } from "../helpers/test-app.js";
  *  Core accepted and finished stays "accepted" in the queue list. This
  *  reconstructs that state faithfully — his data folder is never touched —
  *  and proves the repair Paul asked for: finished turns appear, the stale
- *  queue clears, and nothing is resent. The chair check is his Northwind
+ *  queue clears, and nothing is resent. The chair check is his Everest
  *  thread after install; this is the same shape, on a copy we built. */
 
 const SESSION = "cr_everest_shape";
 const MORNING = [
-  { id: "app_m1", text: "Open the Northwind dashboard", state: "accepted" },
+  { id: "app_m1", text: "Open the Everest dashboard", state: "accepted" },
   { id: "app_m2", text: "Import my bookmarks file", state: "accepted" },
   { id: "app_m3", text: "Summarise what the dashboard shows", state: "accepted" },
   // The response was lost too, so this one never even left "sending" —
@@ -53,7 +53,7 @@ async function desynced() {
   const harness = await createTestAppHarness();
   ensurePersonalProject(harness.db);
   const db = harness.db;
-  const thread = seedThread(harness.deps, { projectId: getPersonalProject(db)!.id, title: "Northwind" });
+  const thread = seedThread(harness.deps, { projectId: getPersonalProject(db)!.id, title: "Everest" });
   db.update(threads).set({ executionTarget: "cloud", providerId: "claude-code", status: "active" })
     .where(eq(threads.id, thread.id)).run();
   // Old numbering: far past the Core's new end. The finished turns are
@@ -125,7 +125,7 @@ describe("cursor past the end, queue full of finished messages", () => {
     // The blind-review gap (2026-12-18). This branch used to settle the
     // receipts and jump the cursor to the Core's end, so a teleported or
     // imported thread kept its local half and lost every turn that
-    // finished during the desync — Paul's exact Northwind symptom, with
+    // finished during the desync — Paul's exact Everest symptom, with
     // the queue fixed and the conversation still missing.
     const { harness, db, threadId } = await desynced();
     try {

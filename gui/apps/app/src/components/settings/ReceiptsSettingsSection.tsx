@@ -5,7 +5,10 @@ import {
   SettingsSection,
   SettingsWithControl,
 } from "@/components/ui/settings-section";
-import { useReceiptsConfig } from "@/lib/receipts";
+import {
+  DEFAULT_RECEIPTS_SERVICE_URL,
+  useReceiptsConfig,
+} from "@/lib/receipts";
 
 // War Room Receipts: the receipts service on the War Room server
 // generates a plain-language receipt for every thread that changes a
@@ -32,7 +35,7 @@ export function ReceiptsSettingsSection() {
             aria-label="Receipts service URL"
             value={serviceUrl}
             onChange={(event) => setServiceUrl(event.target.value)}
-            placeholder="http://your-server:9861"
+            placeholder={DEFAULT_RECEIPTS_SERVICE_URL}
             autoComplete="off"
             spellCheck={false}
             className="w-72"
@@ -40,7 +43,7 @@ export function ReceiptsSettingsSection() {
         </SettingsWithControl>
         <SettingsWithControl
           label="Token"
-          description="Bearer token your receipts service checks. Leave the URL blank and Receipts stays off."
+          description="Bearer token the receipts service checks. It lives on the server at /etc/warroom/receipts-token."
         >
           <Input
             aria-label="Receipts service token"

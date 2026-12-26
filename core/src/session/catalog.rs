@@ -17,11 +17,38 @@ const CATALOG_REFRESH_TTL: Duration = Duration::from_secs(60);
 /// Successful catalog probes slower than this are recorded as diagnostics so hanging CLIs stand out.
 const SLOW_CATALOG_PROBE_MS: u64 = 5_000;
 /// Cap `/v1/capabilities` probing below the GUI status client's 5 s timeout
-/// (2026-12-17): at 20 s a sleeping gpu-box behind the OpenCode probe made
+/// (2026-12-17): at 20 s a sleeping deb-gpu behind the OpenCode probe made
 /// every status poll abort client-side for ~a minute, holding up harnesses
 /// that were never slow. Probes past this detach and keep warming the cache,
 /// so the next poll picks their results up.
 const CAPABILITIES_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Build 77's scheduled refresh: the OpenRouter catalogue on its own 6-hour
+/// freshness window, the harness catalogues daily.
+const OPENROUTER_REFRESH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const HARNESS_REFRESH_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn system_time_ms(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|age| age.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// One harness's entry in a catalogue-refresh report: how many models the
+/// fresh probe found, and when that list was read (ms since the epoch).
+fn refreshed_entry(models: &[runtime::Model], at: SystemTime) -> Value {
+    json!({"models":models.len(),"at":system_time_ms(at)})
+}
+
+/// A failed refresh probe's entry: the previous list's count and stamp with
+/// the error and `stale`, or zero models when there was no previous list.
+fn failed_entry(error: &str, previous: Option<&(SystemTime, Vec<runtime::Model>)>) -> Value {
+    match previous {
+        Some((at, models)) => {
+            json!({"models":models.len(),"at":system_time_ms(*at),"error":error,"stale":true})
+        }
+        None => json!({"models":0,"at":now_ms(),"error":error,"stale":false}),
+    }
+}
 
 /// What starting Claude with an exact model its catalog omits found for that model (#1059).
 #[derive(Clone)]
@@ -326,11 +353,198 @@ impl Manager {
     }
 
     pub(super) async fn model_catalog(&self, kind: runtime::Kind) -> Result<Vec<runtime::Model>> {
-        self.catalog(kind, CachePolicy::Standard, false).await
+        self.catalog(kind, CachePolicy::Standard, false, false).await
+    }
+
+    /// The slot's saved list and when it was read, without probing: a refresh
+    /// snapshots this before invalidating, so a failed probe can put it back
+    /// (stale-beats-empty, build 77).
+    async fn saved_entry(
+        &self,
+        kind: runtime::Kind,
+    ) -> Option<(SystemTime, Vec<runtime::Model>)> {
+        let slot = self.catalog_slot(kind)?;
+        slot.entry
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|entry| entry.models.clone())
+    }
+
+    /// Puts a snapshot back after a failed refresh probe. `catalog` drops the
+    /// old list on failure because the generation moved (right for a login
+    /// change, wrong for a refresh), so the refresh restores it under the new
+    /// generation — unless a racing probe already filled the slot.
+    async fn restore_catalog(
+        &self,
+        kind: runtime::Kind,
+        at: SystemTime,
+        models: Vec<runtime::Model>,
+    ) {
+        let Some(slot) = self.catalog_slot(kind) else {
+            return;
+        };
+        let mut entry = slot.entry.lock().await;
+        if entry.as_ref().is_some_and(|held| held.models.is_some()) {
+            return;
+        }
+        *entry = Some(CatalogEntry {
+            generation: slot.generation.load(Ordering::Acquire),
+            fingerprint: catalog_fingerprint(&self.config, kind),
+            models: Some((at, models)),
+            failure: Some((SystemTime::now(), "model catalog unavailable")),
+        });
+    }
+
+    /// One harness's explicit refresh: invalidate, probe fresh, and on failure
+    /// keep serving the previous list and say so in the entry.
+    async fn refresh_one(self: &Arc<Self>, kind: runtime::Kind) -> Value {
+        if !self.config.harnesses.contains_key(&kind) {
+            return json!({"models":0,"at":now_ms(),"error":"harness is not configured"});
+        }
+        let previous = self.saved_entry(kind).await;
+        // Invalidation also clears the Claude probe cache (invalidate_catalog).
+        self.invalidate_catalog(kind);
+        match self
+            .catalog(kind, CachePolicy::Standard, false, true)
+            .await
+        {
+            Ok(models) => {
+                let at = self
+                    .saved_entry(kind)
+                    .await
+                    .map_or_else(SystemTime::now, |(at, _)| at);
+                refreshed_entry(&models, at)
+            }
+            Err(error) => {
+                if let Some((at, models)) = &previous {
+                    self.restore_catalog(kind, *at, models.clone()).await;
+                }
+                failed_entry(&error.message(), previous.as_ref())
+            }
+        }
+    }
+
+    /// The Pi/OpenRouter entry of a refresh: a forced catalogue fetch through
+    /// the same path as `GET /v1/warroom/openrouter-models?refresh=1`, which
+    /// already serves its stale cache when the fetch fails.
+    async fn refresh_openrouter(self: &Arc<Self>) -> Value {
+        match self.openrouter_catalog.models(true).await {
+            Ok(value) => {
+                let models = value["data"].as_array().map_or(0, Vec::len);
+                let at = value["fetched_at"].as_i64().unwrap_or_else(|| now_ms() as i64);
+                let mut entry = json!({"models":models,"at":at,"source":"openrouter"});
+                if value["stale"] == true {
+                    entry["stale"] = json!(true);
+                }
+                entry
+            }
+            Err(message) => {
+                json!({"models":0,"at":now_ms(),"error":message,"source":"openrouter"})
+            }
+        }
+    }
+
+    /// Build 77: `POST /v1/catalog/refresh` — Paul's update button. Every
+    /// catalogue is invalidated and probed fresh in parallel; a failed probe
+    /// keeps its previous list and reports the error in its own entry, never
+    /// blanking the catalogue. Antigravity's entry also carries the saved
+    /// `cloudroom-models` stamp, because that half only changes on re-sign-in.
+    pub async fn refresh_catalog(self: &Arc<Self>) -> Value {
+        self.refresh_catalog_inner(true).await
+    }
+
+    async fn refresh_catalog_inner(self: &Arc<Self>, include_openrouter: bool) -> Value {
+        let mut probes = tokio::task::JoinSet::new();
+        for kind in [
+            runtime::Kind::Claude,
+            runtime::Kind::Codex,
+            runtime::Kind::OpenCode,
+            runtime::Kind::Antigravity,
+        ] {
+            let manager = self.clone();
+            probes.spawn(async move { (kind, manager.refresh_one(kind).await) });
+        }
+        if include_openrouter {
+            let manager = self.clone();
+            probes.spawn(async move {
+                (
+                    runtime::Kind::Pi,
+                    manager.refresh_openrouter().await,
+                )
+            });
+        }
+        let mut harnesses = serde_json::Map::new();
+        while let Some(result) = probes.join_next().await {
+            let Ok((kind, mut entry)) = result else {
+                continue;
+            };
+            let name = match kind {
+                runtime::Kind::Claude => "claude",
+                runtime::Kind::Codex => "codex",
+                runtime::Kind::OpenCode => "opencode",
+                runtime::Kind::Antigravity => "antigravity",
+                runtime::Kind::Pi => "pi",
+                _ => continue,
+            };
+            if kind == runtime::Kind::Antigravity {
+                let now = SystemTime::now();
+                match runtime::antigravity::saved_models_modified(&self.config) {
+                    Some(modified) => {
+                        entry["saved_models_at"] = json!(system_time_ms(modified));
+                        entry["saved_models_age_ms"] =
+                            json!(runtime::antigravity::saved_models_age_ms(modified, now));
+                    }
+                    None => {
+                        entry["saved_models_at"] = Value::Null;
+                        entry["saved_models_age_ms"] = Value::Null;
+                    }
+                }
+            }
+            if kind == runtime::Kind::Claude {
+                entry["version"] = runtime::claude_version::snapshot();
+            }
+            if kind == runtime::Kind::Pi {
+                // The same entry under both names the GUI uses for this catalogue.
+                harnesses.insert("openrouter".into(), entry.clone());
+            }
+            harnesses.insert(name.into(), entry);
+        }
+        json!({"version":1,"refreshed_at":now_ms(),
+            "claude_version":runtime::claude_version::snapshot(),
+            "harnesses":Value::Object(harnesses)})
+    }
+
+    /// The refresh on a timer, riding the same path as the button: the
+    /// OpenRouter catalogue every 6 hours (its own freshness window), the
+    /// harness catalogues daily. Failures keep the saved lists, as a manual
+    /// refresh does, so a sleeping or offline upstream changes nothing.
+    pub fn start_catalog_refresh_loop(self: &Arc<Self>) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            const STEP: Duration = Duration::from_secs(60);
+            let (mut since_openrouter, mut since_harness) = (Duration::ZERO, Duration::ZERO);
+            while !manager.is_stopping() {
+                tokio::time::sleep(STEP).await;
+                if manager.is_stopping() {
+                    break;
+                }
+                since_openrouter += STEP;
+                since_harness += STEP;
+                if since_openrouter >= OPENROUTER_REFRESH_EVERY {
+                    since_openrouter = Duration::ZERO;
+                    let _ = manager.openrouter_catalog.models(true).await;
+                }
+                if since_harness >= HARNESS_REFRESH_EVERY {
+                    since_harness = Duration::ZERO;
+                    manager.refresh_catalog_inner(false).await;
+                }
+            }
+        });
     }
 
     pub(super) async fn saved_catalog(&self, kind: runtime::Kind) -> Result<Vec<runtime::Model>> {
-        self.catalog(kind, CachePolicy::SavedOk, false).await
+        self.catalog(kind, CachePolicy::SavedOk, false, false).await
     }
 
     /// Whether `model` accepts `reasoning`. The saved list answers first, so a start never waits for a refresh
@@ -349,7 +563,7 @@ impl Manager {
         }
         check(
             &self
-                .catalog(kind, CachePolicy::RefreshIfStale, false)
+                .catalog(kind, CachePolicy::RefreshIfStale, false, false)
                 .await?,
         )
         .ok_or(Error::Conflict("invalid model"))
@@ -426,6 +640,7 @@ impl Manager {
         kind: runtime::Kind,
         policy: CachePolicy,
         acquire_permit: bool,
+        explicit: bool,
     ) -> Result<Vec<runtime::Model>> {
         let Some(slot) = self.catalog_slot(kind) else {
             return Err(Error::Conflict("model catalog unavailable"));
@@ -491,7 +706,11 @@ impl Manager {
                 runtime::hermes::list_models(&self.config, &self.storage).await
             }
             runtime::Kind::Antigravity => (
-                runtime::antigravity::models(&self.config, &self.storage).await,
+                if explicit {
+                    runtime::antigravity::models_explicit(&self.config, &self.storage).await
+                } else {
+                    runtime::antigravity::models(&self.config, &self.storage).await
+                },
                 None,
             ),
             _ => runtime::models(&self.config, kind).await,
@@ -648,7 +867,7 @@ impl Manager {
                             && runtime::antigravity::saved_models(&manager.config)
                                 .is_ok_and(|saved| !saved.is_empty()));
                         let models = match manager
-                            .catalog(kind, CachePolicy::Capabilities, needs_permit)
+                            .catalog(kind, CachePolicy::Capabilities, needs_permit, false)
                             .await
                         {
                             Ok(models) => json!(models),
@@ -999,6 +1218,102 @@ mod tests {
             kept.cached(at_3m, 1, 42, CachePolicy::RefreshIfStale)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn refresh_entries_report_counts_stamps_and_errors() {
+        let checked = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let ok = refreshed_entry(&sample_models(), checked);
+        assert_eq!(ok, json!({"models":1,"at":1_700_000_000_000i64}));
+        // A failed probe with a previous list reports that list, marked stale.
+        let kept = failed_entry(
+            "model catalog unavailable",
+            Some(&(checked, sample_models())),
+        );
+        assert_eq!(
+            kept,
+            json!({"models":1,"at":1_700_000_000_000i64,"error":"model catalog unavailable","stale":true})
+        );
+        // With no previous list there is nothing to keep: zero, with the error.
+        let empty = failed_entry("model catalog unavailable", None);
+        assert_eq!(empty["models"], 0);
+        assert_eq!(empty["error"], "model catalog unavailable");
+        assert_eq!(empty["stale"], false);
+    }
+
+    #[tokio::test]
+    async fn refresh_invalidates_slots_and_a_failed_probe_keeps_the_previous_list() {
+        let mut harnesses = BTreeMap::new();
+        for (kind, name) in [
+            (runtime::Kind::Codex, "codex"),
+            (runtime::Kind::Claude, "claude"),
+        ] {
+            harnesses.insert(
+                kind,
+                HarnessConfig {
+                    // No such binary: every probe fails fast, which is the point.
+                    binary: format!("/nonexistent/{name}").into(),
+                    home: std::env::temp_dir().join(format!("zendo-refresh-{name}")),
+                    model: "test".into(),
+                    provider: None,
+                },
+            );
+        }
+        let (manager, dir) = super::super::test_manager("catalog-refresh", harnesses);
+        let checked = SystemTime::now();
+        for kind in [runtime::Kind::Codex, runtime::Kind::Claude] {
+            let slot = manager.catalog_slot(kind).unwrap();
+            *slot.entry.lock().await = Some(CatalogEntry {
+                generation: slot.generation.load(Ordering::Acquire),
+                fingerprint: catalog_fingerprint(&manager.config, kind),
+                models: Some((checked, sample_models())),
+                failure: None,
+            });
+        }
+        manager.claude_probes.lock().unwrap().insert(
+            "test-model".into(),
+            Arc::new(tokio::sync::Mutex::new(None)),
+        );
+        let generations: Vec<u64> = [runtime::Kind::Codex, runtime::Kind::Claude]
+            .iter()
+            .map(|kind| {
+                manager
+                    .catalog_slot(*kind)
+                    .unwrap()
+                    .generation
+                    .load(Ordering::Acquire)
+            })
+            .collect();
+
+        for (index, kind) in [runtime::Kind::Codex, runtime::Kind::Claude]
+            .into_iter()
+            .enumerate()
+        {
+            let entry = manager.refresh_one(kind).await;
+            // The slot was invalidated even though the probe failed.
+            assert!(
+                manager
+                    .catalog_slot(kind)
+                    .unwrap()
+                    .generation
+                    .load(Ordering::Acquire)
+                    > generations[index],
+                "{kind:?} generation did not move"
+            );
+            // Stale-beats-empty: the previous list is reported, with the error,
+            // and is still the list the slot serves.
+            assert_eq!(entry["models"], 1, "{kind:?}: {entry}");
+            assert_eq!(entry["stale"], true, "{kind:?}: {entry}");
+            assert!(entry["error"].as_str().is_some_and(|e| !e.is_empty()));
+            let (at, models) = manager
+                .saved_entry(kind)
+                .await
+                .expect("the previous list survives a failed refresh");
+            assert_eq!((at, models.len()), (checked, 1));
+        }
+        // The Claude probe cache was cleared by the refresh's invalidation.
+        assert!(manager.claude_probes.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

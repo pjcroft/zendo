@@ -1,0 +1,16 @@
+[Unit]
+Description=Zendo core browser live view (x11vnc on :99, loopback 5900)
+Requires=warroom-xvfb.service
+After=warroom-xvfb.service
+
+[Service]
+Type=simple
+User=cloudroom-agent
+# No VNC password at Paul's direction (2026-12-13): the stream is only
+# reachable over his tailnet, so Tailscale membership is the gate.
+ExecStart=/usr/bin/x11vnc -display :99 -rfbport 5900 -nopw -localhost -shared -forever -noxdamage -quiet
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

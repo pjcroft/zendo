@@ -507,7 +507,7 @@ fn usage_update(update: &Value) -> Option<Value> {
     // one, which is why they're carried as a named segment (`turnTokens`, named in `usage_event`) for
     // the session layer to fold into session totals. Input is new input: cache reads sit outside it,
     // and input + output + cache reads + cache writes is exactly `totalTokens` in all 250 readings
-    // the server's journal held on 2026-12-19. Thought tokens are already inside output there (never
+    // warroom's journal held on 2026-12-19. Thought tokens are already inside output there (never
     // larger, never added again in the total), so they're kept only as a note of how much of the
     // output was thinking; adding them would bill Gemini's thinking twice. OpenCode is the opposite
     // way round — see opencode.rs. The other ACP harnesses send no `_meta.antigravity`, so their
@@ -1628,7 +1628,7 @@ mod tests {
         );
     }
 
-    /// A real Gemini session, as the server's journal recorded it: Antigravity's counts ride in every
+    /// A real Gemini session, as warroom's journal recorded it: Antigravity's counts ride in every
     /// `usage_update`, cumulative within the prompt, and Core used to keep them only in the native
     /// frame. They have to come out as a named segment, or a Gemini session goes on looking
     /// unmeasured for work Core could have counted to the token.

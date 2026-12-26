@@ -1422,4 +1422,18 @@ describe("buildModelNavRows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Provider and model" }));
     expect(screen.queryByText("Short")).toBeNull();
   });
+  it("always shows Refresh model lists in the popover footer (build 77)", () => {
+    renderPicker({});
+    fireEvent.click(screen.getByRole("button", { name: "Provider and model" }));
+    expect(
+      screen.getByRole("button", { name: "Refresh model lists" }),
+    ).toBeTruthy();
+    cleanup();
+    // Even on a tab with no models: the button is how Paul gets them back.
+    renderPicker({ modelOptions: [], modelValue: "" });
+    fireEvent.click(screen.getByRole("button", { name: "Provider and model" }));
+    expect(
+      screen.getByRole("button", { name: "Refresh model lists" }),
+    ).toBeTruthy();
+  });
 });

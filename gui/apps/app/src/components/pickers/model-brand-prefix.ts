@@ -1,6 +1,8 @@
+import type { ProviderInfo } from "@cloudroom/domain";
 import type { PickerOption } from "./OptionPicker";
 
 export interface ProviderPickerOption extends PickerOption<string> {
+  iconProvider?: Pick<ProviderInfo, "id" | "strings">;
   brandPrefix?: string;
   planModeCopy?: string;
   installUrl?: string;

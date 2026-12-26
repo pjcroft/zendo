@@ -213,7 +213,7 @@ function buildProjectResponsesFromRows(
     sources: sourcesByProjectId.get(project.id) ?? [],
     grantFolder: (project as { grantFolder?: string | null }).grantFolder ?? null,
     // The settings page used to disable "Remove checkout" for a last
-    // source outright, which stranded Northwind's dead /Volumes/Work row
+    // source outright, which stranded Everest's dead /Volumes/Work row
     // even after the delete route learned to allow it. The server is
     // the one that knows, so it says so here.
     serverOnly: projectServerOnly(deps, project.id),
@@ -720,7 +720,7 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
     // A project that lives on the server only doesn't need a source on
     // any Mac — build 70's server folders never had one. Refusing the
     // last source here stranded exactly the dead rows Paul needs gone:
-    // Northwind's /Volumes/Work checkout, after he keeps the project on
+    // Everest's /Volumes/Work checkout, after he keeps the project on
     // the server only. A grant project is the same shape.
     const serverOnly = Boolean(project.grantFolder)
       || linkedFolderStatus(deps, projectId).kind === "server-only";

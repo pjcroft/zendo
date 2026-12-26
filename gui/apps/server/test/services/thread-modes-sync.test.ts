@@ -218,7 +218,7 @@ describe("Short and Lean sync", () => {
         short: false,
         lean: true,
       });
-      // Once the server has the new build, the same row goes up as saved.
+      // Once the G5 has the new build, the same row goes up as saved.
       const updated = core(true, old.meta);
       await new CoreThreadSync(ctx.rt).run(
         ctx.hub,

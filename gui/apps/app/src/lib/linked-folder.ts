@@ -50,7 +50,7 @@ export interface LinkedFolderStatus {
   syncing?: boolean;
 }
 
-/** `/Users/alex/Documents/APP Test` reads as `Documents/APP Test` — the part Paul recognises. */
+/** `/Users/paul/Documents/APP Test` reads as `Documents/APP Test` — the part Paul recognises. */
 export function shortMacPath(path: string): string {
   const home = path.match(/^\/Users\/[^/]+\/(.+)$/);
   return home ? home[1] : path;

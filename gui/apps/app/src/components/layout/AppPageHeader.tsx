@@ -21,6 +21,7 @@ import { useBrandMark } from "@/hooks/useBrandMark";
 import { useDesktopWindowState } from "@/hooks/useDesktopWindowState";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
+import { SkillsHeaderButton } from "./SkillsHeaderButton";
 import { BrandMark } from "./BrandMark";
 
 export const HEADER_ICON_BUTTON_CLASS = COARSE_POINTER_HEADER_ICON_BUTTON_CLASS;
@@ -39,6 +40,7 @@ export const COMPACT_SHELF_HIDDEN_PAGE_HEADER_ACTIONS_CLASS =
 const BRAND_MARK_MIN_ROW_WIDTH = 640;
 
 interface AppPageHeaderProps {
+  showSkills?: boolean;
   center?: ReactNode;
   actions?: ReactNode;
   className?: string;
@@ -49,6 +51,7 @@ interface AppPageHeaderProps {
 }
 
 export function AppPageHeader({
+  showSkills = false,
   center,
   actions,
   className,
@@ -112,6 +115,7 @@ export function AppPageHeader({
           !showBrandMark && topLeftReserveClass,
         )}
       >
+        {showSkills && !showBrandMark ? <SkillsHeaderButton /> : null}
         {center ? (
           <div className="flex min-w-0 flex-1 items-center">
             <div
@@ -126,6 +130,7 @@ export function AppPageHeader({
         ) : (
           <div className="min-w-0 flex-1" />
         )}
+        {showBrandMark && showSkills ? <SkillsHeaderButton /> : null}
         {showBrandMark ? <BrandMark /> : null}
         {actions ? (
           <div

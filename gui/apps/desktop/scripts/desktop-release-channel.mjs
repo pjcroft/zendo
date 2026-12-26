@@ -3,7 +3,7 @@ const LEGACY_DESKTOP_RELEASE_CHANNEL_ENV_NAME = "BB_DESKTOP_RELEASE_CHANNEL";
 
 // War Room: updates are disabled by pointing the feed at a dead loopback
 // address. This is a personal fork — it must never auto-update into a
-// stock upstream Cloudroom build. Rebuilds ship by hand (see build-on-mac.sh).
+// stock upstream Cloudroom build. Rebuilds ship by hand (see BUILD-PLAN.md).
 export const CLOUDROOM_UPDATE_BASE_URL =
   "https://127.0.0.1:9/war-room-updates-disabled/";
 

@@ -14,6 +14,17 @@ import {
 import { resetAllCrashedPluginSlotsForTest } from "./PluginSlotMount";
 import { PluginPendingInteractionComposer } from "./PluginPendingInteractionComposer";
 import { makePluginRegistrationSet } from "@/test/fixtures/plugins";
+import {
+  markPluginFrontendsSettled,
+  resetPluginFrontendBootStateForTest,
+} from "@/lib/plugin-frontend-boot-state";
+import { bootPluginFrontends, schedulePluginFrontendReconcile } from "@/lib/plugin-frontend-lazy";
+
+vi.mock("@/lib/plugin-frontend-lazy", () => ({
+  bootPluginFrontends: vi.fn(async () => {}),
+  schedulePluginFrontendReconcile: vi.fn(),
+  createRetryingModuleLoader: <T,>(load: () => Promise<T>) => load,
+}));
 
 function renderComposer(ui: React.ReactElement) {
   return render(
@@ -53,6 +64,7 @@ afterEach(() => {
   cleanup();
   resetPluginSlotStoreForTest();
   resetAllCrashedPluginSlotsForTest();
+  resetPluginFrontendBootStateForTest();
   vi.restoreAllMocks();
 });
 
@@ -200,6 +212,9 @@ describe("PluginPendingInteractionComposer", () => {
   });
 
   it("keeps a host-owned cancel fallback when the renderer is missing", () => {
+    // Build 78: "unavailable" is only honest once the plugin frontends
+    // have settled and the renderer is still missing.
+    markPluginFrontendsSettled();
     renderComposer(
       <PluginPendingInteractionComposer
         interaction={interaction}
@@ -214,6 +229,26 @@ describe("PluginPendingInteractionComposer", () => {
     );
     expect(screen.getByText(/form is unavailable/i)).toBeDefined();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+  });
+
+  it("loads the frontend on demand instead of declaring the form unavailable while frontends are unsettled", () => {
+    renderComposer(
+      <PluginPendingInteractionComposer
+        interaction={interaction}
+        request={{
+          pluginId: "secrets",
+          rendererId: "secret-request",
+          title: interaction.payload.title,
+          data: interaction.payload.data,
+        }}
+        dismissal="cancel"
+      />,
+    );
+    expect(screen.getByText(/loading the plugin form/i)).toBeDefined();
+    expect(screen.queryByText(/form is unavailable/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(bootPluginFrontends).toHaveBeenCalled();
+    expect(schedulePluginFrontendReconcile).toHaveBeenCalled();
   });
 
   it("resolves the form through the slot store once the renderer registers", () => {
@@ -233,7 +268,11 @@ describe("PluginPendingInteractionComposer", () => {
         dismissal="stop-turn"
       />,
     );
-    expect(screen.getByText(/form is unavailable/i)).toBeDefined();
+    // Build 78: before the renderer registers the card is a loading
+    // card, not the old dead-end "unavailable" — that was the chair
+    // failure this build remembers.
+    expect(screen.getByText(/loading the plugin form/i)).toBeDefined();
+    expect(screen.queryByText(/form is unavailable/i)).toBeNull();
 
     setPluginSlotRegistrations(
       "secrets",

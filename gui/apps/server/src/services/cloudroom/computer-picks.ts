@@ -5,7 +5,11 @@ import { HARNESS_NAMES, isCloudProvider } from "./events.js";
 import { checkPreviewsNow, helperDevice } from "./previews.js";
 
 // When two or more of the user's computers could run a Cloud agent's Mac command, Core asks which one
-// (core/src/mac/pick.rs, #232). This shows the Connect plugin's card in the chat and sends the answer back to Core.
+// (core/src/mac/pick.rs, #232). This shows the computer-pick card in the chat and sends the answer back to Core.
+// Build 78: the card itself now ships in the GUI (apps/app/src/components/plugin/ComputerPickCard.tsx, registered
+// by apps/app/src/lib/computer-pick-registration.ts) — it used to be the Connect plugin's slot, and Connect is
+// retired in Zendo, so the slot never registered and every pick dead-ended as "unavailable" (2026-12-21).
+// The pluginId stays "connect": it is only the routing id the GUI's chat-card classification matches on.
 const PLUGIN_ID = "connect";
 const RENDERER_ID = "computer-pick"; // COMPUTER_PICK_RENDERER_ID in plugins/connect/computer-pick.tsx
 const CARD_MS = 5 * 60_000; // Core waits as long.

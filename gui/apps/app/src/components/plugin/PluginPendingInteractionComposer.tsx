@@ -2,13 +2,19 @@ import {
   PendingInteractionShell,
   type PendingInteractionSourceThread,
 } from "@/components/thread/pending-interactions/PendingInteractionShell";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink } from "react-router";
 import { Button } from "@cloudroom/shared-ui/button";
 import type { JsonValue, PendingInteraction } from "@cloudroom/domain";
 import { PluginSlotMount } from "./PluginSlotMount";
 import { drawsOwnPluginInteractionCard, isChatCardPluginInteraction, resolvePendingInteraction } from "@/lib/plugin-slot-resolvers";
 import { usePluginSlots } from "@/lib/plugin-slots";
+import { usePluginFrontendsSettled } from "@/lib/plugin-frontend-boot-state";
+import { ensureComputerPickSlot } from "@/lib/computer-pick-registration";
+import {
+  bootPluginFrontends,
+  schedulePluginFrontendReconcile,
+} from "@/lib/plugin-frontend-lazy";
 import { useStopThread } from "@/hooks/mutations/thread-runtime-mutations";
 import { sdk } from "@/lib/sdk";
 
@@ -48,6 +54,34 @@ export function PluginPendingInteractionComposer({
       ),
     [request.pluginId, request.rendererId, pendingInteractions],
   );
+  // Zendo build 78: a missing slot used to render "The plugin form is
+  // unavailable" the moment an interaction arrived, even though the
+  // plugin's frontend was still loading — or had been dropped from the
+  // slot snapshot by a reconcile that committed an empty/failed fetch
+  // (the hub's plugins-changed spam drives those constantly on Paul's
+  // MacBook). A plugin form is how an agent asks for a secret or a
+  // decision, so dead-ending it on a snapshot race cost real turns.
+  // Now: while no slot resolves, ask the frontend runtime to boot and
+  // re-reconcile, and show a loading card. "Unavailable" is only
+  // honest once the frontends have settled and the slot is still
+  // missing — that means the plugin really isn't installed here.
+  const frontendsSettled = usePluginFrontendsSettled();
+  const askedForFrontend = useRef(false);
+  useEffect(() => {
+    if (slot !== null) {
+      askedForFrontend.current = false;
+      return;
+    }
+    if (askedForFrontend.current) return;
+    askedForFrontend.current = true;
+    // Build 78: the computer pick's card is GUI-registered (its plugin was retired); re-assert it here too,
+    // so a pick renders even if the boot hook hasn't run in this surface.
+    ensureComputerPickSlot();
+    void bootPluginFrontends();
+    schedulePluginFrontendReconcile();
+  }, [slot]);
+  const slotMissing = slot === null;
+  const formLoading = slotMissing && !frontendsSettled;
   const submit = useCallback(
     async (value: JsonValue) => {
       setSubmitting(true);
@@ -126,6 +160,20 @@ export function PluginPendingInteractionComposer({
           />
         </fieldset>
       </PluginSlotMount>
+    ) : formLoading ? (
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Loading the plugin form… {dismissLabel} to continue without it.
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => void cancel()}
+          disabled={submitting}
+        >
+          {dismissLabel}
+        </Button>
+      </div>
     ) : (
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">

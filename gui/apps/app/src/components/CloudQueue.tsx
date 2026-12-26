@@ -3,7 +3,7 @@ import { cn } from "@cloudroom/shared-ui/lib/utils";
 
 // The cloud queue: these cards only say what an upstream account's Cloud is doing and offer Local instead.
 // Zendo build 65 removed every upgrade button, price, plan meter, credits pop-up and queue chip that
-// used to live here -- Paul's Cloud is his server, and it has nothing to sell him.
+// used to live here -- Paul's Cloud is his G5, and it has nothing to sell him.
 export type CloudQueue = { position: number; total: number; regionBlocked: boolean };
 export type CloudCapacity = "paid" | "priority";
 

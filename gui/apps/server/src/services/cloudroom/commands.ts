@@ -214,6 +214,10 @@ class CloudroomService {
     return new ProjectDelete(this.rt);
   }
 
+  async skills(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return (await this.rt.client()).skills(signal);
+  }
+
   // War Room fork (Tweak #23): which browser agents use, kept as a
   // preference on the connected core so every app agrees. Unset (or a
   // core without the key) reads as the default, "server".
@@ -224,6 +228,37 @@ class CloudroomService {
   async setBrowserTarget(target: "server" | "mac"): Promise<"server" | "mac"> {
     await (await this.rt.client()).setPreference("warroom.browserTarget", target);
     return target;
+  }
+
+  /** Build 77: the picker's "Refresh model lists" — the Core re-probes
+   *  every harness (`POST /v1/catalog/refresh`) and answers per harness
+   *  with a model count and time (plus Claude's version state and
+   *  Antigravity's saved-list stamp). A plain forward: no caching at
+   *  this layer, and the renderer's cloud-server bypasses its own two
+   *  catalogue caches on this path, so the answer is never the old
+   *  list. The Core client (core/integrations) has no method for the
+   *  new route yet, so this goes through the same connection the
+   *  client is built from, with the client's own headers. */
+  async catalogRefresh(): Promise<unknown> {
+    const { url, token, gateToken } = await this.rt.coreConnection(undefined, false);
+    const response = await fetch(`${url}/v1/catalog/refresh`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Cloudroom-Token": token,
+        ...(gateToken ? { Cookie: `_port_auth=${gateToken}` } : {}),
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      // Five harness probes, Antigravity's explicit one budgeted at
+      // 30 s by the Core: two minutes is generous, not a hang.
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) {
+      throw new Error(`The Core answered ${response.status} for the catalogue refresh`);
+    }
+    return response.json();
   }
 
   /** Build 56: the core's cached catalogue on a self-hosted core, a direct

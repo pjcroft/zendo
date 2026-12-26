@@ -23,9 +23,8 @@ import {
   type UsageProvider,
 } from "../../provider-usage/usage-schema.js";
 
-// A /usage-quotas payload in the shape the service really sends, with
-// all four providers and errors: []. The numbers are invented; the
-// shape is the point.
+// The live /usage-quotas payload from warroom, 2026-12-14 17:12 UTC —
+// the first with all four providers, errors: [].
 const LIVE_FIXTURE = {
   generated_at: "2026-12-14T17:12:27.520725+00:00",
   providers: [
@@ -86,18 +85,18 @@ const LIVE_FIXTURE = {
         {
           id: "credits",
           label: "Credits",
-          used_percent: 25.0,
+          used_percent: 29.0,
           resets_at: null,
-          cost_usd: { used_cents: 1250, limit_cents: 5000 },
+          cost_usd: { used_cents: 2606, limit_cents: 9000 },
         },
       ],
-      credits_detail: "$37.50 left of $50.00",
+      credits_detail: "$63.94 left of $90.00",
     },
     {
       id: "codex",
       label: "Codex",
       windows: [],
-      credits_detail: "$0.00 today · $1.20 this month",
+      credits_detail: "$0.00 today · $0.03 this month",
     },
   ],
   errors: [],
@@ -105,7 +104,7 @@ const LIVE_FIXTURE = {
 
 const RESOURCE_IDS = ["claude-code", "antigravity", "openrouter", "codex"];
 
-describe("provider-usage consumer chain (four-provider payload)", () => {
+describe("provider-usage consumer chain (live four-provider payload)", () => {
   it("parses with all four providers", () => {
     const payload = parseUsageQuotasPayload(LIVE_FIXTURE);
     expect(payload).not.toBeNull();

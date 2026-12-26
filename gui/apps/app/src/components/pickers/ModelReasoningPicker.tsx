@@ -77,8 +77,9 @@ import {
   OPTION_TRIGGER_CONTENT_CLASS_NAME,
 } from "@cloudroom/shared-ui/option-display";
 import { type PickerOption } from "./OptionPicker";
-import { GpuBoxWakeRow } from "./GpuBoxWakeRow";
-import { ModelPickerHarnessStrip, useEdgeFade } from "./ModelPickerHarnessStrip";
+import { DebGpuWakeRow } from "./DebGpuWakeRow";
+import { CatalogRefreshFooter } from "./CatalogRefreshFooter";
+import { ModelPickerHarnessStrip, PickerHarnessLogo, useEdgeFade } from "./ModelPickerHarnessStrip";
 import { ModelInfoHoverTrigger } from "./ModelInfoHoverCard";
 import { PickerLoadingRows } from "./PickerLoadingRows";
 import {
@@ -149,7 +150,7 @@ export interface ModelReasoningPickerSelection {
 const FAILED_TO_LOAD_MODELS_LABEL = "Failed to load models";
 const EMPTY_MODEL_OPTIONS: readonly ModelPickerOption[] = [];
 // War Room tweak #3: no "Download local model…" row in the picker —
-// Paul's models live on his Core/gpu-box, never on the Mac. Set to true
+// Paul's models live on his Core/deb-gpu, never on the Mac. Set to true
 // to bring the row (and the local-model installer entry) back.
 const SHOW_LOCAL_MODEL_DOWNLOAD = false;
 const preserveModelLabel = (displayName: string): string => displayName;
@@ -312,6 +313,7 @@ export interface ThreadModesConfig {
 
 interface ExtraChoice {
   label: string;
+  providerId?: string;
   icon: ComponentType<{ className?: string }>;
   onSelect: () => void;
 }
@@ -1378,7 +1380,11 @@ export function ModelReasoningPicker({
               stableLabels={previewCatalogForProvider !== undefined}
             >
               {extraChoice ? (
-                <ExtraChoiceButton choice={extraChoice} onClose={() => setOpen(false)} />
+                <ExtraChoiceButton
+                  choice={extraChoice}
+                  provider={providerOptions.find((option) => option.value === extraChoice.providerId)?.iconProvider}
+                  onClose={() => setOpen(false)}
+                />
               ) : null}
               {inRouter && <ConnectHarnessButton onClose={() => setOpen(false)} />}
             </ModelPickerHarnessStrip>
@@ -1610,14 +1616,14 @@ export function ModelReasoningPicker({
                   </button>
                 ) : null}
 
-                {/* Zendo tweak #7: manual wake for the gpu-box box
+                {/* Zendo tweak #7: manual wake for the deb-gpu box
                     whose models OpenCode serves. Only on the OpenCode
                     tab; the row hides itself when no wake service is
                     configured. */}
                 {activeProviderId === "acp-opencode" &&
                 !lockModelSelection &&
                 !activeModelIsLoading ? (
-                  <GpuBoxWakeRow />
+                  <DebGpuWakeRow />
                 ) : null}
 
                 {lockModelSelection || activeModelIsLoading ? null : (
@@ -1692,6 +1698,11 @@ export function ModelReasoningPicker({
             </MenuHoverProvider>
           </div>
         </div>
+        {/* Build 77: always-visible footer — "Refresh model lists".
+            It lives outside the scrolling list, and its report
+            replaces the button in place while the popover stays
+            open (see CatalogRefreshFooter). */}
+        <CatalogRefreshFooter />
       </PopoverContent>
     </Popover>
   );
@@ -2036,12 +2047,13 @@ function ReasoningStepButtons({
 /** Looks like a harness tab that is not open: its logo, and its name on hover. */
 function ExtraChoiceButton({
   choice,
+  provider,
   onClose,
 }: {
   choice: ExtraChoice;
+  provider?: ProviderPickerOption["iconProvider"];
   onClose: () => void;
 }) {
-  const Logo = choice.icon;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -2055,7 +2067,10 @@ function ExtraChoiceButton({
           }}
           className="flex h-7 shrink-0 items-center rounded-lg px-1.5 text-subtle-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground pointer-coarse:h-10 pointer-coarse:px-2.5"
         >
-          <Logo className="size-4 shrink-0 pointer-coarse:size-5" />
+          <PickerHarnessLogo
+            logo={choice.icon}
+            provider={provider ?? (choice.providerId === undefined ? undefined : { id: choice.providerId })}
+          />
         </button>
       </TooltipTrigger>
       <TooltipContent side="top">{choice.label}</TooltipContent>

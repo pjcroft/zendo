@@ -23,21 +23,22 @@ import type {
 // jotai atom (localStorage `room.receiptsService`, @cloudroom/app's
 // lib/receipts.ts). Plugin servers run in the app-server process and
 // cannot read renderer storage, and the usage contract has no config
-// channel — so this plugin carries its own settings. Like Receipts,
-// they ship EMPTY, because the service that collects the quotas isn't
-// part of this repository (see the README); until someone points them
-// at a compatible service, this source reports plainly that it isn't
-// configured instead of fetching anything.
+// channel — so this plugin carries the SAME default constants as its
+// own settings defaults (server.ts). Paul enters nothing new; the
+// settings exist only so the values have one visible place to change.
 
 export interface WarRoomUsageConfig {
   serviceUrl: string;
   token: string;
 }
 
-// Empty on purpose, matching DEFAULT_RECEIPTS_SERVICE_URL /
-// DEFAULT_RECEIPTS_TOKEN in gui/apps/app/src/lib/receipts.ts.
-export const DEFAULT_WARROOM_USAGE_SERVICE_URL = "";
-export const DEFAULT_WARROOM_USAGE_TOKEN = "";
+// Mirrors DEFAULT_RECEIPTS_SERVICE_URL / DEFAULT_RECEIPTS_TOKEN in
+// gui/apps/app/src/lib/receipts.ts (Tweak #16: the Tailscale address —
+// macOS blocks this app's LAN fetches, Tailscale is Paul's route to the
+// server). Keep the two in step.
+export const DEFAULT_WARROOM_USAGE_SERVICE_URL = "http://100.88.255.90:9861";
+export const DEFAULT_WARROOM_USAGE_TOKEN =
+  "d960d0544a58a350e23c45e2a493b7d6fed39b58a8197b81";
 
 /** The shared group label: becomes the popover's machine-selector entry. */
 export const WARROOM_USAGE_GROUP_LABEL = "Zendo server";
@@ -401,20 +402,6 @@ export class WarRoomUsageSource {
       (provider) => provider.resourceId === input.resourceId,
     );
     if (def === undefined) throw new Error("Usage resource no longer exists.");
-    if (this.getConfig().serviceUrl.trim().length === 0) {
-      return {
-        accountKey: null,
-        observedAt: null,
-        usage: {
-          status: "error",
-          plan: null,
-          accountEmail: null,
-          planLabel: null,
-          message:
-            "The usage service isn't configured. It isn't part of this repository, so this source stays off until you point it at a compatible service in the plugin's settings.",
-        },
-      };
-    }
     let payload: QuotaPayload;
     try {
       payload = await this.load(input.refresh);

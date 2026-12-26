@@ -1,0 +1,15 @@
+// Let the agent user start (only start) the core browser and its display.
+// Without this an agent that finds the browser down has no legitimate
+// move — no sudo, a system unit — which is exactly how a thread ended up
+// launching its own Chrome with its own profile on 2026-12-18. Stopping,
+// restarting, masking and every other unit stay root's business, so an
+// agent still can't take Paul's browser away from him.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "cloudroom-agent" &&
+        action.lookup("verb") == "start" &&
+        ["warroom-browser.service", "warroom-xvfb.service",
+         "warroom-vnc.service", "warroom-novnc.service"].indexOf(action.lookup("unit")) >= 0) {
+        return polkit.Result.YES;
+    }
+});

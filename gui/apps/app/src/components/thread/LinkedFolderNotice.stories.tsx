@@ -24,7 +24,7 @@ export default {
 const synced: LinkedFolderStatus = {
   kind: "linked",
   projectId: "test",
-  macPath: "/Users/alex/Documents/test",
+  macPath: "/Users/paulcroft/Documents/test",
   serverPath: "/code/test",
   otherMacPath: null,
   macFolderMissing: false,
@@ -152,7 +152,7 @@ function WindowStage(props: {
             Pinned
           </div>
           <SidebarRow>☁&ensp;Main Chat Thread</SidebarRow>
-          <SidebarRow>☁&ensp;Acme Dashboards</SidebarRow>
+          <SidebarRow>☁&ensp;PPNA Dashboards</SidebarRow>
           <div className="mt-4 px-2 pb-1 text-xs text-muted-foreground">
             test
           </div>
@@ -165,7 +165,7 @@ function WindowStage(props: {
             Threads
           </div>
           <SidebarRow>☁&ensp;Logistics app/dashboard</SidebarRow>
-          <SidebarRow>☁&ensp;Northwind</SidebarRow>
+          <SidebarRow>☁&ensp;Everest</SidebarRow>
           <SidebarRow>☁&ensp;Safety email to Eaton SC</SidebarRow>
           <div className="mt-auto flex items-center justify-between px-2 text-[13px] text-muted-foreground">
             <span>Agent browser</span>

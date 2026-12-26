@@ -98,7 +98,7 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["Voice Input", "dictation speech talk"],
     ["Microphone", "mic audio dictation voice"],
     ["Transcription service", "speaches whisper self-hosted endpoint model speech to text engine on-device offline local built-in mac"],
-    ["gpu-box wake service", "wake-on-lan wol wake gpu-box sleep qwen token warroom server"],
+    ["deb-gpu wake service", "wake-on-lan wol wake deb-gpu sleep qwen token warroom server"],
   ]),
   ...entries("general", "Receipts", [
     ["Receipts", "receipt thread summary cost files changed commands"],

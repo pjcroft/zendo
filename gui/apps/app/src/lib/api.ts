@@ -37,9 +37,9 @@ import {
 } from "./room-desktop";
 import { appToast } from "@/components/ui/app-toast";
 import {
-  getGpuBoxWakeConfig,
-  wakeGpuBoxAndWaitFor,
-} from "./gpu-box-wake";
+  getDebGpuWakeConfig,
+  wakeDebGpuAndWaitFor,
+} from "./deb-gpu-wake";
 
 const HTML_DOCUMENT_PATTERN = /<!doctype html|<html[\s>]/i;
 
@@ -333,27 +333,27 @@ function nonRetryableVoice504(error: unknown): unknown {
 }
 
 const VOICE_WAKE_TIMEOUT_MS = 90_000;
-const VOICE_WAKE_TOAST_ID = "gpu-box-voice-wake";
+const VOICE_WAKE_TOAST_ID = "deb-gpu-voice-wake";
 
 /**
  * War Room tweak #7: a transcription that failed at the network level
- * almost always means gpu-box is asleep. Ask the wake service to wake
+ * almost always means deb-gpu is asleep. Ask the wake service to wake
  * it and wait (bounded) until Speaches answers. The wait is surfaced
  * as a loading toast so it doesn't look like a hang.
  */
-async function wakeGpuBoxForVoice(
+async function wakeDebGpuForVoice(
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const config = getGpuBoxWakeConfig();
+  const config = getDebGpuWakeConfig();
   if (config === null) {
     return false;
   }
-  appToast.loading("Waking gpu-box for voice…", {
+  appToast.loading("Waking deb-gpu for voice…", {
     id: VOICE_WAKE_TOAST_ID,
     duration: Infinity,
   });
   try {
-    return await wakeGpuBoxAndWaitFor(config, "speaches", {
+    return await wakeDebGpuAndWaitFor(config, "speaches", {
       timeoutMs: VOICE_WAKE_TIMEOUT_MS,
       signal,
     });
@@ -466,12 +466,12 @@ export async function transcribeVoiceInput(
     }
   }
   // War Room tweak #4: when a self-hosted transcription endpoint is
-  // configured (Paul's Speaches on gpu-box), recordings go straight
+  // configured (Paul's Speaches on deb-gpu), recordings go straight
   // there and the Core's account-gated transcription (and its
   // "Sign in to Cloudroom" error) is never involved. Tweak #10: this
   // branch runs only for the endpoint engine (or a local selection
   // with no desktop bridge); the "core" engine skips it entirely.
-  // Tweak #7's gpu-box wake lives inside this branch only, so the
+  // Tweak #7's deb-gpu wake lives inside this branch only, so the
   // local engine never sends a wake packet.
   const selfHosted =
     engine === "core" ? null : getSelfHostedTranscriptionConfig();
@@ -486,13 +486,13 @@ export async function transcribeVoiceInput(
     } catch (error) {
       // War Room tweak #7: network-level failure only (the server
       // answering with an error keeps the existing behaviour). Wake
-      // gpu-box once and retry the transcription; if the box doesn't
+      // deb-gpu once and retry the transcription; if the box doesn't
       // come up, the original error stands.
       if (
         error instanceof TranscriptionUnreachableError &&
         !(signal?.aborted ?? false)
       ) {
-        const woke = await wakeGpuBoxForVoice(signal);
+        const woke = await wakeDebGpuForVoice(signal);
         if (woke) {
           return transcribeWithSelfHostedEndpoint(
             file,

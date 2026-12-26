@@ -71,7 +71,16 @@ const builtinDefinitions: Omit<BundledPluginDefinition, "autoInstall">[] = [
   {
     name: "ask-user-question",
     pluginId: "ask-user-question",
-    defaultEnabled: false,
+    // Zendo build 78: on, and always on like secrets. Its
+    // pending-interaction form is one of only two plugin forms the
+    // composer can render; shipping it off by default meant every
+    // AskUserQuestion call dead-ended at "The plugin form is
+    // unavailable". alwaysEnabled matters for existing installs: a
+    // persisted enabled=false from the old default would otherwise win
+    // over the new default forever (plugin-registration only falls back
+    // to defaultEnabled when no row exists).
+    defaultEnabled: true,
+    alwaysEnabled: true,
   },
   {
     name: "automations",
@@ -169,7 +178,7 @@ const builtinDefinitions: Omit<BundledPluginDefinition, "autoInstall">[] = [
   },
   // War Room tweak #17: a shared provider-usage source fed by the War
   // Room server's /usage-quotas endpoint (Claude Pro + Antigravity
-  // quotas collected on the server). Paul's logins live on the server,
+  // quotas collected on warroom). Paul's logins live on the server,
   // which is not an enrolled desktop host, so the host-scoped sources
   // can only measure the Mac and the usage popover always failed.
   // official: false (like backup-login): it is Paul's own plugin, not

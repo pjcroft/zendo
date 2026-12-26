@@ -14,17 +14,22 @@ import { createLocalStorageSyncStorage } from "./browser-storage";
 // mirrors it to ~/receipts on the server, which the nightly backup
 // covers). This lib is only the client: config + fetch/generate.
 //
-// The config is an app-local preference, and it ships EMPTY: the
-// receipts service itself isn't part of this repository (see the
-// README), so Receipts defaults to off. Someone who runs a compatible
-// service fills in its URL and token in Settings; a blank service URL
-// disables the Receipt button's service calls, with a plain message
-// in the dialog rather than a failed fetch.
+// The config follows the tweak #4/#7 pattern (app-local preference,
+// defaults prefilled): the service URL + token describe this Mac's
+// view of a LAN service. The token is Paul's own LAN secret, shipped
+// as the default so both his Macs work out of the box; it also lives
+// root-only on warroom at /etc/warroom/receipts-token. Clearing the
+// service URL disables the Receipt button's service calls.
 
 export const RECEIPTS_STORAGE_KEY = "room.receiptsService";
 
-export const DEFAULT_RECEIPTS_SERVICE_URL = "";
-export const DEFAULT_RECEIPTS_TOKEN = "";
+export const DEFAULT_RECEIPTS_SERVICE_URL = "http://100.88.255.90:9861";
+// The pre-#16 default. A saved copy of this exact LAN URL made Receipts
+// fail away from home (2026-12-16 hotel), so parsing migrates it to the
+// tailnet default. Blank (disabled) and custom URLs are preserved.
+export const LEGACY_RECEIPTS_SERVICE_URL = "http://192.168.2.123:9861";
+export const DEFAULT_RECEIPTS_TOKEN =
+  "d960d0544a58a350e23c45e2a493b7d6fed39b58a8197b81";
 
 export interface ReceiptsConfig {
   serviceUrl: string;
@@ -52,8 +57,12 @@ export function parseReceiptsConfig(
       serviceUrl?: unknown;
       token?: unknown;
     };
+    const storedUrl = typeof serviceUrl === "string" ? serviceUrl : "";
     return {
-      serviceUrl: typeof serviceUrl === "string" ? serviceUrl : "",
+      serviceUrl:
+        storedUrl.trim().replace(/\/+$/, "") === LEGACY_RECEIPTS_SERVICE_URL
+          ? DEFAULT_RECEIPTS_SERVICE_URL
+          : storedUrl,
       token: typeof token === "string" ? token : "",
     };
   } catch {

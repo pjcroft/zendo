@@ -134,6 +134,12 @@ pub const FEATURES: &[&str] = &[
     // (workspace/folder.rs). A GUI checks this before it offers the dialog, because
     // an older Core would still be handing out `/code` itself.
     "chat_folders",
+    // Build 77: `POST /v1/catalog/refresh` invalidates and re-probes every model
+    // catalogue (Claude, Codex, OpenCode, Pi/OpenRouter, Antigravity) and reports
+    // per-harness counts, stamps and errors, keeping the previous list on failure.
+    // A GUI checks this before it offers the update button, because an older Core
+    // has no route to answer it.
+    "catalog_refresh",
 ];
 
 /// The harness binary Core starts, resolved once here. A wake can switch OpenCode 1 to 2, another package behind the
@@ -221,6 +227,7 @@ pub async fn serve(mut config: config::Config) -> Result<(), Box<dyn std::error:
     manager.start_limit_resumer();
     manager.start_uploader();
     manager.start_purge_loop();
+    manager.start_catalog_refresh_loop();
     manager.start_auth_monitor();
     manager.start_repo_sync();
     eprintln!("Zendo listening on {}", listener.local_addr()?);

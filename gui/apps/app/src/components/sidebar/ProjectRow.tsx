@@ -353,7 +353,7 @@ function ProjectThreadTreeGroup({
   return (
     <div
       data-sidebar-sticky-section=""
-      className="relative space-y-0.5"
+      className="relative space-y-px"
       onClickCapture={onClickCapture}
       onPointerDownCapture={onPointerDownCapture}
     >
@@ -654,10 +654,7 @@ const SectionTreeItemRow = memo(function SectionTreeItemRow({
 
   const childrenArea = showChildrenArea ? (
     <div
-      className={cn(
-        "relative",
-        isProjectedSourceEmpty ? "space-y-0" : "space-y-px",
-      )}
+      className="relative space-y-0"
     >
       {showChildren ? (
         <SectionDndSortableList sectionDnd={sectionDnd} parentKey={section.key}>
@@ -850,10 +847,10 @@ export const ThreadTreeNodeRow = memo(function ThreadTreeNodeRow({
   }
 
   return (
-    <SidebarStickyGroup style={sortableStyle} className="space-y-0.5">
+    <SidebarStickyGroup style={sortableStyle} className="space-y-px">
       {row}
       {showChildren ? (
-        <div className="relative space-y-px">
+        <div className="relative space-y-0">
           <ThreadTreeGroupLine parentRowDepth={node.depth} />
           <SidebarWindowedItems
             itemKeys={itemKeys}

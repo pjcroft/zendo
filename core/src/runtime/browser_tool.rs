@@ -5,7 +5,7 @@
 //! thread that succeeded on 2026-12-18 did it by hand-rolling control
 //! calls against a Chrome it had launched itself. The tool lives at
 //! `/usr/local/bin/warroom-browser` on a host that has the browser service
-//! (that service isn't in this repository — see the README); its presence is the switch,
+//! (server-config/browser/ in the build repo); its presence is the switch,
 //! so a cloud sandbox without the service simply doesn't offer it.
 //!
 //! One MCP stdio server covers Claude Code, Codex and every ACP harness

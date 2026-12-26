@@ -15,7 +15,7 @@ const status = (
 ): LinkedFolderStatus => ({
   kind: "linked",
   projectId: "p1",
-  macPath: "/Users/alex/Documents/APP Test",
+  macPath: "/Users/paul/Documents/APP Test",
   serverPath: "/code/APP-Test",
   otherMacPath: null,
   lastError: null,

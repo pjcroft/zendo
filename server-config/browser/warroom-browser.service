@@ -1,0 +1,28 @@
+[Unit]
+Description=Zendo core browser (the one Chrome everyone uses, on :99, CDP 127.0.0.1:9222)
+Requires=warroom-xvfb.service
+After=warroom-xvfb.service
+# A clean quit must not count toward a start limit that then keeps the
+# browser dead: Chrome quitting is ordinary (last tab closed), and the
+# answer is always to bring it back.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cloudroom-agent
+Environment=DISPLAY=:99
+Environment=HOME=/home/cloudroom-agent
+ExecStart=/usr/local/bin/warroom-browser-session.sh
+# always, not on-failure. That one word is why the browser was dead from
+# Wednesday 2026-12-16 22:53 UTC: Chrome exited 0 (a graceful quit, the
+# last window closing), systemd called it a success, and nothing brought
+# it back. Two days later a thread improvised its own Chrome.
+Restart=always
+RestartSec=3
+# Give Chrome time to write cookies and session state on a stop. Killing
+# it early is how a login that would have survived doesn't.
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

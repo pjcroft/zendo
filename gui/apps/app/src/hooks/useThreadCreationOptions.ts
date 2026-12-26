@@ -655,7 +655,7 @@ export function useThreadCreationOptions(
   // Zendo 2026-12-17: Pi's cloud list is synthesized from the Core profile
   // plus Paul's curated selection, so once the profile is known (a held
   // status snapshot counts) the picker must not wait on the Mac's
-  // execution-options catalog — a cold Pi bridge or a sleeping gpu-box
+  // execution-options catalog — a cold Pi bridge or a sleeping deb-gpu
   // behind another harness's probe held hosted models for ~a minute.
   const piCoreKnown =
     cloudCatalogProviderId === "pi" &&
@@ -1031,6 +1031,7 @@ export function useThreadCreationOptions(
           value: p.id,
           label: p.displayName,
           icon: getProviderIconInfo("agent", p.id, p)?.icon,
+          iconProvider: p,
           ...(p.strings?.brandPrefix === undefined
             ? {}
             : { brandPrefix: p.strings.brandPrefix }),

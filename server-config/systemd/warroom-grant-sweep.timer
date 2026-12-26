@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly sweep of expired War Room session grants
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

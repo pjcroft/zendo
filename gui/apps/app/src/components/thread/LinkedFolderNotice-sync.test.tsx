@@ -32,7 +32,7 @@ const server = vi.hoisted(() => ({
 const linked: LinkedFolderStatus = {
   kind: "linked",
   projectId: "p1",
-  macPath: "/Users/alex/Documents/test",
+  macPath: "/Users/paulcroft/Documents/test",
   serverPath: null,
   otherMacPath: null,
   macFolderMissing: false,

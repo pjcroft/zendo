@@ -794,7 +794,7 @@ impl OpenRouterCatalog {
         fs::rename(&temporary, &self.path)
     }
 
-    async fn models(&self, refresh: bool) -> Result<Value, String> {
+    pub(crate) async fn models(&self, refresh: bool) -> Result<Value, String> {
         // The mutex is the single-flight: concurrent callers queue here and
         // the second one finds the first one's fresh cache.
         let mut state = self.state.lock().await;
@@ -914,31 +914,31 @@ mod catalog_tests {
         // that aren't grants at all.
         let mountinfo = "\
 36 25 0:32 / /proc rw,nosuid,nodev,noexec shared:14 - proc proc rw
-412 36 0:88 /Acme /code/grants/nas/work ro,relatime shared:200 - cifs //192.168.50.40/Work ro
-413 36 0:89 / /code/grants/fileserver/storage rw,relatime shared:201 - autofs systemd-1 rw
+412 36 0:88 /Prima /code/grants/qnap/work ro,relatime shared:200 - cifs //192.168.2.90/Work ro
+413 36 0:89 / /code/grants/gmtek/storage rw,relatime shared:201 - autofs systemd-1 rw
 414 36 8:1 / /code rw,relatime shared:202 - ext4 /dev/nvme0n1p2 rw
-415 36 0:90 / /code/grants/nas/macbook\\040tm rw,relatime shared:203 - cifs //192.168.50.40/MacBook\\040TM rw
+415 36 0:90 / /code/grants/qnap/macbook\\040tm rw,relatime shared:203 - cifs //192.168.2.90/MacBook\\040TM rw
 ";
         let fstab = "\
 # grants
 UUID=abc / ext4 defaults 0 1
-//192.168.50.40/Work /code/grants/nas/work cifs ro,credentials=/etc/warroom/secret.cred,_netdev 0 0
-alex@192.168.50.20:/mnt/files /code/grants/fileserver/storage fuse.sshfs rw,noauto,x-systemd.automount,_netdev 0 0
-alex@192.168.50.20:/home/alex /code/grants/fileserver/home fuse.sshfs rw,noauto,x-systemd.automount,_netdev 0 0
-/srv/zendo-data /code none bind 0 0
+//192.168.2.90/Work /code/grants/qnap/work cifs ro,credentials=/etc/warroom/secret.cred,_netdev 0 0
+paul@192.168.2.120:/mnt/storage /code/grants/gmtek/storage fuse.sshfs rw,noauto,x-systemd.automount,_netdev 0 0
+paul@192.168.2.120:/home/paul /code/grants/gmtek/home fuse.sshfs rw,noauto,x-systemd.automount,_netdev 0 0
+/data/zendo /code none bind 0 0
 ";
         let mounts = merge_grant_mounts(parse_fstab(fstab), parse_mountinfo(mountinfo));
         let targets: Vec<&str> = mounts.iter().map(|m| m.target.as_str()).collect();
-        assert_eq!(targets, ["/code/grants/fileserver/home", "/code/grants/fileserver/storage", "/code/grants/nas/macbook tm", "/code/grants/nas/work"]);
+        assert_eq!(targets, ["/code/grants/gmtek/home", "/code/grants/gmtek/storage", "/code/grants/qnap/macbook tm", "/code/grants/qnap/work"]);
         let work = &mounts[3];
         assert!(work.mounted && work.read_only);
-        assert_eq!(work.source, "//192.168.50.40/Work");
+        assert_eq!(work.source, "//192.168.2.90/Work");
         // The bind's root, which only the kernel knows.
-        assert_eq!(work.root, "/Acme");
+        assert_eq!(work.root, "/Prima");
         let storage = &mounts[1];
         assert!(!storage.mounted && !storage.read_only);
-        assert_eq!(storage.source, "alex@192.168.50.20:/mnt/files");
+        assert_eq!(storage.source, "paul@192.168.2.120:/mnt/storage");
         assert_eq!(storage.fstype, "fuse.sshfs");
-        assert_eq!(mounts[2].source, "//192.168.50.40/MacBook TM");
+        assert_eq!(mounts[2].source, "//192.168.2.90/MacBook TM");
     }
 }

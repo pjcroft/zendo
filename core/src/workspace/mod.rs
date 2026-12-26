@@ -270,6 +270,34 @@ impl Workspaces {
         self.shape(workspace) == "chat"
     }
 
+    /// The project folders the boundary pill offers one click away: registered
+    /// workspaces sitting directly under the root, minus the caller's own.
+    /// Chats (their own hidden folders), the root itself and the grant trees
+    /// stay out — grants have their own section in the pill, and a chat's
+    /// folder is nobody's project. Deduped by path, because a continued
+    /// session registers the same folder twice, and sorted by folder name,
+    /// because the registry's own order is by ID.
+    pub fn projects(&self, exclude: &Path) -> Vec<Workspace> {
+        let grants = self.root.join("grants");
+        let mut seen = std::collections::BTreeSet::new();
+        let mut projects: Vec<Workspace> = self
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| self.shape(w) == "project")
+            .filter(|w| w.path.parent() == Some(self.root.as_path()))
+            .filter(|w| !w.path.starts_with(&grants))
+            .filter(|w| w.path != exclude)
+            .filter(|w| seen.insert(w.path.clone()))
+            .collect();
+        projects.sort_by_key(|w| {
+            w.path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+        });
+        projects
+    }
+
     /// The directory a folderless cloud chat gets, registered like any other
     /// workspace so the disk guard, attachments and the edit boundary all treat it
     /// as one. Deterministic in the session ID: a retried start finds the same
@@ -744,6 +772,52 @@ pub(crate) mod tests {
             allocation: Mutex::new(()),
         };
         (base, workspaces)
+    }
+
+    /// The boundary pill's one-click list (build 79): only real project
+    /// folders directly under the root — never the caller's own folder,
+    /// never a chat's hidden folder, never a grant tree, and the same
+    /// folder registered twice (a continued session) appears once.
+    #[test]
+    fn projects_lists_only_project_folders_under_the_root() {
+        let (base, workspaces) = fixture("projects");
+        let alpha = workspaces.resolve("bb_alpha", Some("Alpha")).unwrap();
+        let beta = workspaces.resolve("bb_beta", Some("Beta")).unwrap();
+        // A continued session over the same folder registers it again,
+        // under its own ID and with a parent named.
+        workspaces
+            .register(&Workspace {
+                id: "bb_beta_child".to_owned(),
+                path: beta.path.clone(),
+                parent: Some("bb_beta".to_owned()),
+            })
+            .unwrap();
+        let chat = workspaces.chat("cr_someone").unwrap();
+        // A grant-bounded project, registered the way the Core registers
+        // one: nested under the grants tree's own workspace record, which
+        // sits directly under the root like any project.
+        workspaces
+            .register(&Workspace {
+                id: "bb_grants".to_owned(),
+                path: workspaces.root.join("grants"),
+                parent: None,
+            })
+            .unwrap();
+        let grant = Workspace {
+            id: "bb_grant".to_owned(),
+            path: workspaces.root.join("grants").join("smoke").join("storage"),
+            parent: Some("bb_grants".to_owned()),
+        };
+        workspaces.register(&grant).unwrap();
+        let offered = workspaces.projects(&alpha.path);
+        let paths: Vec<&PathBuf> = offered.iter().map(|w| &w.path).collect();
+        assert_eq!(paths, vec![&beta.path], "offered: {paths:?}");
+        assert!(!paths.contains(&&chat.path));
+        assert!(!paths.contains(&&grant.path));
+        // Nobody is excluded when the caller has no folder of its own.
+        let all = workspaces.projects(Path::new("/nonexistent"));
+        assert_eq!(all.len(), 2);
+        fs::remove_dir_all(base).unwrap();
     }
 
     fn rename_and_link_back(workspace: &Workspace) -> PathBuf {

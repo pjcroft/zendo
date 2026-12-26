@@ -1,0 +1,16 @@
+qnap	public	//192.168.2.90/Public	/etc/smbcredentials-qnap	qnap/public
+qnap	work	//192.168.2.90/Work	/etc/smbcredentials-qnap	qnap/work
+qnap	photo	//192.168.2.90/Photo	/etc/smbcredentials-qnap	qnap/photo
+qnap	video	//192.168.2.90/Video	/etc/smbcredentials-qnap	qnap/video
+qnap	macbook-tm	//192.168.2.90/MacBook TM	/etc/smbcredentials-qnap	qnap/macbook-tm
+qnap	software	//192.168.2.90/Software	/etc/smbcredentials-qnap	qnap/software
+qnap	personal	//192.168.2.90/Personal	/etc/smbcredentials-qnap	qnap/personal
+qnap	plex	//192.168.2.90/Plex	/etc/smbcredentials-qnap	qnap/plex
+qnap	web	//192.168.2.90/Web	/etc/smbcredentials-qnap	qnap/web
+qnap	kim-work	//192.168.2.90/Kim Work	/etc/smbcredentials-qnap	qnap/kim-work
+asustor	home	//100.85.148.113/Home	/etc/smbcredentials-asustor	asustor/home
+asustor	user-homes	//100.85.148.113/User Homes	/etc/smbcredentials-asustor	asustor/user-homes
+asustor	public	//100.85.148.113/Public	/etc/smbcredentials-asustor	asustor/public
+asustor	web	//100.85.148.113/Web	/etc/smbcredentials-asustor	asustor/web
+asustor	asustor	//100.85.148.113/Asustor	/etc/smbcredentials-asustor	asustor/asustor
+asustor	photos	//100.85.148.113/Photos	/etc/smbcredentials-asustor	asustor/photos

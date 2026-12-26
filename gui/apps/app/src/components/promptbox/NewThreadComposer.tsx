@@ -19,7 +19,7 @@ import {
   clearCloudroomRequestId,
 } from "@/hooks/queries/cloudroom-queries";
 import { CLOUD_LOCKED_REASON, showCloudSignIn, useCloudLocked } from "@/hooks/useCloudLocked";
-import { useGpuBoxWakeGate } from "@/hooks/useGpuBoxWakeGate";
+import { useDebGpuWakeGate } from "@/hooks/useDebGpuWakeGate";
 import { macIsOff } from "@/cloud/cloud-mode";
 import { fetchWithAppSurface } from "@/lib/app-surface";
 import { withLocalStorage } from "@/lib/browser-storage";
@@ -1228,10 +1228,10 @@ export function NewThreadComposer({
     executionTarget === "cloud" && selfHostedCoreReady,
   );
   const selectedThreadModel = activeModel?.model ?? selectedModel;
-  // War Room tweak #7: picking a gpu-box model wakes the box first.
+  // War Room tweak #7: picking a deb-gpu model wakes the box first.
   // The gate only ever blocks Send (via submitDisabledReason below and
   // the banner), never the pick itself.
-  const gpuBoxWake = useGpuBoxWakeGate({
+  const debGpuWake = useDebGpuWakeGate({
     providerId: selectedProviderId,
     model: selectedThreadModel,
     enabled: executionTarget === "cloud",
@@ -2058,12 +2058,12 @@ export function NewThreadComposer({
           ? "Select a model"
         : cloudModelMismatch
           ? "Model doesn't match the selected agent — pick a model"
-        : gpuBoxWake.state === "checking"
-            ? "Checking gpu-box…"
-          : gpuBoxWake.state === "waking"
-            ? "Waking gpu-box…"
-          : gpuBoxWake.state === "error"
-            ? "gpu-box didn't wake up"
+        : debGpuWake.state === "checking"
+            ? "Checking deb-gpu…"
+          : debGpuWake.state === "waking"
+            ? "Waking deb-gpu…"
+          : debGpuWake.state === "error"
+            ? "deb-gpu didn't wake up"
           : cloudFiltered && !cloudLevels.includes(reasoningLevel)
             ? "Select a reasoning level supported by the cloud model"
           : isSubmitting || isUploading || isCopyingAttachments
@@ -2423,22 +2423,22 @@ export function NewThreadComposer({
                       ) : null
                     }
                   />
-                ) : gpuBoxWake.state === "waking" ? (
+                ) : debGpuWake.state === "waking" ? (
                   <ProviderRequirementBanner
-                    title="Waking gpu-box…"
-                    description="gpu-box was asleep. The wake-up call is sent — sending unlocks as soon as Qwen answers."
+                    title="Waking deb-gpu…"
+                    description="deb-gpu was asleep. The wake-up call is sent — sending unlocks as soon as Qwen answers."
                     action={null}
                   />
-                ) : gpuBoxWake.state === "error" ? (
+                ) : debGpuWake.state === "error" ? (
                   <ProviderRequirementBanner
-                    title="gpu-box didn't wake up"
+                    title="deb-gpu didn't wake up"
                     description="The wake-up call went out, but Qwen still isn't answering. Check the box has power and Wake-on-LAN is on, then retry."
                     action={
                       <Button
                         type="button"
                         size="sm"
                         className="h-8 shrink-0 px-3"
-                        onClick={gpuBoxWake.retry}
+                        onClick={debGpuWake.retry}
                       >
                         Retry
                       </Button>

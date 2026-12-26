@@ -3,10 +3,10 @@
 // Two things Paul met on 2026-12-21 live here. Picking a grant from the
 // Zendo share has to leave a project that remembers the grant — signed
 // by a human click, because it widens every future thread, and never a
-// twin or a merge on a shared name. And Northwind's dead
+// twin or a merge on a shared name. And Everest's dead
 // /Volumes/Work checkout has to be removable once the project lives on
 // the server only, while its adopted linked-folder record must never
-// first-sync a client tree through his Mac on its own.
+// first-sync a customer tree through his Mac on its own.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createHumanClickSigner,
@@ -31,7 +31,7 @@ afterEach(async () => {
 });
 
 const SERVER_PROJECT = "/api/v1/mounted-drive/server-project";
-const GRANT = "/code/grants/nas/work/accounts/Northwind";
+const GRANT = "/code/grants/qnap/work/_Customers/Everest";
 
 describe("the Zendo share's routes", { timeout: 90_000 }, () => {
   it("stores the grant on the project, signed, disambiguated and never twinned", async () => {
@@ -39,9 +39,9 @@ describe("the Zendo share's routes", { timeout: 90_000 }, () => {
     harness = await createTestAppHarness({ humanClickPublicKey: signer.publicKey });
     const host = seedHost(harness.deps);
     seedPrimaryHost(harness.deps, host.id);
-    // The Northwind project Paul already has, hand-copied files and all.
+    // The Everest project Paul already has, hand-copied files and all.
     seedProjectWithSource(harness.deps, {
-      hostId: host.id, name: "Northwind", path: "/Volumes/Work/accounts/Northwind",
+      hostId: host.id, name: "Everest", path: "/Volumes/Work/_Customers/Everest",
     });
     const post = (headers: Record<string, string>, body: unknown) =>
       harness!.app.fetch(new Request(`http://test${SERVER_PROJECT}`, {
@@ -49,7 +49,7 @@ describe("the Zendo share's routes", { timeout: 90_000 }, () => {
         headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(body),
       }));
-    const body = { name: "Northwind", grantFolder: GRANT, grantName: "nas/work" };
+    const body = { name: "Everest", grantFolder: GRANT, grantName: "qnap/work" };
 
     // An agent asking nicely in JSON gets nothing: a standing grant is
     // a boundary decision, and the desktop signs Paul's click.
@@ -59,8 +59,8 @@ describe("the Zendo share's routes", { timeout: 90_000 }, () => {
     const made = await post(signed(), body);
     expect(made.status).toBe(201);
     const project = await made.json() as any;
-    // Not merged into Northwind, and not a second bare "Northwind" either.
-    expect(project).toMatchObject({ name: "Northwind (NAS Work)", grantFolder: GRANT, created: true });
+    // Not merged into Everest, and not a second bare "Everest" either.
+    expect(project).toMatchObject({ name: "Everest (QNAP Work)", grantFolder: GRANT, created: true });
     expect(getProject(harness.db, project.id)?.grantFolder).toBe(GRANT);
 
     // The same grant folder again is the same project.
@@ -69,7 +69,7 @@ describe("the Zendo share's routes", { timeout: 90_000 }, () => {
     expect(await again.json()).toMatchObject({ id: project.id, created: false });
 
     // A grants root or a whole device isn't a standing grant.
-    for (const grantFolder of ["/code/grants", "/code/grants/nas", "/code/Northwind", "/code/grants/nas/../partner"])
+    for (const grantFolder of ["/code/grants", "/code/grants/qnap", "/code/Everest", "/code/grants/qnap/../kim"])
       expect((await post(signed(), { name: "Nope", grantFolder })).status, grantFolder).toBe(400);
   });
 
@@ -78,11 +78,11 @@ describe("the Zendo share's routes", { timeout: 90_000 }, () => {
     const host = seedHost(harness.deps);
     seedPrimaryHost(harness.deps, host.id);
     const { project, source } = seedProjectWithSource(harness.deps, {
-      hostId: host.id, name: "Northwind", path: "/Volumes/Work/accounts/Northwind",
+      hostId: host.id, name: "Everest", path: "/Volumes/Work/_Customers/Everest",
     });
     const thread = createThread(harness.db, harness.deps.hub, {
       projectId: project.id, providerId: "acp-antigravity",
-      executionTarget: "cloud", status: "idle", title: "Northwind",
+      executionTarget: "cloud", status: "idle", title: "Everest",
     });
 
     // Adoption happens on a status read, exactly as it did on the

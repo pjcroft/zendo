@@ -1,0 +1,1 @@
+{"agent_uid": 1001, "agent_gid": 1001, "cache_dir": "/var/cache/cloudroom-agent", "cgroup_root": "/sys/fs/cgroup/system.slice/cloudroom.service/agents"}

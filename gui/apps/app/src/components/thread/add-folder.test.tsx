@@ -32,7 +32,7 @@ beforeEach(() => {
   result = { moved: true, queued: false, filesPending: false, workspacePath: "/code/Shop-bb_proj_shop", project: { id: "proj_shop", name: "Shop" } };
   mocks.fetch.mockReset();
   mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/mounted-drive/check")) return json({ drive: { path: "/Volumes/Storage/Acme", kind: "network", volume: "Storage", mountPoint: "/Volumes/Storage", host: "fileserver", share: "Storage", coreUnreachable: false, match: { target: "/code/grants/fileserver/storage", folder: "/code/grants/fileserver/storage/Acme", name: "fileserver/storage", mode: "rw", proof: "same-files", partial: false } } });
+    if (url.endsWith("/mounted-drive/check")) return json({ drive: { path: "/Volumes/Storage/Prima", kind: "network", volume: "Storage", mountPoint: "/Volumes/Storage", host: "deb-gmtek", share: "Storage", coreUnreachable: false, match: { target: "/code/grants/gmtek/storage", folder: "/code/grants/gmtek/storage/Prima", name: "gmtek/storage", mode: "rw", proof: "same-files", partial: false } } });
     if (url.endsWith("/add-folder/mac-folder")) return json({ macPath: "/Volumes/Storage", name: "Storage", existing: { id: "proj_storage", name: "Storage" } });
     if (url.endsWith("/add-folder/plan")) return json({ path: "/code/Shop-bb_proj_shop", folder: "Shop-bb_proj_shop", name: "Shop", taken: true, registered: false });
     if (url.endsWith("/add-folder") && init?.method === "POST") return json(result);
@@ -96,7 +96,7 @@ describe("Add a folder", () => {
       eligible: true, reason: null, mode: "change", shape: "project", workspace: "/code/Storage", attributable: false,
       draftProjectId: "proj_new", suggestedName: "Real-work", busy: false, subagentsBusy: false, queued: null,
       current: { id: "proj_storage", name: "Storage", kind: "linked", macPath: "/Volumes/Storage", otherMacPath: null, serverPath: "/code/Storage", syncing: false },
-      boundary: { mode: "custom", folders: ["/code/grants/nas/work/Acme"] },
+      boundary: { mode: "custom", folders: ["/code/grants/qnap/work/Prima"] },
       projects: [{ id: "proj_test", name: "TEST", kind: "server-only", macPath: null, serverPath: "/code/TEST" }],
       files: [],
     };
@@ -128,7 +128,7 @@ describe("Add a folder", () => {
     expect(screen.getByRole("radio", { name: "A project you already have" })).toBeTruthy();
     expect(screen.getByText(/No project files move/)).toBeTruthy();
     expect(screen.getByText(/won't sync with that folder again/)).toBeTruthy();
-    expect(screen.getByText(/\/code\/grants\/nas\/work\/Acme/)).toBeTruthy();
+    expect(screen.getByText(/\/code\/grants\/qnap\/work\/Prima/)).toBeTruthy();
     expect(screen.queryByText(/App record/)).toBeNull();
     expect(screen.getByText(/conversation carries across/)).toBeTruthy();
     expect(screen.getByText(/tool output doesn't come/)).toBeTruthy();
@@ -160,7 +160,7 @@ describe("Add a folder", () => {
     fireEvent.click(screen.getByText("open folder"));
     await screen.findByText(/It's in Storage/);
     fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
-    fireEvent.change(screen.getByLabelText("Folder on this Mac"), { target: { value: "/Volumes/Storage/Acme" } });
+    fireEvent.change(screen.getByLabelText("Folder on this Mac"), { target: { value: "/Volumes/Storage/Prima" } });
     fireEvent.click(screen.getByRole("button", { name: "Use it" }));
     expect(await screen.findByText(/No files copy across, just as with any other folder change/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Use the server grant" }));
@@ -170,14 +170,14 @@ describe("Add a folder", () => {
     // What stays is still the change story, and the boundary sentence
     // owns the one widening Paul actually picked.
     expect(screen.getByText(/No project files move/)).toBeTruthy();
-    expect(screen.getByText(/Taking the server grant adds \/code\/grants\/fileserver\/storage\/Acme/)).toBeTruthy();
+    expect(screen.getByText(/Taking the server grant adds \/code\/grants\/gmtek\/storage\/Prima/)).toBeTruthy();
     expect(screen.queryAllByRole("checkbox")).toEqual([]);
     await waitFor(() => expect((screen.getByRole("button", { name: "Change folder" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Change folder" }));
     await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, init]: any[]) => {
       if (!url.endsWith("/add-folder") || init?.method !== "POST") return false;
       const body = JSON.parse(init.body);
-      return body.choice.kind === "grant" && body.choice.grantFolder === "/code/grants/fileserver/storage/Acme" && body.files.length === 0;
+      return body.choice.kind === "grant" && body.choice.grantFolder === "/code/grants/gmtek/storage/Prima" && body.files.length === 0;
     })).toBe(true));
   });
 

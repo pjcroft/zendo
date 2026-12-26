@@ -168,7 +168,7 @@ it("shows the same server thread, child and state on both Macs, and never sends 
   const { sessions, requests, url, a, b, cleanup } = await setup();
   try {
     // A project the other Mac can prove, by its repository.
-    a.db.insert(projects).values({ id: "proj_a_scripts", name: "Scripts", gitRemoteUrl: "https://github.com/example/scripts.git", createdAt: 1, updatedAt: 1 }).run();
+    a.db.insert(projects).values({ id: "proj_a_scripts", name: "Scripts", gitRemoteUrl: "https://github.com/pjcroft/scripts.git", createdAt: 1, updatedAt: 1 }).run();
     const thread = serverThread(a, url, "cr_one", { projectId: "proj_a_scripts", title: "Draft name", titleFallback: "first prompt words" });
     sessions.set("cr_one", session({ thread_id: thread.id }));
     // A local thread with a name nothing may carry to the Core.
@@ -493,7 +493,7 @@ it("keeps the agents App placed under the same Lead on both Macs, and holds unpl
       .values({
         id: "proj_a_network",
         name: "Network Security",
-        gitRemoteUrl: "https://github.com/example/network.git",
+        gitRemoteUrl: "https://github.com/pjcroft/network.git",
         createdAt: 1,
         updatedAt: 1,
       })

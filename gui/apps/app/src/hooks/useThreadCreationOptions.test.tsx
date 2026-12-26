@@ -1537,7 +1537,7 @@ describe("useThreadCreationOptions", () => {
 
   it("shows the Core's Pi model without waiting for the Mac catalog (2026-12-17)", async () => {
     // The Mac execution-options call never answers (cold Pi bridge, or a
-    // sleeping gpu-box behind another harness's probe). The Core profile
+    // sleeping deb-gpu behind another harness's probe). The Core profile
     // alone must put hosted Pi models in the picker.
     vi.mocked(sdk.system.executionOptions).mockImplementation(
       () => new Promise(() => {}),

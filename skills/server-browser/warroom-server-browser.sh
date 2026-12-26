@@ -2,7 +2,7 @@
 # warroom-server-browser.sh — open a page in the War Room SERVER browser
 # (Chrome on the core host) and reveal it in Paul's app sidebar.
 #
-# Runs ON THE CORE host, as the agent user, in a cloud thread.
+# Runs ON THE CORE host (warroom), as the agent user, in a cloud thread.
 # It is the server-target counterpart of ~/.gui-cloudroom/warroom-browser.sh
 # (the Mac route): that wrapper creates a tab through the desktop browser
 # broker in the CALLING thread's scope and reveals it in the sidebar. This
@@ -37,10 +37,7 @@
 #
 # Overrides (environment):
 #   WARROOM_CDP_URL                 default http://127.0.0.1:9222
-#   WARROOM_SERVER_BROWSER_VIEW_URL no default — the noVNC live view of
-#                                   your own core host, e.g.
-#                                   https://core.example.ts.net:9863/vnc.html
-#                                   Unset, open/view refuse plainly.
+#   WARROOM_SERVER_BROWSER_VIEW_URL default https://warroom.tail697576.ts.net:9863/vnc.html
 #   WARROOM_BROWSER_TARGET_FILE     default ~/.warroom/browser-target
 #   WARROOM_SERVER_VIEW_TAB_FILE    default ~/.warroom/server-view-tab
 set -u
@@ -48,9 +45,7 @@ set -u
 fail() { local code=1; if [ $# -gt 1 ]; then code="${!#}"; fi; echo "warroom-server-browser: $1" >&2; exit "$code"; }
 
 CDP="${WARROOM_CDP_URL:-http://127.0.0.1:9222}"
-# No default: this address is a fact about one house, and a shipped
-# guess would point a stranger's sidebar at somebody else's browser.
-VIEW_BASE="${WARROOM_SERVER_BROWSER_VIEW_URL:-}"
+VIEW_BASE="${WARROOM_SERVER_BROWSER_VIEW_URL:-https://warroom.tail697576.ts.net:9863/vnc.html}"
 TARGET_FILE="${WARROOM_BROWSER_TARGET_FILE:-$HOME/.warroom/browser-target}"
 MAC_WRAPPER='~/.gui-cloudroom/warroom-browser.sh'
 
@@ -156,8 +151,6 @@ except Exception:
 # acquires on the viewer tab is released immediately: the tab is a live
 # view of the server browser, not a page to drive from the Mac side.
 reveal_view() {
-  [ -n "$VIEW_BASE" ] \
-    || fail "WARROOM_SERVER_BROWSER_VIEW_URL isn't set, so there's no live view to reveal. Set it to your core host's noVNC page (the server-side browser service isn't part of this repository — see the README)." 2
   command -v room-cli >/dev/null 2>&1 \
     || fail "room-cli not found on PATH — this script must run in a cloud thread on the core" 2
   # F3: VIEW_URL is interpolated inside single quotes in the mac-run
@@ -255,7 +248,7 @@ except Exception:
     echo "CLOSED_VIEW_TAB=$tab"
     ;;
   help|--help|-h|"")
-    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     fail "unknown subcommand '$cmd' — try: open, view, close, close-view" 2

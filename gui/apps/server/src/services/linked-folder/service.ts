@@ -185,12 +185,12 @@ function ensureRecord(deps: AppDeps, projectId: string): LinkRecord | null {
 /**
  * An adopted record Zendo must not first-sync on its own (2026-12-21).
  *
- * Northwind is the live one: the Studio's project record names
- * /Volumes/Work/accounts/Northwind, adoption turned that into a linked
+ * Everest is the live one: the Studio's project record names
+ * /Volumes/Work/_Customers/Everest, adoption turned that into a linked
  * folder with no manifest, and nobody ever chose that. If Work remounted
  * and Paul opened the thread, the first sync would have reconciled a
- * 5.4 GB client tree against the five hand-copied files in
- * /code/Northwind, through his Mac, without asking. A /Volumes path can
+ * 5.4 GB customer tree against the five hand-copied files in
+ * /code/Everest, through his Mac, without asking. A /Volumes path can
  * be a share or a plugged-in drive and this record doesn't say which,
  * so the rule is the simple one: adopted, no manifest, under /Volumes
  * means no silent first sync. Paul can still keep the project on the

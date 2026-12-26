@@ -9,7 +9,7 @@ import {
 
 // War Room tweak #17: a SHARED provider-usage source backed by the
 // War Room server's /usage-quotas endpoint (the warroom-receipts
-// service). Paul's Claude Pro and Antigravity logins live on the server,
+// service). Paul's Claude Pro and Antigravity logins live on warroom,
 // which is not an enrolled desktop host, so the popover's host-scoped
 // sources can only ever measure the Mac — where he has no logins — and
 // the card failed with "Couldn't load usage." This source registers
@@ -17,10 +17,11 @@ import {
 // them under their own "War Room server" entry in its machine
 // selector, separate from the Mac's entry and its failures.
 //
-// The settings ship empty, like the Receipts config: the service that
-// collects the quotas isn't in this repository, so this source is off
-// until someone configures a compatible one. See src/usage-quotas.ts
-// for why the receipts config itself cannot be read from here.
+// The settings default to the same service URL + token the Receipts
+// feature ships with (apps/app/src/lib/receipts.ts), so there is
+// nothing new to enter; they exist so the values have one visible
+// place to change. See src/usage-quotas.ts for why the receipts
+// config itself cannot be read from here.
 export default async function warRoomUsagePlugin(
   room: RoomPluginApi,
 ): Promise<void> {

@@ -52,7 +52,7 @@ const SERVER = { workspaceId: "bb_proj_1", folder: "/code/test", folderName: "te
 describe("project delete, the server half (Paul, 2026-12-19)", () => {
   it("purges through the core, naming this Mac's sessions", async () => {
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://g5:9860" });
     const { service, calls } = runtime({ threads: ["thr_1"], preview: SERVER });
     const result = await service.run("proj_1");
     expect(result?.done.folder).toBe("/code/test");
@@ -69,21 +69,21 @@ describe("project delete, the server half (Paul, 2026-12-19)", () => {
 
   it("an unreachable server blocks the delete instead of guessing local", async () => {
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://g5:9860" });
     const { service } = runtime({ threads: ["thr_1"], unreachable: true });
     await expect(service.run("proj_1")).rejects.toThrow(/Nothing was deleted/);
   });
 
   it("an old core blocks a project that has server threads", async () => {
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://g5:9860" });
     const { service } = runtime({ threads: ["thr_1"], projectDelete: false });
     await expect(service.run("proj_1")).rejects.toThrow(/older than project deletion/);
   });
 
   it("the core's refusal travels whole, running thread and all", async () => {
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://g5:9860" });
     const { service } = runtime({
       threads: ["thr_1"], preview: SERVER,
       deleteError: new ProjectDeleteError("A thread is still working in this project (Half-finished report). Stop it first, then delete the project. Nothing was deleted.", 409),
@@ -99,8 +99,8 @@ describe("project delete, the server half (Paul, 2026-12-19)", () => {
     // app_threads at all: a stopped sidecar used to block this delete, and
     // there isn't one any more.
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_lead", coreUrl: "http://core.test" });
-    bindings.set("thr_check", { sessionId: "cr_checker", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_lead", coreUrl: "http://g5:9860" });
+    bindings.set("thr_check", { sessionId: "cr_checker", coreUrl: "http://g5:9860" });
     const { service, calls } = runtime({ threads: ["thr_1", "thr_check"], preview: SERVER });
     const result = await service.run("proj_1");
     expect(result?.done.folderRemoved).toBe(true);
@@ -109,7 +109,7 @@ describe("project delete, the server half (Paul, 2026-12-19)", () => {
 
   it("server threads with no project folder aren't called local-only", async () => {
     bindings.clear();
-    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://core.test" });
+    bindings.set("thr_1", { sessionId: "cr_1", coreUrl: "http://g5:9860" });
     const { service } = runtime({ threads: ["thr_1"], preview: null });
     await expect(service.run("proj_1")).rejects.toThrow(/aren't registered under a project folder/);
   });

@@ -17,7 +17,7 @@ describe("parseVoiceTranscriptionEndpointConfig (tweak #10 engine)", () => {
 
   it("keeps a pre-tweak-#10 stored config on the endpoint engine", () => {
     const stored = JSON.stringify({
-      endpoint: "http://192.168.50.30:8000/v1",
+      endpoint: "http://192.168.2.121:8000/v1",
       model: "Systran/faster-whisper-small",
     });
     const parsed = parseVoiceTranscriptionEndpointConfig(
@@ -25,7 +25,7 @@ describe("parseVoiceTranscriptionEndpointConfig (tweak #10 engine)", () => {
       DEFAULT_VOICE_TRANSCRIPTION_CONFIG,
     );
     expect(parsed.engine).toBe("endpoint");
-    expect(parsed.endpoint).toBe("http://192.168.50.30:8000/v1");
+    expect(parsed.endpoint).toBe("http://192.168.2.121:8000/v1");
     expect(parsed.model).toBe("Systran/faster-whisper-small");
   });
 

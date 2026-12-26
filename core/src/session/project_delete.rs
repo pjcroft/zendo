@@ -1,7 +1,7 @@
 //! Deleting a project on the server: its threads really go, and so does its folder.
 //!
 //! Until build 66 the app archived a deleted project's server threads and left the
-//! folder where it was, which is how Paul ended up with an old test folder on the server
+//! folder where it was, which is how Paul ended up with an old test folder on the G5
 //! that Finder couldn't remove either (the stacked reasons live in
 //! `workspace/delete.rs`). His scope was exact: "Only when I delete the project".
 //! Deleting one thread still touches no folder, here or anywhere else.
@@ -210,7 +210,7 @@ mod tests {
     async fn a_project_delete_takes_the_folder_and_purges_the_threads() {
         let (manager, dir) = test_manager("project-delete", Default::default());
         let doomed = manager.workspaces.resolve("bb_proj_doomed", Some("test")).unwrap();
-        let kept = manager.workspaces.resolve("bb_proj_kept", Some("Northwind")).unwrap();
+        let kept = manager.workspaces.resolve("bb_proj_kept", Some("Everest")).unwrap();
         fs::create_dir_all(doomed.path.join(".warroom/receipts")).unwrap();
         fs::write(doomed.path.join("index.html"), "x").unwrap();
         fs::create_dir_all(&kept.path).unwrap();
@@ -227,7 +227,7 @@ mod tests {
         manager.local.lock().unwrap().append("cr_checker", "thread_meta",
             json!({"field":"parent","value":{"parent_thread_id":"thr_lead","parent_session_id":"cr_doomed"},
                    "changed_at":100,"request_id":"core_parent_100"}), None).unwrap();
-        seed(&manager, "cr_kept", &kept, "sleeping", "Northwind RFQ");
+        seed(&manager, "cr_kept", &kept, "sleeping", "Everest RFQ");
 
         let preview = manager.project_delete_preview("bb_proj_doomed").unwrap().unwrap();
         assert_eq!(preview["folder_name"], "test");
@@ -273,7 +273,7 @@ mod tests {
         // Paul's scope was exact: only the project delete takes the folder. The thread
         // path is the journaled gone plus the cascade, and nothing in it names a path.
         let (manager, dir) = test_manager("project-delete-thread", Default::default());
-        let project = manager.workspaces.resolve("bb_proj_kept", Some("Northwind")).unwrap();
+        let project = manager.workspaces.resolve("bb_proj_kept", Some("Everest")).unwrap();
         fs::create_dir_all(&project.path).unwrap();
         fs::write(project.path.join("precious.txt"), "keep").unwrap();
         seed(&manager, "cr_one", &project, "sleeping", "One thread");

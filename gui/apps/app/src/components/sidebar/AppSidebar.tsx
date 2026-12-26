@@ -47,7 +47,10 @@ import {
 import { SidebarPluginAttentionGlyph } from "./SidebarPluginAttentionGlyph";
 import { SidebarUpdatesBadge } from "./SidebarUpdatesBadge";
 import { SidebarResizeHandle, SidebarTopReserveRow } from "./SidebarChrome";
-import { SIDEBAR_FOOTER_ACTION_CLASS } from "./sidebarRowClasses";
+import {
+  SIDEBAR_FOOTER_ACTION_CLASS,
+  SIDEBAR_SCALE_CLASS,
+} from "./sidebarRowClasses";
 import { useQuickCreateProjectController } from "@/hooks/useQuickCreateProject";
 import {
   requestCloudThreadWake,
@@ -819,12 +822,14 @@ export function AppSidebar({
           ref={sidebarRef}
           data-testid="app-sidebar-body"
           hidden={mobileHosted.hidden}
-          className="flex min-h-0 flex-1 flex-col"
+          className={cn("flex min-h-0 flex-1 flex-col", SIDEBAR_SCALE_CLASS)}
         >
           {body}
         </div>
       ) : (
-        <Sidebar ref={sidebarRef}>{body}</Sidebar>
+        <Sidebar ref={sidebarRef} className={SIDEBAR_SCALE_CLASS}>
+          {body}
+        </Sidebar>
       )}
     </SidebarThreadShortcutKeysContext.Provider>
   );

@@ -1,3 +1,5 @@
+mod skills;
+
 use crate::{
     observability::{Observability, Signal, elapsed_ms},
     session::{self, Manager},
@@ -36,6 +38,7 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/ready", get(ready))
         .route("/v1/capabilities", get(capabilities))
+        .route("/v1/catalog/refresh", post(catalog_refresh))
         .route("/v1/accounts/cursor", get(cursor_auth))
         .route("/v1/accounts/cursor/{action}", post(cursor_account))
         .route("/v1/accounts/claude", get(claude_auth))
@@ -72,6 +75,7 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
                 .layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/dashboard", get(dashboard))
+        .route("/v1/skills", get(skills_state))
         .route("/v1/drain", post(drain))
         .route(
             "/v1/teleports",
@@ -1022,6 +1026,12 @@ fn cursor(after: u64) -> Result<()> {
     Ok(())
 }
 
+async fn skills_state(
+    State(manager): State<Arc<Manager>>,
+) -> Result<Json<skills::SkillsState>> {
+    Ok(Json(skills::read(&manager.config.account_home)?))
+}
+
 async fn dashboard(State(manager): State<Arc<Manager>>) -> Json<Value> {
     Json(manager.dashboard())
 }
@@ -1061,6 +1071,16 @@ struct CapabilitiesQuery {
 
 fn default_true() -> bool {
     true
+}
+
+/// Build 77's update button: invalidate and re-probe every model catalogue.
+/// 202 like every other command the client sends; the body is the per-harness
+/// report (`Manager::refresh_catalog`), with a failed probe's error in its own
+/// entry rather than failing the whole refresh.
+async fn catalog_refresh(
+    State(manager): State<Arc<Manager>>,
+) -> (StatusCode, Json<Value>) {
+    (StatusCode::ACCEPTED, Json(manager.refresh_catalog().await))
 }
 
 async fn capabilities(

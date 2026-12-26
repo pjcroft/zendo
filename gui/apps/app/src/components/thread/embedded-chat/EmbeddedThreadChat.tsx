@@ -63,7 +63,7 @@ import {
 } from "@/components/thread/timeline";
 import { useThreadCreationOptions } from "@/hooks/useThreadCreationOptions";
 import { useCloudPickerCatalogLookup } from "@/hooks/useCloudPickerCatalog";
-import { useGpuBoxWakeGate } from "@/hooks/useGpuBoxWakeGate";
+import { useDebGpuWakeGate } from "@/hooks/useDebGpuWakeGate";
 import {
   getLatestPendingInteraction,
   isPendingInteractionStateUnknown,
@@ -478,10 +478,10 @@ function EmbeddedThreadChatWithComposer({
   } = threadCreationOptions;
   const { save: saveModel, pendingModel } = useSaveThreadModel(threadId, setSelectedModel);
   const activeCloudProviderId = pendingSwitch?.providerId ?? threadProviderId;
-  // War Room tweak #7: a cloud thread on a gpu-box model wakes the box
+  // War Room tweak #7: a cloud thread on a deb-gpu model wakes the box
   // before a follow-up can send (the gate watches the thread's current
   // — or just-picked — cloud model).
-  const gpuBoxWake = useGpuBoxWakeGate({
+  const debGpuWake = useDebGpuWakeGate({
     providerId: activeCloudProviderId,
     model: cloudModel,
     enabled: isCloud,
@@ -820,19 +820,19 @@ function EmbeddedThreadChatWithComposer({
     if (submittedInput.length === 0) {
       return false;
     }
-    // War Room tweak #7: hold the send while gpu-box is waking. The
+    // War Room tweak #7: hold the send while deb-gpu is waking. The
     // draft stays put; the footer pill explains and offers Retry.
     if (
-      gpuBoxWake.state === "checking" ||
-      gpuBoxWake.state === "waking" ||
-      gpuBoxWake.state === "error"
+      debGpuWake.state === "checking" ||
+      debGpuWake.state === "waking" ||
+      debGpuWake.state === "error"
     ) {
-      if (gpuBoxWake.state === "error") {
+      if (debGpuWake.state === "error") {
         appToast.error(
-          "gpu-box didn't wake up — use Retry above the composer, then send again.",
+          "deb-gpu didn't wake up — use Retry above the composer, then send again.",
         );
       } else {
-        appToast.message("Waking gpu-box… send again once Qwen is up.");
+        appToast.message("Waking deb-gpu… send again once Qwen is up.");
       }
       return false;
     }
@@ -858,7 +858,7 @@ function EmbeddedThreadChatWithComposer({
       }
     }
   }, [
-    gpuBoxWake.state,
+    debGpuWake.state,
     defaultSendOrQueueInput,
     displayStatus,
     promptDraft,
@@ -1527,16 +1527,16 @@ function EmbeddedThreadChatWithComposer({
             </button>
           </div>
         )}
-        {gpuBoxWake.state === "waking" || gpuBoxWake.state === "error" ? (
-          <div role="status" aria-label="gpu-box wake status" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pl-3 pr-2 text-xs text-muted-foreground">
-            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", gpuBoxWake.state === "error" ? "bg-destructive" : "animate-pulse bg-foreground/40")} />
+        {debGpuWake.state === "waking" || debGpuWake.state === "error" ? (
+          <div role="status" aria-label="deb-gpu wake status" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pl-3 pr-2 text-xs text-muted-foreground">
+            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", debGpuWake.state === "error" ? "bg-destructive" : "animate-pulse bg-foreground/40")} />
             <span className="min-w-0 flex-1 truncate text-foreground">
-              {gpuBoxWake.state === "error"
-                ? "gpu-box didn't wake up — Qwen still isn't answering."
-                : "Waking gpu-box… sending unlocks as soon as Qwen answers."}
+              {debGpuWake.state === "error"
+                ? "deb-gpu didn't wake up — Qwen still isn't answering."
+                : "Waking deb-gpu… sending unlocks as soon as Qwen answers."}
             </span>
-            {gpuBoxWake.state === "error" ? (
-              <button type="button" className="shrink-0 text-foreground underline underline-offset-2" onClick={gpuBoxWake.retry}>
+            {debGpuWake.state === "error" ? (
+              <button type="button" className="shrink-0 text-foreground underline underline-offset-2" onClick={debGpuWake.retry}>
                 Retry
               </button>
             ) : null}

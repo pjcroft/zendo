@@ -14,11 +14,7 @@ import { createHash } from "node:crypto";
  * break them at runtime in a way no type check sees.
  *
  * Context (all optional, merged over the ZENDO_GUARD_CONTEXT JSON the Core sets at spawn):
- * `{ cwd, workspace, home, scratch, boundary: { mode, folders }, grants: [roots],
- * protectedShares: [names], gitState }`. `protectedShares` names grant folders that hold
- * someone else's data (the Core fills it from ZENDO_PROTECTED_SHARES); deletes there always
- * need the user's OK, one file included. It defaults to empty, because which shares deserve
- * that treatment is a fact about a house, not about this code.
+ * `{ cwd, workspace, home, scratch, boundary: { mode, folders }, grants: [roots], gitState }`.
  * With no context the working directory stands in for the workspace, which is what a local hook
  * knows. `gitState(cwd)` returns `{ dirty, untracked }` or null and is only called when a git
  * command would actually lose work if the tree were dirty, never on ordinary commands.
@@ -68,12 +64,9 @@ export function checkCommand(command, context) {
   const WS = clean(workspace), HOME = clean(home), SCRATCH = clean(scratch);
   const FOLDERS = folders.map(clean).filter(Boolean);
   const GRANTS = grantRoots.map(clean).filter(Boolean);
-  // Only on a grant. A second clause used to match the name anywhere, so `rm -rf partner-work/build`
-  // inside an ordinary project that happens to have that folder was refused as someone else's share.
-  const protectedShares = (Array.isArray(ctx.protectedShares) ? ctx.protectedShares : [])
-    .filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim().toLowerCase());
-  const isProtected = (p) => protectedShares.length > 0 && GRANTS.some((g) => under(p, g))
-    && p.split("/").some((part) => protectedShares.includes(part.toLowerCase()));
+  // Only on a grant. A second clause used to match the name anywhere, so `rm -rf kim-work/build`
+  // inside an ordinary project that happens to have that folder was refused as Kim's share.
+  const isKim = (p) => GRANTS.some((g) => under(p, g)) && /(^|\/)(kim-work|kim work|deb-kim|kim)(\/|$)/i.test(p);
   const grantOf = (p) => GRANTS.find((g) => under(p, g)) ?? null;
 
   const SYSTEM = ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/sys", "/proc", "/dev", "/var", "/opt", "/srv", "/System", "/Library", "/Applications", "/private", "/cores"];
@@ -82,7 +75,7 @@ export function checkCommand(command, context) {
   /**
    * What a recursive delete (or its kin) aimed at `target` deserves. `target` is resolved and
    * absolute when we could resolve it; `unknown` says a variable or glob kept us from knowing.
-   * The order matters: someone else's share and the other grants are checked before the workspace, since
+   * The order matters: Kim's share and the other grants are checked before the workspace, since
    * a workspace can itself live on a grant, and a delete there is a NAS delete either way.
    */
   const classifyDelete = (target, { unknown = false, glob = false, remote = false } = {}) => {
@@ -98,15 +91,15 @@ export function checkCommand(command, context) {
       return { decision: "block", why: "that's a home directory" };
     }
     if (SYSTEM.some((s) => p === s)) return { decision: "block", why: `that's a system directory (${p})` };
-    if (isProtected(p)) {
+    if (isKim(p)) {
       const g = grantOf(p);
       return g && p.split("/").length <= g.split("/").length + 2
-        ? { decision: "block", why: "that's someone else's share itself, or close enough to its top to take most of it" }
-        : { decision: "ask", why: "recursive deletes in someone else's share always need the user's OK" };
+        ? { decision: "block", why: "that's Kim's share itself, or close enough to its top to take most of it" }
+        : { decision: "ask", why: "recursive deletes in Kim's share always need the user's OK" };
     }
     const grant = grantOf(p);
     if (grant) {
-      // /code/grants/nas/work is a share top; anything at or above one takes a whole share.
+      // /code/grants/qnap/work is a share top; anything at or above one takes a whole share.
       return p.split("/").length <= grant.split("/").length + 2
         ? { decision: "block", why: "that's a NAS share itself, or close enough to its top to take most of it" }
         : { decision: "ask", why: "recursive deletes on a NAS grant need the user's OK — there's no trash can out there" };
@@ -580,15 +573,15 @@ export function checkCommand(command, context) {
       if (recursive) deleteTargets(f.rest, state, "recursive-delete", "rm -r deletes");
       else {
         // A plain rm of a named file is ordinary work, including on Paul's own grants, where
-        // an agent clearing up a file it just wrote shouldn't need permission. someone else's share is
+        // an agent clearing up a file it just wrote shouldn't need permission. Kim's share is
         // the exception: it's someone else's data and there's no trash can out there, so even
         // one file is worth an OK. System files and a repository's insides aren't ordinary
         // either.
         for (const target of f.rest) {
           const r = resolve(target, state);
           if (!r.path || r.unknown) continue;
-          if (isProtected(r.path)) {
-            note("ask", "protected-delete", `${name} ${r.shown} — deletes in someone else's share always need the user's OK, one file included`, r.shown);
+          if (isKim(r.path)) {
+            note("ask", "kim-delete", `${name} ${r.shown} — deletes in Kim's share always need the user's OK, one file included`, r.shown);
           } else if (SYSTEM.some((s) => under(r.path, s)) && !TEMP.some((t) => under(r.path, t))) {
             note("ask", "system-delete", `rm ${r.shown} — that's a system file`, r.shown);
           } else if (/(^|\/)\.git(\/|$)/.test(r.path)) {

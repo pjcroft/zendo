@@ -6,7 +6,7 @@ description: 'Zendo only: open a page in the core server browser and show it in 
 # server-browser (Zendo server browser → sidebar)
 
 In Zendo, "the browser" the user means is the browser built into the
-app's sidebar, backed by the browser on the core server (the server). When
+app's sidebar, backed by the browser on the core server (the G5). When
 you open a page on the server browser, the page must appear in a tab in
 the app's sidebar browser view. A watch/VNC link pasted in chat does NOT
 count — the user rejected that. Never paste the watch link as the
@@ -63,7 +63,7 @@ fall back to pasting the watch link.
 ## Driving the page — use the browser tools
 
 There is exactly ONE core browser, and every thread and harness uses it:
-the supervised Chrome on the server, with Paul's bookmarks in the bar and the
+the supervised Chrome on the G5, with Paul's bookmarks in the bar and the
 logins he makes in it. You drive it with the browser tools you were given
 (`browser_tabs`, `browser_open`, `browser_read`, `browser_click`,
 `browser_type`, `browser_screenshot`, `browser_close` — MCP on most
@@ -75,7 +75,7 @@ thread as activity rows, so Paul can see you reading the browser.
 **Never launch a Chrome, Chromium, headless browser or fresh profile of
 your own on the core.** That is the one hard rule here, and it exists
 because a thread did it on 2026-12-18: the service was down, the thread
-improvised, and Paul's bookmarks and a work login ended up in a second
+improvised, and Paul's bookmarks and a customer login ended up in a second
 browser nobody else could see. If the core browser is down, the tools
 start its real service for you. If they say the service won't start, tell
 Paul that plainly and stop — a substitute browser is never the fix.

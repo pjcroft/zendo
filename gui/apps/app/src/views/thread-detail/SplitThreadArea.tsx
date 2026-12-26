@@ -1409,6 +1409,7 @@ function NonThreadPaneContent({
     >
       {isBoundedPane || panel || projectActionChrome ? (
         <AppPageHeader
+          showSkills={ownsWindowTopLeft && content.kind === "new-thread"}
           isWindowDragRegion={isTopRow}
           ownsWindowTopLeft={ownsWindowTopLeft}
           className={cn(

@@ -2,7 +2,7 @@
 //
 // Build 70 shipped this dialog with tests that all passed and a dialog
 // Paul couldn't use. The core tests proved the folder logic, the
-// component tests mocked fetch, and the server fixture talked straight
+// component tests mocked fetch, and the warroom fixture talked straight
 // to the Core — so nothing ever crossed the Mac server's cloud-thread
 // guard, which refused the plan, the Mac-folder check and the move
 // itself as native execution. That's the second feature that guard has
@@ -19,7 +19,7 @@ import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudroomThreads, createServerOnlyProject, createThread, getProject, getThread, listEvents } from "@cloudroom/db";
 import { linkFolderHere, linkedFolderStatus } from "../../src/services/linked-folder/service.js";
 import { cloudroom } from "../../src/services/cloudroom/commands.js";
@@ -94,11 +94,11 @@ async function world() {
     if (url === "/v1/capabilities")
       return json({ version: 1, repository: root, stop: true, resume: true, launch_settings: true, direct_workspaces: true, workspaces: true, cloud_threads: true, chat_folders: true, harnesses: [{ id: "opencode", model: "hy4-Flash-Free", reasoning_levels: ["low", "medium"], models: [{ model: "hy4-Flash-Free", reasoning_levels: ["low", "medium"] }] }] });
     if (url === "/v1/sessions" && req.method === "GET") return json({ total: 0, sessions: [] });
-    if (url === "/v1/grants") return json({ grants: [{ id: "g1", device: "fileserver", slug: "storage", folder: ".", mode: "rw", target: "/code/grants/fileserver/storage" }] });
+    if (url === "/v1/grants") return json({ grants: [{ id: "g1", device: "gmtek", slug: "storage", folder: ".", mode: "rw", target: "/code/grants/gmtek/storage" }] });
     if (url === "/v1/boundary/folders") {
       const path = new URL(req.url ?? "", "http://core").searchParams.get("path") ?? "";
-      return path.startsWith("/code/grants/fileserver/storage")
-        ? json({ path, folders: ["Acme", "MARKETING"] })
+      return path.startsWith("/code/grants/gmtek/storage")
+        ? json({ path, folders: ["Prima", "MARKETING"] })
         : json({ error: "That folder isn't there" }, 409);
     }
     if (url === "/v1/workspace-plan") {
@@ -236,6 +236,22 @@ const until = async (what: string, check: () => boolean) => {
 const post = (body: unknown = {}): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
+  it("forwards the account-wide skills GET without a thread mutation classification", async () => {
+    harness = await createTestAppHarness();
+    const service = cloudroom(harness.deps);
+    const state = { tierA: [{ name: "room-cli", info: "Zendo controls", on: true }], tierB: [], extras: [], parked: [] };
+    const read = vi.spyOn(service, "skills").mockResolvedValue(state);
+    try {
+      const response = await call("/api/v1/cloudroom/skills");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(state);
+      expect(read).toHaveBeenCalledOnce();
+      expect(CLOUD_THREAD_MUTATIONS["GET /api/v1/cloudroom/skills"]).toBeUndefined();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("classifies every mutating thread route, so a new one can't die quietly", async () => {
     harness = await createTestAppHarness();
     const routes = (harness.app as unknown as { routes: { method: string; path: string }[] }).routes;
@@ -267,18 +283,18 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     expect(state.shape).toBe("chat");
 
     // The plan is the call Paul saw refused, in red, under the name.
-    const planned = await call(`${base}/plan`, post({ draftProjectId: state.draftProjectId, name: "Widget" }));
+    const planned = await call(`${base}/plan`, post({ draftProjectId: state.draftProjectId, name: "Site-Ready" }));
     expect(planned.status, JSON.stringify(await planned.clone().json())+" CALLS "+calls.join(",")).toBe(200);
-    expect(((await planned.json()) as any).path).toBe(join(root, "Widget"));
+    expect(((await planned.json()) as any).path).toBe(join(root, "Site-Ready"));
 
-    const moved = await call(base, post({ choice: { kind: "server", name: "Widget", draftProjectId: state.draftProjectId }, files: ["notes.md"] }));
+    const moved = await call(base, post({ choice: { kind: "server", name: "Site-Ready", draftProjectId: state.draftProjectId }, files: ["notes.md"] }));
     expect(moved.status, JSON.stringify(await moved.clone().json().catch(() => ({})))).toBe(200);
     const result = (await moved.json()) as any;
     expect(result.moved).toBe(true);
     expect(getThread(harness!.db, thread.id)?.projectId).toBe(state.draftProjectId);
-    expect(readFileSync(join(root, "Widget", "notes.md"), "utf8")).toContain("notes");
+    expect(readFileSync(join(root, "Site-Ready", "notes.md"), "utf8")).toContain("notes");
     expect(readFileSync(join(path, "notes.md"), "utf8")).toContain("notes"); // copied, never moved
-    expect(historyIn(join(root, "Widget"))).toContain("codeword");
+    expect(historyIn(join(root, "Site-Ready"))).toContain("codeword");
     expect(calls).toContain("POST /v1/workspace-plan");
     expect(calls).toContain("POST /v1/sessions");
     expect(calls).toContain("POST /v1/folder-copy");
@@ -286,9 +302,9 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
 
   it("lets the existing-project choice and the Mac-folder check through too", async () => {
     const { root, chat, workspaces } = await world();
-    const project = createServerOnlyProject(harness!.db, harness!.deps.hub, { id: "proj_northwind", name: "Northwind" });
-    workspaces.set("bb_proj_northwind", join(root, "Northwind"));
-    mkdirSync(join(root, "Northwind"), { recursive: true });
+    const project = createServerOnlyProject(harness!.db, harness!.deps.hub, { id: "proj_everest", name: "Everest" });
+    workspaces.set("bb_proj_everest", join(root, "Everest"));
+    mkdirSync(join(root, "Everest"), { recursive: true });
     const { thread } = chat("Another idea");
     const base = `/api/v1/threads/${thread.id}/add-folder`;
 
@@ -300,7 +316,7 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     const moved = await call(base, post({ choice: { kind: "existing", projectId: project.id }, files: ["notes.md"] }));
     expect(moved.status, JSON.stringify(await moved.clone().json().catch(() => ({})))).toBe(200);
     expect(getThread(harness!.db, thread.id)?.projectId).toBe(project.id);
-    expect(readFileSync(join(root, "Northwind", "notes.md"), "utf8")).toContain("notes");
+    expect(readFileSync(join(root, "Everest", "notes.md"), "utf8")).toContain("notes");
   });
 
   it("links a folder on this Mac and syncs it, rather than refusing halfway", async () => {
@@ -325,7 +341,7 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
 
   it("changes a server project to another server project, files and boundary honest", async () => {
     const { root, calls, projectThread, workspaces } = await world();
-    const boundary = { mode: "custom", folders: ["/code/grants/nas/work/Acme"] };
+    const boundary = { mode: "custom", folders: ["/code/grants/qnap/work/Prima"] };
     const { thread, project: old, path: oldPath } = projectThread("Stranded in Storage", { boundary });
     const destination = createServerOnlyProject(harness!.db, harness!.deps.hub, { id: "proj_dest", name: "Dest" });
     workspaces.set("bb_proj_dest", join(root, "Dest"));
@@ -354,7 +370,7 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     expect(said.operation).toBe("folder_changed");
     expect(said.message).toContain("tool output didn't");
     expect(said.message).toContain("stays exactly where it was");
-    expect(said.message).toContain("/code/grants/nas/work/Acme");
+    expect(said.message).toContain("/code/grants/qnap/work/Prima");
   });
 
   it("makes a new server folder for a thread that already has one", async () => {
@@ -482,14 +498,14 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     const state = (await (await call(base)).json()) as any;
 
     const moved = await call(base, post({
-      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/fileserver/storage/Acme" },
+      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/gmtek/storage/Prima" },
       files: ["notes.md"],
     }));
     const body = (await moved.json()) as any;
     expect(moved.status, JSON.stringify(body)).toBe(200);
     expect(getThread(harness!.db, thread.id)?.projectId).toBe(state.draftProjectId);
     expect(readFileSync(join(root, "Storage-work", "notes.md"), "utf8")).toContain("notes");
-    expect([...boundaries.values()]).toContainEqual({ mode: "custom", folders: ["/code/grants/fileserver/storage/Acme"] });
+    expect([...boundaries.values()]).toContainEqual({ mode: "custom", folders: ["/code/grants/gmtek/storage/Prima"] });
     const linked = (await (await call(`/api/v1/threads/${thread.id}/linked-folder`)).json()) as any;
     expect(linked.kind).toBe("server-only");
     expect(linked.macPath).toBeNull();
@@ -501,7 +517,7 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     const base = `/api/v1/threads/${thread.id}/add-folder`;
     const state = (await (await call(base)).json()) as any;
     const refused = await call(base, post({
-      choice: { kind: "grant", name: "Nope", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/nas/gone" },
+      choice: { kind: "grant", name: "Nope", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/qnap/gone" },
       files: [],
     }));
     expect(refused.status).toBe(409);
@@ -517,21 +533,21 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     // he granted before, and the notice tells both halves.
     const { root, calls, projectThread, boundaries } = await world();
     const { thread, project: old, path: oldPath } = projectThread("Stranded, then the grant", {
-      boundary: { mode: "custom", folders: ["/code/grants/nas/work/Acme"] },
+      boundary: { mode: "custom", folders: ["/code/grants/qnap/work/Prima"] },
     });
     const base = `/api/v1/threads/${thread.id}/add-folder`;
     const state = (await (await call(base)).json()) as any;
     expect(state).toMatchObject({ eligible: true, mode: "change", files: [] });
 
     const withFiles = await call(base, post({
-      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/fileserver/storage/Acme" },
+      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/gmtek/storage/Prima" },
       files: ["notes.md"],
     }));
     expect(withFiles.status).toBe(400);
     expect(getThread(harness!.db, thread.id)?.projectId).toBe(old.id);
 
     const moved = await call(base, post({
-      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/fileserver/storage/Acme" },
+      choice: { kind: "grant", name: "Storage-work", draftProjectId: state.draftProjectId, grantFolder: "/code/grants/gmtek/storage/Prima" },
       files: [],
     }));
     expect(moved.status, JSON.stringify(await moved.clone().json().catch(() => ({})))).toBe(200);
@@ -543,20 +559,20 @@ describe("add a folder routes for a cloud thread", { timeout: 90_000 }, () => {
     expect(calls.some((x) => x.includes("app-thread"))).toBe(false);
     expect([...boundaries.values()]).toContainEqual({
       mode: "custom",
-      folders: ["/code/grants/nas/work/Acme", "/code/grants/fileserver/storage/Acme"],
+      folders: ["/code/grants/qnap/work/Prima", "/code/grants/gmtek/storage/Prima"],
     });
     // And what was set is what the thread reads back, because the
     // fixture keeps one boundary per session the way the Core does.
     expect(((await (await call(base)).json()) as any).boundary).toEqual({
       mode: "custom",
-      folders: ["/code/grants/nas/work/Acme", "/code/grants/fileserver/storage/Acme"],
+      folders: ["/code/grants/qnap/work/Prima", "/code/grants/gmtek/storage/Prima"],
     });
     const linked = (await (await call(`/api/v1/threads/${thread.id}/linked-folder`)).json()) as any;
     expect(linked).toMatchObject({ kind: "server-only", macPath: null });
     const said = notice(thread.id);
     expect(said.operation).toBe("folder_changed");
     expect(said.message).toContain("stays exactly where it was");
-    expect(said.message).toContain("/code/grants/fileserver/storage/Acme");
+    expect(said.message).toContain("/code/grants/gmtek/storage/Prima");
   });
 
   it("still refuses a native action for the same cloud thread", async () => {

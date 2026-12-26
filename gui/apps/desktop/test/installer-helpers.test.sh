@@ -87,7 +87,7 @@ uid = os.getuid()
 bundle = "/Applications/Zendo.app/Contents"
 war = "/Applications/War Room.app/Contents"
 assets = "/Resources/app.asar.unpacked/node_modules/room-runtime/server/dist/assets"
-data = "/Users/alex/Library/Application Support/War Room"
+data = "/Users/paul/Library/Application Support/War Room"
 preview, sync = f"{data}/cloudroom-preview", f"{data}/cloudroom-sync"
 python = f"{bundle}{assets}/python/bin/python3"
 rows = [
@@ -116,15 +116,15 @@ rows = [
 ]
 # Paul's actual Studio, 2026-12-18. This exact line is the process that
 # refused build 57, and its folder is the one that got misquoted in chat.
-real = "/Users/alex/.gui-cloudroom"
+real = "/Users/paulcroft/.gui-cloudroom"
 rows += [
-    (uid, 900014, 1, "S", "/Applications/Zendo.app/Contents/Resources/app.asar.unpacked/node_modules/room-runtime/server/dist/assets/python/bin/python3 -B -E -s /Users/alex/.gui-cloudroom/cloudroom-preview/client.py run /Users/alex/.gui-cloudroom/cloudroom-preview"),
+    (uid, 900014, 1, "S", "/Applications/Zendo.app/Contents/Resources/app.asar.unpacked/node_modules/room-runtime/server/dist/assets/python/bin/python3 -B -E -s /Users/paulcroft/.gui-cloudroom/cloudroom-preview/client.py run /Users/paulcroft/.gui-cloudroom/cloudroom-preview"),
     (uid, 900015, 1, "S", f"{bundle}/MacOS/Zendo -e {launcher} {python} -B -E -s {real}/cloudroom-preview/client.py run {real}/cloudroom-preview"),
     (uid, 900016, 1, "S", f"{python} -B -E -s {real}/cloudroom-sync/client.py run {real}/cloudroom-sync"),
     (uid, 900017, 1, "S", f"{bundle}{assets}/cloudroom-core/cloudroom helper run {real}/cloudroom-preview"),
     # A dev data dir and a helper left by a build tree: the folder comes
     # from the process, so neither needs the script to know about it.
-    (uid, 900018, 1, "S", f"{python} -B -E -s /Users/alex/.gui-cloudroom-dev/src-bb-9039de53a76a/cloudroom-preview/client.py run /Users/alex/.gui-cloudroom-dev/src-bb-9039de53a76a/cloudroom-preview"),
+    (uid, 900018, 1, "S", f"{python} -B -E -s /Users/paulcroft/.gui-cloudroom-dev/src-bb-9039de53a76a/cloudroom-preview/client.py run /Users/paulcroft/.gui-cloudroom-dev/src-bb-9039de53a76a/cloudroom-preview"),
     # Close, but not a helper this script may touch: client.py in one
     # folder running another, extra arguments after `run`, and a parked
     # account's folder. All three count as the app, so it refuses.
@@ -161,9 +161,9 @@ check "client.py running another folder is not touched" expect_kind 900019 app
 check "extra arguments after run are not a helper" expect_kind 900020 app
 check "a parked account's folder is not a helper" expect_kind 900021 app
 folder_of() { printf '%s\n' "$classified" | awk -F'\t' -v pid="$1" '$2 == pid { print $3 }'; }
-check "the folder comes from the process, not a guess" [ "$(folder_of 900014)" = "/Users/alex/.gui-cloudroom/cloudroom-preview" ]
-check "and so does the sync folder" [ "$(folder_of 900016)" = "/Users/alex/.gui-cloudroom/cloudroom-sync" ]
-check "spaces survive the folder extraction too" [ "$(folder_of 900002)" = "/Users/alex/Library/Application Support/War Room/cloudroom-preview" ]
+check "the folder comes from the process, not a guess" [ "$(folder_of 900014)" = "/Users/paulcroft/.gui-cloudroom/cloudroom-preview" ]
+check "and so does the sync folder" [ "$(folder_of 900016)" = "/Users/paulcroft/.gui-cloudroom/cloudroom-sync" ]
+check "spaces survive the folder extraction too" [ "$(folder_of 900002)" = "/Users/paul/Library/Application Support/War Room/cloudroom-preview" ]
 
 # ------------------------------------------------------- real processes
 # Never on a machine with a real Zendo or real helpers on it: the check

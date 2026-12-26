@@ -13,7 +13,7 @@ import { fetchWithAppSurface } from "./app-surface";
 // cross-device store — the core's UI-preferences endpoint — validates
 // keys against a registry compiled into the server, and the released
 // Rust Core drops unknown keys on read and rejects them on write, so a
-// GUI-only key cannot sync through it (Tweak #1
+// GUI-only key cannot sync through it (see PATCH-NOTES, Tweak #1
 // amendment). The selection therefore stays app-local for now, but as a
 // SINGLE self-contained list value: the exact JSON array below is what a
 // future core-backed store would carry unchanged, and the Settings page

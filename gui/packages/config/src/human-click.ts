@@ -36,7 +36,7 @@ const ACTIONS = [
   ],
   ["setup-apply", /^\/api\/v1\/cloudroom\/setup\/apply$/u],
   // Widening a server thread's edit boundary. An agent that could reach this route could grant
-  // itself someone else's share, which is the whole thing the boundary is there to prevent.
+  // itself Kim's share, which is the whole thing the boundary is there to prevent.
   ["thread-boundary", /^\/api\/v1\/cloudroom\/threads\/[^/]+\/boundary$/u],
   // The /Volumes guard's two ways of allowing a grant folder. Same
   // decision as the pill, so the same click: an agent that could reach

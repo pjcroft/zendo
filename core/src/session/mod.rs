@@ -1268,8 +1268,31 @@ impl Manager {
         .into_iter()
         .filter(|folder| boundary.folders.contains(folder))
         .collect();
+        // The projects the pill offers as one-click additions. A thread that
+        // needs a sibling project's folder mid-job is the common widen, and
+        // until now the pill made the user browse the raw root — grants,
+        // chat folders and sync sidecars included — to find it. The list is
+        // the Core's own registry, so a name here is a folder the Core will
+        // store without argument when the click comes back as a boundary.
+        let own = session
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone())
+            .unwrap_or_default();
+        let projects: Vec<Value> = self
+            .workspaces
+            .projects(&own)
+            .iter()
+            .map(|w| {
+                json!({
+                    "name": w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "path": w.path.to_string_lossy(),
+                })
+            })
+            .collect();
         Ok(json!({
             "boundary": boundary.to_json(),
+            "projects": projects,
             "workspace": session.workspace.as_ref().map(|w| w.path.to_string_lossy().into_owned()),
             // The pill can't tell the truth from a path string: an old thread in the
             // whole root, a chat in its own folder and a project all need different
@@ -1895,7 +1918,7 @@ impl Manager {
                 .resolve(&name, workspace_name.as_deref())
                 .map_err(|_| Error::Conflict("workspace mapping unavailable"))?,
             // No workspace named at all is the configured default repository
-            // (`/code/example` on the server), which must keep working exactly as it did.
+            // (`/code/example` on warroom), which must keep working exactly as it did.
             (None, None) => crate::workspace::Workspace {
                 id: "legacy".into(),
                 path: self.config.repository.clone(),

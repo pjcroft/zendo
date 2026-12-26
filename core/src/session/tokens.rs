@@ -6,7 +6,7 @@
 //! totals, a loop run reports the change across its own turn — so each harness has to arrive here as
 //! session totals, whatever it reports natively. Claude, Codex, Pi and OpenCode already do. Antigravity
 //! doesn't: its ACP `turnUsage` is cumulative only within one prompt, steer or compaction, and starts
-//! again from that segment's first model call (proved against the server's journal, 2026-12-19, where a
+//! again from that segment's first model call (proved against warroom's journal, 2026-12-19, where a
 //! steered turn reset mid-request). `folded` turns those segments into session totals at append time, in
 //! the session layer rather than the protocol, because the journal outlives the harness process: a
 //! protocol-side accumulator would lose every earlier turn the first time a session slept and resumed.

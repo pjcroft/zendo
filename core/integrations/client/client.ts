@@ -586,6 +586,10 @@ export class CloudroomClient {
     return (await this.#json("/v1/mac/helper", report)).check === true;
   }
 
+  skills(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.#json("/v1/skills", undefined, signal);
+  }
+
   /** A server-side preference from the fork core's store (War Room's
    *  /v1/preferences, additive in the fork — upstream cores 404, which
    *  reads as "not set"). Returns undefined when the key is not set. */

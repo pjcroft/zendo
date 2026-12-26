@@ -329,7 +329,7 @@ function AddFolderDialog(props: {
   const checkMac = useCallback(
     async (macPath: string) => {
       // Before the folder check, and long before anything gets created:
-      // /Volumes/Storage is fileserver's storage over the network, and the
+      // /Volumes/Storage is gmtek's storage over the network, and the
       // server already has it as a grant. Taking the grant lands back
       // in this dialog as its own choice rather than moving the thread
       // on the spot, because the rest of this dialog is still Paul's to

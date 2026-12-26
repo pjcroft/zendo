@@ -1,0 +1,10 @@
+[Unit]
+Description=War Room Tier-1 config backup (GitHub mirror via bluedeb)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/warroom-backup-config
+StandardOutput=append:/var/log/warroom-config-backup.log
+StandardError=append:/var/log/warroom-config-backup.log

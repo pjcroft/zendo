@@ -2,6 +2,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -31,6 +32,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@cloudroom/shared-ui/tooltip";
+import { getProviderIconTintStyle } from "@/lib/provider-icon";
 import type { ProviderPickerOption } from "./model-brand-prefix";
 
 const FADE_PX = 28;
@@ -183,8 +185,23 @@ export function ModelPickerHarnessStrip({
   );
 }
 
+/** Tint only the mark; button text and the selection surface stay unchanged. */
+export function PickerHarnessLogo({
+  logo: Logo,
+  provider,
+}: {
+  logo: ComponentType<{ className?: string }>;
+  provider?: ProviderPickerOption["iconProvider"];
+}) {
+  return (
+    <span className="inline-flex shrink-0" style={getProviderIconTintStyle(provider)} aria-hidden="true">
+      <Logo className="size-4 shrink-0 pointer-coarse:size-5" />
+    </span>
+  );
+}
+
 function HarnessButton({
-  option: { value, label, icon: Logo },
+  option: { value, label, icon: Logo, iconProvider },
   active,
   stableLabels = false,
   activeButtonRef,
@@ -232,7 +249,7 @@ function HarnessButton({
           )}
         >
           {Logo ? (
-            <Logo className="size-4 shrink-0 pointer-coarse:size-5" />
+            <PickerHarnessLogo logo={Logo} provider={iconProvider ?? { id: value }} />
           ) : (
             <span className="w-4 text-center font-medium">
               {label.charAt(0)}

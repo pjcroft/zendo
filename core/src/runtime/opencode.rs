@@ -346,10 +346,10 @@ pub(super) fn validate(
 /// What this session has spent, from OpenCode's own database, or None when Core can't say.
 ///
 /// OpenCode's ACP `usage_update` carries a context size and a cost and nothing else — every one in
-/// the server's journal is `{"used":33469,"size":1048576,"cost":{"amount":0}}` — so the database is the
+/// warroom's journal is `{"used":33469,"size":1048576,"cost":{"amount":0}}` — so the database is the
 /// only exact source, and without it a free-model gate looked unmeasured and got charged an assumed
 /// third of its ceiling. Each assistant message there keeps the counts for one model call, and the
-/// session's totals are their sum; the server's run 26 Tester sums to 35,507 new input, 460,544 cache
+/// session's totals are their sum; warroom's run 26 Tester sums to 35,507 new input, 460,544 cache
 /// reads and 2,094 output across 17 calls, which is the audit's number to the token.
 ///
 /// Input is new input, with cache reads and writes outside it. Reasoning is the trap: unlike

@@ -3308,6 +3308,8 @@ export interface ExperimentalProviderModelPickerValue {
  */
 export interface ExperimentalProviderModelPickerExtraChoice {
   label: string;
+  /** Harness identity for brand tint; omit for an action with its own mark. */
+  providerId?: string;
   icon: ComponentType<{ className?: string }>;
   onSelect(): void;
 }

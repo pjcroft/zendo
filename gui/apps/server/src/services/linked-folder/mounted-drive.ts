@@ -1,16 +1,16 @@
 // The /Volumes guard (2026-12-20).
 //
-// Paul wanted a thread working in fileserver's /mnt/files, so he picked it
+// Paul wanted a thread working in gmtek's /mnt/storage, so he picked it
 // the way his MacBook sees it: /Volumes/Storage. Zendo treated a network
-// mount as a Mac folder, made an empty /code/Storage on the server, and the
+// mount as a Mac folder, made an empty /code/Storage on warroom, and the
 // linked sync then refused the share — some 45,000 files against a 20,000
 // cap — while retrying every time he opened the thread. The bot worked
 // around it by running commands on his MacBook, which is the opposite of
 // what he wanted. The same files already had a name inside Zendo,
-// /code/grants/fileserver/storage, read-write and waiting.
+// /code/grants/gmtek/storage, read-write and waiting.
 //
 // This runs on the Mac, so it can ask macOS what a /Volumes path really
-// is. `/sbin/mount` says the type and the source — `//alex@host/Storage
+// is. `/sbin/mount` says the type and the source — `//paul@host/Storage
 // … (smbfs)` for a share, `/dev/disk5s1 … (apfs, local, …)` for a USB
 // drive — and the Core says what its grants are in the same terms (see
 // /v1/grants/mounts). Matching then has two honest proofs, and nothing
@@ -18,11 +18,11 @@
 //
 //   same-share  the same host and the same share or filesystem path on
 //               both sides. Hosts compare by resolved address as well as
-//               name, because the Mac mounts fileserver.local while the
-//               server mounts 192.168.50.20.
+//               name, because the Mac mounts deb-gmtek.local while the
+//               server mounts 192.168.2.120.
 //   same-files  different protocols for the same folder — the Mac has
-//               fileserver's storage over SMB as a share named Storage, the
-//               server has it over SSHFS as /mnt/files, and no protocol
+//               gmtek's storage over SMB as a share named Storage, the
+//               server has it over SSHFS as /mnt/storage, and no protocol
 //               data proves those are one folder. The folder names at the
 //               top of both do. A similar name only picks which grants
 //               are worth checking; it never decides.
@@ -61,11 +61,11 @@ export interface MacMount {
 }
 
 export interface GrantMatch {
-  /** The grant itself, e.g. /code/grants/fileserver/storage. */
+  /** The grant itself, e.g. /code/grants/gmtek/storage. */
   target: string;
   /** The folder inside it that corresponds to what Paul picked. */
   folder: string;
-  /** How the boundary pill names it: fileserver/storage. */
+  /** How the boundary pill names it: gmtek/storage. */
   name: string;
   mode: "ro" | "rw" | null;
   proof: "same-share" | "same-files" | "server-share";
@@ -74,7 +74,7 @@ export interface GrantMatch {
 }
 
 /**
- * A pick from the server's own share, translated to the server folder it
+ * A pick from warroom's own share, translated to the server folder it
  * already is. A grant carries its GrantMatch beside it, so every caller
  * that already knows what taking a grant means keeps working; the
  * difference is only that nobody has to be warned about a folder Zendo
@@ -182,7 +182,7 @@ const cleanPath = (path: string) => {
 export function parseRemoteSource(source: string, fstype = ""): RemoteSource | null {
   const text = source.trim();
   if (text.startsWith("//")) {
-    // //alex@fileserver._smb._tcp.local/Storage, //192.168.50.40/MacBook TM
+    // //paul@deb-gmtek._smb._tcp.local/Storage, //192.168.2.90/MacBook TM
     const match = /^\/\/(?:[^/@]+@)?(\[[^\]]+\]|[^/]+)\/(.+)$/.exec(text);
     if (!match) return null;
     const [share, ...rest] = match[2]!.split("/").filter(Boolean).map(decode);
@@ -195,14 +195,14 @@ export function parseRemoteSource(source: string, fstype = ""): RemoteSource | n
       return { family: "other", host: url.hostname, share: "", path: cleanPath(decode(url.pathname)) };
     } catch { return null; }
   }
-  // alex@192.168.50.20:/mnt/files (sshfs, both sides), host:/export (nfs)
+  // paul@192.168.2.120:/mnt/storage (sshfs, both sides), host:/export (nfs)
   const match = /^(?:[^/@:]+@)?(\[[^\]]+\]|[^/:]+):(\/.*)$/.exec(text);
   if (match && (fstype.includes("ssh") || fstype.includes("fuse") || fstype === "nfs" || !fstype))
     return { family: "path", host: match[1]!, share: "", path: cleanPath(decode(match[2]!)) };
   return null;
 }
 
-/** fileserver._smb._tcp.local, fileserver.local and fileserver are one name. */
+/** deb-gmtek._smb._tcp.local, deb-gmtek.local and deb-gmtek are one name. */
 export function normalizeHost(host: string): string {
   return host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "")
     .replace(/\._[a-z0-9-]+\._tcp\.local$/, "").replace(/\.local$/, "");
@@ -364,25 +364,14 @@ export async function matchGrant(
 
 /** Samba keeps these out of the Zendo share, so they can't count for or
  *  against the listing proof — grants before build 75 unhid it, the
- *  copy markers always, and whichever grant folders the share's own
- *  configuration hides (a protected work share and the Time Machine
- *  share, say). Those names are a fact about one house, so they come
- *  from ZENDO_HIDDEN_GRANT_FOLDERS, comma-separated, with the Time
- *  Machine slug as the only default. The Core listing still holds
- *  them; the Mac's never will. */
-function hiddenGrantFolders(): Set<string> {
-  return new Set(
-    (process.env.ZENDO_HIDDEN_GRANT_FOLDERS ?? "macbook-tm")
-      .split(",").map((name) => name.trim().toLowerCase()).filter(Boolean),
-  );
-}
-
+ *  copy markers always, and Kim's work and the Time Machine share under
+ *  a device. The Core listing still holds them; the Mac's never will. */
 function proofFolders(names: string[], serverPath: string): string[] {
   return names.filter((name) => {
     const lower = name.toLowerCase();
     if (/\.cloudroom-files(-alive|-gave-up)?$/.test(lower)) return false;
     if (serverPath === "/code" && lower === "grants") return false;
-    if (/^\/code\/grants\/[^/]+$/.test(serverPath) && hiddenGrantFolders().has(lower)) return false;
+    if (/^\/code\/grants\/[^/]+$/.test(serverPath) && (lower === "kim-work" || lower === "macbook-tm")) return false;
     return true;
   });
 }
@@ -397,7 +386,7 @@ const refusePick = (folder: string | null, title: string, message: string): { se
  * it under zendo/ — because any box can have a share called Zendo, and
  * macOS may call the mountpoint Zendo-1 besides. The folders at the top
  * of both sides decide, exactly as they do for a grant. A share mounted
- * below the root (//host/Zendo/Northwind) proves itself against that
+ * below the root (//host/Zendo/Everest) proves itself against that
  * folder instead, and a listing too thin to prove anything falls back
  * to the ordinary warning rather than guessing.
  */
@@ -455,7 +444,7 @@ export async function recognizeServerShare(
   if (top === "grants") {
     if (parts.length < 3)
       return refusePick(serverPicked, "Pick a folder inside one grant",
-        `${serverPicked} holds ${parts.length === 1 ? "every box Zendo can reach" : "every share on that box"}, and a boundary that wide would hand a thread far more than the folder you mean. Pick one grant, or a folder inside one — grants/nas/work/accounts/Northwind, say.`);
+        `${serverPicked} holds ${parts.length === 1 ? "every box Zendo can reach" : "every share on that box"}, and a boundary that wide would hand a thread far more than the folder you mean. Pick one grant, or a folder inside one — grants/qnap/work/_Customers/Everest, say.`);
     if (!grantFolderOk(serverPicked))
       return refusePick(serverPicked, "That grant folder doesn't fit",
         `${serverPicked} isn't a folder Zendo can allow, so nothing was changed. Pick the grant folder itself, or one inside it.`);
@@ -586,7 +575,7 @@ export async function inspectMountedDrive(
   if (kind !== "network") return base;
   const core = await io.core().catch(() => null);
   if (!core) return { ...base, coreUnreachable: true };
-  // The server's own share first. Grant matching can't recognise it — the
+  // Warroom's own share first. Grant matching can't recognise it — the
   // share root is /code, which matches no grant root, and no grant's
   // host is warroom — so build 74 fell through to the unknown-share
   // warning for the one share Paul most wanted to pick from.
@@ -622,7 +611,7 @@ export async function allowGrantFolder(deps: AppDeps, threadId: string, folder: 
   return { folder, changed: true, note: `This thread can write in ${folder} now. Reading was already open, so the agent works on the server's copy directly — nothing syncs through this Mac.` };
 }
 
-/** "nas/work" as the words a project name wants: NAS Work. */
+/** "qnap/work" as the words a project name wants: QNAP Work. */
 function grantLabel(grantName: string): string {
   return grantName.split("/").map((part) =>
     part.replace(/[-_]+/g, " ").split(" ").map((word) =>
@@ -642,9 +631,9 @@ function grantLabel(grantName: string): string {
  *
  * Picking the same grant folder again finds the project it already
  * made. A name another project holds gets the grant named beside it —
- * "Northwind (NAS Work)" beside the Northwind project of hand-copied
+ * "Everest (QNAP Work)" beside the Everest project of hand-copied
  * files — because merging two folders on a shared name is a guess, and
- * this one would point a client thread at the wrong tree.
+ * this one would point a customer thread at the wrong tree.
  */
 export function serverProjectForGrant(
   deps: AppDeps,

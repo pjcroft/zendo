@@ -23,7 +23,8 @@ import { recordSidebarWindowChurn } from "@/lib/perf";
 
 const WINDOW_VIEWPORT_MARGIN_PX = 720;
 const WINDOW_UNMOUNT_MARGIN_PX = 1_440;
-const DEFAULT_ROW_HEIGHT_PX = 30;
+// Build 77: row stride is now 24px height + 1px gap (was 28px + 2px).
+const DEFAULT_ROW_HEIGHT_PX = 25;
 export const SELECTED_NEIGHBORHOOD_RADIUS = 15;
 
 export function addItemKeyRange(

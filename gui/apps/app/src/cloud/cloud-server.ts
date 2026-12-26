@@ -1130,6 +1130,12 @@ class CloudServer {
       return this.attachments.stage(request);
     }
     if (
+      path === "/api/v1/cloudroom/warroom/catalog-refresh" &&
+      request.method === "POST"
+    ) {
+      return this.catalogRefresh();
+    }
+    if (
       path === "/api/v1/cloudroom/account/antigravity" &&
       request.method === "POST"
     ) {
@@ -1330,6 +1336,44 @@ class CloudServer {
   }
 
   private catalog?: { at: number; value: Promise<CloudModels> };
+
+  /** Build 77: "Refresh model lists". The whole point is a fresh
+   *  answer, so this path bypasses BOTH of this server's catalogue
+   *  caches, by name:
+   *    1. the 60-second catalogue cache (`this.catalog`, above) that
+   *       `systemExecutionOptions` serves `cloudApi.models()` from;
+   *    2. the 30-second saved-response reuse (`saved()` /
+   *       SAVED_REUSE_MS) for the saved execution-options and
+   *       cloudroom-status copies the picker is fed from.
+   *  With both dropped, the next picker read re-fetches, and the
+   *  report below comes from the Core's own refresh — never from a
+   *  copy this server was already holding. */
+  private async catalogRefresh(): Promise<Response> {
+    this.catalog = undefined;
+    for (const key of [...this.savedCopies.keys()]) {
+      if (
+        key.startsWith("/api/v1/system/execution-options") ||
+        key === "/api/v1/cloudroom"
+      ) {
+        this.savedCopies.delete(key);
+      }
+    }
+    try {
+      return json(await cloudApi.catalogRefresh());
+    } catch {
+      // A relay or Core without the refresh route: still answer with
+      // a genuinely fresh models read (the cache above is already
+      // dropped), counts only — no invented version or saved-list
+      // stamps, which the report renders as unknown.
+      const models = await cloudApi.models().catch(() => ({}) as CloudModels);
+      const at = Date.now();
+      const harnesses: Json = {};
+      for (const [harness, rows] of Object.entries(models)) {
+        harnesses[harness] = { models: rows.length, at };
+      }
+      return json({ harnesses });
+    }
+  }
 
   private async systemExecutionOptions(url: URL): Promise<Json> {
     const requested = url.searchParams.get("providerId");

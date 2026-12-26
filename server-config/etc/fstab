@@ -1,0 +1,55 @@
+# /etc/fstab: static file system information.
+#
+# Use 'blkid' to print the universally unique identifier for a
+# device; this may be used with UUID= as a more robust way to name devices
+# that works even if disks are added and removed. See fstab(5).
+#
+# <file system> <mount point>   <type>  <options>       <dump>  <pass>
+# / was on /dev/ubuntu-vg-1/ubuntu-lv during curtin installation
+/dev/disk/by-id/dm-uuid-LVM-q3u9qAoevYKmQGQ1vk4ZILeRw8N1TYuv6NpMuEfViSujIFYZFnyxO4Pv9d2ZUu4o / ext4 defaults 0 1
+# /boot was on /dev/nvme0n1p2 during curtin installation
+/dev/disk/by-uuid/af628065-c2c1-4a66-9560-547186700df2 /boot ext4 defaults 0 1
+# /boot/efi was on /dev/nvme0n1p1 during curtin installation
+/dev/disk/by-uuid/37F1-1232 /boot/efi vfat defaults 0 1
+/swap.img	none	swap	sw	0	0
+UUID=a4aa8c81-b717-4512-bf89-d52d2497a68f /data ext4 defaults 0 2
+# War Room NAS vault — read-only staging mounts (added 2026-12-12). Agent access only via warroom-grant bind mounts.
+//192.168.2.90/Public /mnt/nas-vault/qnap/public cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Work /mnt/nas-vault/qnap/work cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Photo /mnt/nas-vault/qnap/photo cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Video /mnt/nas-vault/qnap/video cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/MacBook\040TM /mnt/nas-vault/qnap/macbook-tm cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Software /mnt/nas-vault/qnap/software cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Personal /mnt/nas-vault/qnap/personal cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Plex /mnt/nas-vault/qnap/plex cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Web /mnt/nas-vault/qnap/web cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/Kim\040Work /mnt/nas-vault/qnap/kim-work cifs credentials=/etc/smbcredentials-qnap,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/Home /mnt/nas-vault/asustor/home cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/User\040Homes /mnt/nas-vault/asustor/user-homes cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/Public /mnt/nas-vault/asustor/public cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/Web /mnt/nas-vault/asustor/web cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/Asustor /mnt/nas-vault/asustor/asustor cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//100.85.148.113/Photos /mnt/nas-vault/asustor/photos cifs credentials=/etc/smbcredentials-asustor,ro,vers=3.0,iocharset=utf8,uid=1001,gid=1001,file_mode=0440,dir_mode=0550,nosuid,nodev,noexec,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+//192.168.2.90/web/ServerBackups/warroom-backups /mnt/warroom-backup cifs credentials=/etc/smbcredentials-qnap,vers=3.0,rw,nosuid,nodev,noexec,uid=0,gid=0,file_mode=0700,dir_mode=0700,noauto,x-systemd.automount,x-systemd.idle-timeout=600,_netdev 0 0
+/proc /hostproc none bind,ro 0 0
+/sys /hostsys none bind,ro 0 0
+/ /hostroot none bind,ro 0 0
+paul@192.168.2.120:/mnt/storage /code/grants/gmtek/storage fuse.sshfs rw,nosuid,nodev,noexec,allow_other,uid=1001,gid=1001,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,IdentityFile=/home/cloudroom-agent/.ssh/id_ed25519,UserKnownHostsFile=/home/cloudroom-agent/.ssh/known_hosts,StrictHostKeyChecking=yes,BatchMode=yes,ConnectTimeout=8,noauto,x-systemd.automount,x-systemd.idle-timeout=600,x-systemd.mount-timeout=20,_netdev 0 0
+paul@192.168.2.120:/home/paul /code/grants/gmtek/home fuse.sshfs rw,nosuid,nodev,noexec,allow_other,uid=1001,gid=1001,reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,IdentityFile=/home/cloudroom-agent/.ssh/id_ed25519,UserKnownHostsFile=/home/cloudroom-agent/.ssh/known_hosts,StrictHostKeyChecking=yes,BatchMode=yes,ConnectTimeout=8,noauto,x-systemd.automount,x-systemd.idle-timeout=600,x-systemd.mount-timeout=20,_netdev 0 0
+
+# Zendo lives on the data drive (2026-12-20, Paul's call): projects at
+# /data/zendo, internal state in /data/zendo/.system, software on the
+# system drive. Every production path keeps its old name through these
+# binds, and the originals remain underneath as rollback. The Core's
+# disk guard requires projects, history, agent home, cache and its tmp
+# dirs on one filesystem, so these move together or not at all.
+/data/zendo /code none bind 0 0
+/data/zendo/.system/core-state /var/lib/cloudroom none bind 0 0
+/data/zendo/.system/agent-home /home/cloudroom-agent none bind 0 0
+/data/zendo/.system/receipts /var/lib/warroom-receipts none bind 0 0
+/data/zendo/.system/config-snapshot /var/lib/warroom-config-snapshot none bind 0 0
+/data/zendo/.system/browser-migration /var/lib/warroom-browser-migration none bind 0 0
+/data/zendo/.system/runtime-mirror /home/paul/zendo-runtime-mirror none bind 0 0
+/data/zendo/.system/tmp /srv/cloudroom-tmp none bind 0 0
+/data/zendo/.system/cache /var/cache/cloudroom-agent none bind 0 0
+/data/zendo/.system/smoke /srv/zendo-smoke none bind 0 0

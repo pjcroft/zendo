@@ -477,7 +477,9 @@ export function buildOracleSidecarMarkdown(args: {
   const lines: string[] = [
     `# Oracle convening — ${run.question}`,
     "",
-    `- **Convened:** ${new Date(run.createdAtMs).toLocaleString("en-US")}`,
+    `- **Convened:** ${new Date(run.createdAtMs).toLocaleString("en-US", {
+      timeZone: "America/Chicago",
+    })} CT`,
     `- **Asked from thread:** ${run.sourceThreadId}`,
     `- **Mode:** ${
       run.mode === "deliberation" ? "Blind + deliberation" : "Blind only"

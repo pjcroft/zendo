@@ -12,7 +12,7 @@
 // the order around it, and the order is the promise: the local project only goes after
 // the server answers success. A running thread, an old core, an unreachable server or
 // a folder the agent can't empty all leave the project in the sidebar with the reason
-// in front of Paul, never a vanished project whose files are still on the server.
+// in front of Paul, never a vanished project whose files are still on the G5.
 //
 // Nothing here touches a folder on this Mac, ever. A local-only project has no server
 // workspace, so its delete is the one it always was: threads and records go, the Mac

@@ -87,7 +87,7 @@ const HARNESS_CORE_IDS = ["claude-code", "opencode", "antigravity"];
  * profiles, plus his curated OpenRouter list (run through Pi) and
  * the Core's Pi default. Codex is deliberately absent — it is
  * dormant (no ChatGPT sign-in, Paul's ruling 2026-12-12). Local Qwen
- * rides in the OpenCode group under its gpu-box model id.
+ * rides in the OpenCode group under its deb-gpu model id.
  *
  * Exported for the app thread panel, which picks its four roles from
  * this same pool rather than growing a second one that could drift.
@@ -106,8 +106,8 @@ export function useOraclePool() {
       const profile = cloudHarness(status, option.id);
       const models = (profile?.models ?? []).map((entry) => ({
         model: entry.model,
-        modelLabel: entry.model.startsWith("gpu-box")
-          ? `${entry.model} · local (gpu-box)`
+        modelLabel: entry.model.startsWith("deb-gpu")
+          ? `${entry.model} · local (deb-gpu)`
           : entry.model,
       }));
       if (models.length === 0) continue;
@@ -116,7 +116,7 @@ export function useOraclePool() {
         providerLabel: option.label === "opencode" ? "OpenCode" : option.label,
         note:
           coreId === "opencode"
-            ? "Local models live here — Qwen runs on gpu-box."
+            ? "Local models live here — Qwen runs on deb-gpu."
             : null,
         models,
       });
@@ -935,7 +935,9 @@ function OracleResults(props: {
       <div className="flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-1">
         <p className="text-xs text-muted-foreground">
           Convened{" "}
-          {new Date(run.createdAtMs).toLocaleString("en-US")}{" "}
+          {new Date(run.createdAtMs).toLocaleString("en-US", {
+            timeZone: "America/Chicago",
+          })}{" "}
           ·{" "}
           {run.mode === "deliberation"
             ? "Blind + deliberation"

@@ -30,8 +30,9 @@ import {
   type VoiceTranscriptionEngine,
 } from "@/lib/voice-transcription-endpoint";
 import {
-  useGpuBoxWakeConfig,
-} from "@/lib/gpu-box-wake";
+  DEFAULT_DEB_GPU_WAKE_SERVICE_URL,
+  useDebGpuWakeConfig,
+} from "@/lib/deb-gpu-wake";
 import {
   SETTINGS_DROPDOWN_CONTENT_CLASS,
   SETTINGS_DROPDOWN_TRIGGER_CLASS,
@@ -242,14 +243,14 @@ export function VoiceInputSettingsSection() {
         preferredDeviceId={preferredDeviceId}
       />
       <TranscriptionServiceSection />
-      <GpuBoxWakeServiceSection />
+      <DebGpuWakeServiceSection />
     </>
   );
 }
 
 // War Room tweaks #4 + #10: the transcription engine choice. "This Mac"
 // is the bundled on-device Whisper engine (tweak #10); "Custom endpoint"
-// is Paul's own OpenAI-compatible server (Speaches on gpu-box, tweak #4);
+// is Paul's own OpenAI-compatible server (Speaches on deb-gpu, tweak #4);
 // "Built-in (account)" is the upstream Core path, account-gated. See
 // lib/voice-transcription-endpoint.ts.
 const TRANSCRIPTION_ENGINE_OPTIONS: readonly {
@@ -261,13 +262,13 @@ const TRANSCRIPTION_ENGINE_OPTIONS: readonly {
     engine: "local",
     label: "This Mac (built-in)",
     description:
-      "Recordings are transcribed on this Mac by the bundled Whisper engine. Nothing leaves the machine and it works offline — gpu-box can stay asleep.",
+      "Recordings are transcribed on this Mac by the bundled Whisper engine. Nothing leaves the machine and it works offline — deb-gpu can stay asleep.",
   },
   {
     engine: "endpoint",
     label: "Custom endpoint",
     description:
-      "Recordings are sent to your own transcription server and the text is put in the composer. The server lives on gpu-box, which sleeps when idle — when it has dozed off, Zendo wakes it via the wake service below and retries the recording.",
+      "Recordings are sent to your own transcription server and the text is put in the composer. The server lives on deb-gpu, which sleeps when idle — when it has dozed off, Zendo wakes it via the wake service below and retries the recording.",
   },
   {
     engine: "core",
@@ -354,7 +355,7 @@ export function TranscriptionServiceSection() {
                 aria-label="Transcription endpoint"
                 value={endpoint}
                 onChange={(event) => setEndpoint(event.target.value)}
-                placeholder="http://gpu-box.local:8000/v1"
+                placeholder="http://192.168.2.121:8000/v1"
                 autoComplete="off"
                 spellCheck={false}
                 className="w-72"
@@ -398,19 +399,19 @@ export function TranscriptionServiceSection() {
 }
 
 // War Room tweak #7: the wake service on the War Room server wakes
-// gpu-box (Wake-on-LAN) when Paul picks one of its models or dictates
-// while it sleeps. See lib/gpu-box-wake.ts. Clearing the service URL
+// deb-gpu (Wake-on-LAN) when Paul picks one of its models or dictates
+// while it sleeps. See lib/deb-gpu-wake.ts. Clearing the service URL
 // disables wake-on-pick and the voice auto-wake.
-function GpuBoxWakeServiceSection() {
-  const [config, setConfig] = useGpuBoxWakeConfig();
+function DebGpuWakeServiceSection() {
+  const [config, setConfig] = useDebGpuWakeConfig();
   const [serviceUrl, setServiceUrl] = useState(config.serviceUrl);
   const [token, setToken] = useState(config.token);
   const dirty = serviceUrl !== config.serviceUrl || token !== config.token;
 
   return (
     <SettingsSection
-      title="gpu-box wake service"
-      description="gpu-box sleeps when idle, but its models (Qwen in OpenCode, and the transcription server above) should just work when picked. This service runs on your Zendo server: Zendo asks it to send gpu-box's Wake-on-LAN packet and waits until the model servers answer before letting a message send. Clear the service URL to switch wake-on-pick off. For voice, the wake applies only when the transcription engine above is Custom endpoint — the built-in engine runs on this Mac and never wakes anything."
+      title="deb-gpu wake service"
+      description="deb-gpu sleeps when idle, but its models (Qwen in OpenCode, and the transcription server above) should just work when picked. This service runs on your Zendo server: Zendo asks it to send deb-gpu's Wake-on-LAN packet and waits until the model servers answer before letting a message send. Clear the service URL to switch wake-on-pick off. For voice, the wake applies only when the transcription engine above is Custom endpoint — the built-in engine runs on this Mac and never wakes anything."
     >
       <div className="space-y-4">
         <SettingsWithControl
@@ -421,7 +422,7 @@ function GpuBoxWakeServiceSection() {
             aria-label="Wake service URL"
             value={serviceUrl}
             onChange={(event) => setServiceUrl(event.target.value)}
-            placeholder="http://your-server:9860"
+            placeholder={DEFAULT_DEB_GPU_WAKE_SERVICE_URL}
             autoComplete="off"
             spellCheck={false}
             className="w-72"
@@ -429,7 +430,7 @@ function GpuBoxWakeServiceSection() {
         </SettingsWithControl>
         <SettingsWithControl
           label="Token"
-          description="Bearer token your wake service checks. Leave the URL blank and wake-on-pick stays off."
+          description="Bearer token the wake service checks. It lives on the server at /etc/warroom/wake-token."
         >
           <Input
             aria-label="Wake service token"

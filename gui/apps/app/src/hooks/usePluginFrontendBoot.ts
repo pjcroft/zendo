@@ -5,6 +5,7 @@ import {
   scheduleDeferredPluginFrontendBoot,
 } from "../lib/plugin-frontend-boot-schedule";
 import { markPluginFrontendSettleFloorReached } from "../lib/plugin-frontend-boot-state";
+import { ensureComputerPickSlot } from "../lib/computer-pick-registration";
 import { bootPluginFrontends } from "../lib/plugin-frontend-lazy";
 import { whenRouteContentPainted } from "../lib/route-content-paint";
 import { getPluginPanelRoutePluginId } from "../lib/route-paths";
@@ -15,6 +16,11 @@ export const PLUGIN_FRONTEND_SETTLE_FLOOR_MS = 15_000;
 export function usePluginFrontendBoot(): void {
   const systemConfig = useSystemConfig();
   const resolved = systemConfig.data !== undefined;
+  useEffect(() => {
+    // Build 78: the computer-pick card is registered by the GUI itself (its plugin was retired), from the
+    // first paint — a pick can arrive before the deferred plugin boot runs.
+    ensureComputerPickSlot();
+  }, []);
   useEffect(() => {
     if (!resolved) return;
     const routePluginId = getPluginPanelRoutePluginId(window.location.pathname);

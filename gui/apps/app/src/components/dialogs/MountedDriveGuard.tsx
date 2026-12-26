@@ -1,12 +1,12 @@
 // The /Volumes guard, in front of every place Paul can pick a Mac
 // folder (2026-12-20).
 //
-// He picked /Volumes/Storage because that's fileserver's /mnt/files as his
+// He picked /Volumes/Storage because that's gmtek's /mnt/storage as his
 // MacBook sees it, and Zendo linked a network share as though it were a
 // folder on the Mac: an empty project on the server, a sync that refused
 // 45,000 files and retried on every open, and a bot working on his
 // MacBook instead of the server. The server had the same files all along
-// at /code/grants/fileserver/storage.
+// at /code/grants/gmtek/storage.
 //
 // One dialog serves every route, because the mistake is the same wherever
 // the folder gets picked — Add a folder, the new-thread picker's New
@@ -20,7 +20,7 @@
 // caller deep in a picker hook doesn't need to thread a dialog element
 // back up through whoever renders it.
 //
-// Build 75 is the share Paul actually wanted to pick from. The server's own
+// Build 75 is the share Paul actually wanted to pick from. Warroom's own
 // Zendo share is /code itself, and build 74 met a pick from it with the
 // unknown-share warning and a "Link it anyway" button — a sync of the
 // server to itself, through his Mac. When the server proves the share

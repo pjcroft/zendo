@@ -940,7 +940,7 @@ const { execFileSync } = await import("node:child_process");
 const hook = (input) => execFileSync(process.execPath, ["--input-type=module", "-e", codexHookSource()], { input, encoding: "utf8" });
 if (!hook("not json").includes('"deny"')) throw new Error("the hook passed unreadable input");
 if (!hook(JSON.stringify({ tool_input: {} })).includes('"deny"')) throw new Error("the hook passed a call with no command");
-if (hook(JSON.stringify({ tool_input: { command: "ls -la" }, cwd: "/code/projects/northwind" })).trim()) throw new Error("the hook refused ls");
+if (hook(JSON.stringify({ tool_input: { command: "ls -la" }, cwd: "/code/projects/everest" })).trim()) throw new Error("the hook refused ls");
 if (!hook(JSON.stringify({ tool_input: { command: "rm -rf /" } })).includes('"deny"')) throw new Error("the hook allowed rm -rf /");
 "#;
     let output = Command::new("node")

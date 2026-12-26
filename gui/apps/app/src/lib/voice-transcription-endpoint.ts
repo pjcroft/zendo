@@ -9,7 +9,7 @@ import { createLocalStorageSyncStorage } from "./browser-storage";
 // Cloudroom account (or a Codex connection) — neither exists in Paul's
 // setup by design. War Room instead sends recordings straight from the
 // app to his own OpenAI-compatible transcription server (Speaches on
-// gpu-box) and inserts the returned text; the Core never sees the audio.
+// deb-gpu) and inserts the returned text; the Core never sees the audio.
 //
 // The engine + endpoint + model are an app-local preference (same
 // pattern as audio-input-device-preference.ts): they describe this Mac,
@@ -17,22 +17,20 @@ import { createLocalStorageSyncStorage } from "./browser-storage";
 // adds the engine choice (see VoiceTranscriptionEngine): fresh installs
 // default to the bundled on-device Whisper engine; installs that stored
 // a config under tweak #4 keep the endpoint engine they already had.
-// The endpoint ships EMPTY — there's no transcription server in this
-// repository to point at, and the bundled on-device engine is the
-// default anyway. A blank endpoint simply means the endpoint engine
-// has nothing to call, so transcription falls through as it did when
-// the field was cleared.
+// The endpoint is prefilled with Paul's Speaches URL and a sensible
+// Whisper model for when the endpoint engine is picked.
 
 export const VOICE_TRANSCRIPTION_ENDPOINT_STORAGE_KEY =
   "room.voiceInput.selfHostedTranscription";
 
-export const DEFAULT_VOICE_TRANSCRIPTION_ENDPOINT = "";
+export const DEFAULT_VOICE_TRANSCRIPTION_ENDPOINT =
+  "http://192.168.2.121:8000/v1";
 export const DEFAULT_VOICE_TRANSCRIPTION_MODEL =
   "Systran/faster-whisper-small";
 
 // War Room tweak #10: which engine turns recordings into text.
 // - "local": the bundled on-device Whisper engine (default on fresh
-//   installs; instant, offline, gpu-box can stay asleep).
+//   installs; instant, offline, deb-gpu can stay asleep).
 // - "endpoint": Paul's own OpenAI-compatible server (tweak #4's Speaches).
 // - "core": the upstream built-in path (account-gated; kept as the
 //   explicit last resort that used to be reached by blanking the endpoint).
@@ -142,7 +140,7 @@ export function getVoiceEngine(): VoiceTranscriptionEngine {
 /**
  * War Room tweak #7: the fetch itself failed (no answer at all), as
  * opposed to the server answering with an error status. In Paul's
- * setup that almost always means gpu-box is asleep, so lib/api can
+ * setup that almost always means deb-gpu is asleep, so lib/api can
  * tell this case apart and offer the wake-and-retry path.
  */
 export class TranscriptionUnreachableError extends Error {
@@ -184,7 +182,7 @@ export async function transcribeWithSelfHostedEndpoint(
       throw error;
     }
     throw new TranscriptionUnreachableError(
-      `Could not reach your transcription server at ${base}. Is gpu-box awake? (${error instanceof Error ? error.message : String(error)})`,
+      `Could not reach your transcription server at ${base}. Is deb-gpu awake? (${error instanceof Error ? error.message : String(error)})`,
     );
   }
   if (!response.ok) {

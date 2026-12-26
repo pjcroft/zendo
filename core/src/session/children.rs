@@ -1022,7 +1022,7 @@ impl Manager {
             // Children inherit the boundary, but inheriting it only means something when the
             // child's tools run in a process the ruleset can reach. OpenClaw's and a gateway
             // Hermes's run in a gateway shared across threads, so a bounded thread could
-            // otherwise spawn its way straight out of its own boundary and write to someone else's
+            // otherwise spawn its way straight out of its own boundary and write to Kim's
             // share through the child. A thread the user deliberately started on either
             // harness still runs, with the pill saying nothing enforces it; an agent choosing
             // that escape for itself doesn't.
@@ -2176,7 +2176,7 @@ mod tests {
     }
     /// The audit's second must-fix: children inherited the boundary on paper, but OpenClaw's
     /// and a gateway Hermes's tools run in a gateway shared across threads, so a bounded
-    /// thread could spawn its way out and write to someone else's share through the child.
+    /// thread could spawn its way out and write to Kim's share through the child.
     #[tokio::test]
     async fn a_bounded_thread_cant_spawn_a_child_the_boundary_cant_reach() {
         // A Hermes new enough to have a gateway, which is the only thing `uses_gateway` asks.
@@ -2191,7 +2191,7 @@ mod tests {
         let (m, dir) = super::test_manager("boundary-children", harnesses);
         for (id, boundary) in [
             ("bounded", json!({"mode":"project","folders":[]})),
-            ("custom", json!({"mode":"custom","folders":["/code/grants/nas/work/Acme"]})),
+            ("custom", json!({"mode":"custom","folders":["/code/grants/qnap/work/Prima"]})),
             ("full", json!({"mode":"full","folders":[]})),
         ] {
             m.local.lock().unwrap().append(id, "receipt", json!({"request_id":"s","command":"start",

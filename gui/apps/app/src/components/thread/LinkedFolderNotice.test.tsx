@@ -28,7 +28,7 @@ afterEach(cleanup);
 const base: LinkedFolderStatus = {
   kind: "linked",
   projectId: "p1",
-  macPath: "/Users/alex/Documents/APP Test",
+  macPath: "/Users/paul/Documents/APP Test",
   serverPath: "/code/APP-Test",
   otherMacPath: null,
   lastSync: null,
@@ -137,7 +137,7 @@ describe("LinkedFolderDetails", () => {
           ...base,
           kind: "other-mac",
           macPath: null,
-          otherMacPath: "/Users/alex/Documents/APP Test",
+          otherMacPath: "/Users/paul/Documents/APP Test",
         }}
         onLink={() => {}}
       />,
@@ -372,7 +372,7 @@ describe("the header sync pill", () => {
           ...base,
           kind: "other-mac",
           macPath: null,
-          otherMacPath: "/Users/alex/Documents/APP Test",
+          otherMacPath: "/Users/paul/Documents/APP Test",
         }}
       />,
     );

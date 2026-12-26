@@ -29,7 +29,7 @@ describe("applySyncOutcome", () => {
     version: 1,
     projectId: "p1",
     mode: "linked",
-    macPath: "/Users/alex/Documents/APP Test",
+    macPath: "/Users/paul/Documents/APP Test",
     serverPath: "/code/APP-Test",
     manifest: {},
     lastSync: null,
@@ -51,7 +51,7 @@ describe("applySyncOutcome", () => {
   it("drops the outcome when Paul relinked while the sync ran", () => {
     const relinked = {
       ...record,
-      macPath: "/Users/alex/Documents/APP Test Two",
+      macPath: "/Users/paul/Documents/APP Test Two",
       manifest: null,
     };
     expect(

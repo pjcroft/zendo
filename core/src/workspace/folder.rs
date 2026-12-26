@@ -304,14 +304,14 @@ mod tests {
     fn an_old_thread_is_offered_only_unregistered_top_level_work() {
         let (base, workspaces) = fixture("folder-loose");
         let root = workspaces.root().to_path_buf();
-        let project = workspaces.resolve("bb_proj_a", Some("Northwind")).unwrap();
+        let project = workspaces.resolve("bb_proj_a", Some("Everest")).unwrap();
         fs::create_dir_all(&project.path).unwrap();
         let chat = workspaces.chat("cr_other").unwrap();
         fs::create_dir_all(&chat.path).unwrap();
         for name in ["grants", "example", ".cloudroom", ".warroom", "at-check-103a7f"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        for name in [".env.local", "Northwind.cloudroom-files", "gone.cloudroom-files-alive"] {
+        for name in [".env.local", "Everest.cloudroom-files", "gone.cloudroom-files-alive"] {
             fs::write(root.join(name), "x").unwrap();
         }
         fs::write(root.join("DASHBOARD-BOT-BRIEF.md"), "brief").unwrap();

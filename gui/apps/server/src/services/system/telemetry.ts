@@ -425,7 +425,7 @@ export async function createTelemetryService(
   // stored settings say. Nothing local depended on it: Analytics and Wrapped
   // read thread history from the database on each load
   // (usage-analytics.ts, wrapped.ts), time-in-app keeps its local days, and
-  // Receipts is Paul's own service on the server. The event types above stay so
+  // Receipts is Paul's own service on the G5. The event types above stay so
   // callers keep compiling and a future upstream merge stays readable.
   return noopTelemetryService;
 }
