@@ -303,7 +303,7 @@ function OracleConveningSheet(props: {
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className="shrink-0">
         <DialogTitle>Ask the Oracle</DialogTitle>
         <DialogDescription>
           Convene a panel of your models on one question. Round-one
@@ -312,7 +312,7 @@ function OracleConveningSheet(props: {
           decided on this sheet.
         </DialogDescription>
       </DialogHeader>
-      <div className="flex max-h-[60vh] flex-col gap-5 overflow-y-auto pr-1">
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
         <div className="flex flex-col gap-2">
           <span className="text-sm font-medium">Question</span>
           <Textarea
@@ -482,7 +482,7 @@ function OracleConveningSheet(props: {
           <p className="text-sm text-muted-foreground">{progress}</p>
         ) : null}
       </div>
-      <DialogFooter>
+      <DialogFooter className="shrink-0">
         {props.hasExistingRun ? (
           <Button
             type="button"
@@ -926,13 +926,21 @@ function OracleResults(props: {
           onSnapshot={handleSnapshot("__judge")}
         />
       ) : null}
-      <DialogHeader>
+      <DialogHeader className="shrink-0">
         <DialogTitle>Oracle — the ballots</DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="line-clamp-3">
           {run.question}
         </DialogDescription>
       </DialogHeader>
-      <div className="flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-1">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+        <div className="rounded-xl bg-surface-recessed p-4">
+          <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Question
+          </span>
+          <p className="mt-1 text-sm leading-relaxed whitespace-pre-wrap break-words">
+            {run.question}
+          </p>
+        </div>
         <p className="text-xs text-muted-foreground">
           Convened{" "}
           {new Date(run.createdAtMs).toLocaleString("en-US", {
@@ -1144,7 +1152,7 @@ function OracleResults(props: {
           )}
         </div>
       </div>
-      <DialogFooter>
+      <DialogFooter className="shrink-0">
         <Button type="button" variant="ghost" onClick={props.onNewConvening}>
           New convening
         </Button>
@@ -1190,7 +1198,7 @@ export function ThreadOracleButton(props: {
         Oracle
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-3xl">
+        <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-3xl">
           {view === "results" && run ? (
             <OracleResults
               run={run}

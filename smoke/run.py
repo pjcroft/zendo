@@ -65,6 +65,13 @@ REGRESSIONS = [
         "cwd": "gui/apps/app",
     },
     {
+        "case": "oracle-panel-scrolls-and-closes",
+        "remembers": "2026-12-26: Paul opened a convened Oracle whose question was a whole brief; the results dialog put the full question in its header, outside the scroll region, so the dialog grew past the window — he could not scroll it and neither the close X nor Done could be reached",
+        "command": ["../../node_modules/.bin/vitest", "run", "--config", "vitest.config.ts",
+                    "src/components/thread/ThreadOracleButton.test.tsx"],
+        "cwd": "gui/apps/app",
+    },
+    {
         "case": "free-limit-ends-the-turn",
         "remembers": "2026-12-20: an OpenCode free-limit retry held the prompt open and the thread said Working for ninety minutes",
         "command": ["cargo", "test", "--release", "--quiet",

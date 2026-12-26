@@ -182,7 +182,11 @@ cd "$HOME" 2>/dev/null || cd /
 # Build 80 gives Paul the skills cheat sheet on the main page: the
 # Skills button opens the live, read-only list from the Core. The
 # picker now keeps harness logos in brand colour even when unselected.
-BUILD_ID="80-20261225"
+# Build 81 fixes the Oracle results dialog: its content is bounded to
+# the window, the header (clamped question preview) and footer stay
+# pinned, the full question and the ballots scroll in between, and the
+# close X and Done are always reachable.
+BUILD_ID="81-20261226"
 TARBALL="${1:-$HOME/Downloads/zendo-build-$BUILD_ID.tar.gz}"
 DEST="$HOME/zendo-build-$BUILD_ID"
 # Remember where this script and the tarball actually are, before any cd,
@@ -377,7 +381,9 @@ sentinel_ok() {
   grep -q -F 'mid-thread-widen' "$DEST/gui/apps/server/test/smoke/live-smoke.test.ts" &&
   grep -q -F '/v1/skills' "$DEST/core/src/api/mod.rs" &&
   grep -q -F '<SkillsHeaderButton' "$DEST/gui/apps/app/src/components/layout/AppPageHeader.tsx" &&
-  grep -q -F 'getProviderIconTintStyle(provider)' "$DEST/gui/apps/app/src/components/pickers/ModelPickerHarnessStrip.tsx"
+  grep -q -F 'getProviderIconTintStyle(provider)' "$DEST/gui/apps/app/src/components/pickers/ModelPickerHarnessStrip.tsx" &&
+  grep -q -F 'oracle-panel-scrolls-and-closes' "$DEST/smoke/run.py" &&
+  grep -q -F 'max-h-[calc(100dvh-2rem)]' "$DEST/gui/apps/app/src/components/thread/ThreadOracleButton.tsx"
 }
 if sentinel_ok; then
   echo "Reusing verified Zendo build-$BUILD_ID source at $DEST"
