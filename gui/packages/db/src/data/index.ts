@@ -200,6 +200,7 @@ export {
   listPluginMarketplaces,
   replacePluginMarketplaceIcons,
   recordPluginMarketplaceRefreshFailure,
+  recordPluginMarketplaceRefreshUnchanged,
   upsertPluginMarketplace,
   type PluginMarketplaceIconMetadata,
   type PluginMarketplaceIconRow,

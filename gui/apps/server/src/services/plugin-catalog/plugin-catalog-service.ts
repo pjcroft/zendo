@@ -16,6 +16,7 @@ import {
   listPluginMarketplaceIconMetadata,
   listPluginMarketplaces,
   recordPluginMarketplaceRefreshFailure,
+  recordPluginMarketplaceRefreshUnchanged,
   replacePluginMarketplaceIcons,
   setInstalledPluginDirectProvenance,
   upsertPluginMarketplace,
@@ -260,19 +261,55 @@ export function createPluginCatalogService(deps: {
   let periodicStopped = true;
   let periodicEpoch = 0;
 
-  function seedBundledMarketplace(refreshedAt: number): void {
+  function bundledSnapshot() {
     const bundled = loadBundledMarketplace(bundledPlugins);
-    saveMarketplace(deps.db, {
+    return {
       name: BUNDLED_MARKETPLACE_NAME,
-      sourceKind: "path",
+      sourceKind: "path" as const,
       manifestUrl: bundled.directory,
       manifestJson: bundled.manifestJson,
+    };
+  }
+
+  function curatedEmptySnapshot() {
+    return {
+      name: CURATED_PLUGIN_MARKETPLACE_NAME,
+      sourceKind: "https" as const,
+      manifestUrl: curatedManifestUrls.primary,
+      manifestJson: JSON.stringify(SEEDED_CURATED_MARKETPLACE),
+    };
+  }
+
+  // A seeded snapshot has no stats and no error, so anything else stored in
+  // those columns counts as a change.
+  function matchesStoredSnapshot(
+    row: PluginMarketplaceRow,
+    snapshot: Pick<
+      PluginMarketplaceRow,
+      "sourceKind" | "manifestUrl" | "manifestJson"
+    >,
+  ): boolean {
+    return (
+      row.sourceKind === snapshot.sourceKind &&
+      row.manifestUrl === snapshot.manifestUrl &&
+      row.manifestJson === snapshot.manifestJson &&
+      row.statsJson === null &&
+      row.lastError === null
+    );
+  }
+
+  function seedBundledMarketplace(
+    refreshedAt: number,
+    snapshot = bundledSnapshot(),
+  ): void {
+    saveMarketplace(deps.db, {
+      ...snapshot,
       lastSuccessfulRefreshAt: refreshedAt,
       lastAttemptedRefreshAt: refreshedAt,
     });
   }
 
-  function seedCuratedMarketplace(): void {
+  function seedCuratedMarketplace(attemptedAt = Date.now()): void {
     const existing = getPluginMarketplace(
       deps.db,
       CURATED_PLUGIN_MARKETPLACE_NAME,
@@ -283,12 +320,9 @@ export function createPluginCatalogService(deps: {
       // always re-seed the empty bundled snapshot. The fetched install
       // counts (statsJson) are dropped with it.
       saveMarketplace(deps.db, {
-        name: CURATED_PLUGIN_MARKETPLACE_NAME,
-        sourceKind: "https",
-        manifestUrl: curatedManifestUrls.primary,
-        manifestJson: JSON.stringify(SEEDED_CURATED_MARKETPLACE),
+        ...curatedEmptySnapshot(),
         statsJson: null,
-        lastAttemptedRefreshAt: existing?.lastAttemptedRefreshAt ?? null,
+        lastAttemptedRefreshAt: attemptedAt,
       });
       return;
     }
@@ -554,7 +588,15 @@ export function createPluginCatalogService(deps: {
     attemptedAt: number,
   ): Promise<void> {
     if (row.name === BUNDLED_MARKETPLACE_NAME) {
-      seedBundledMarketplace(attemptedAt);
+      const snapshot = bundledSnapshot();
+      if (matchesStoredSnapshot(row, snapshot)) {
+        recordPluginMarketplaceRefreshUnchanged(deps.db, row.name, {
+          lastAttemptedRefreshAt: attemptedAt,
+          lastSuccessfulRefreshAt: attemptedAt,
+        });
+        return;
+      }
+      seedBundledMarketplace(attemptedAt, snapshot);
       reservedCollections = buildReservedCollectionIndex();
       deps.notifyCatalogChanged?.();
       return;
@@ -564,7 +606,14 @@ export function createPluginCatalogService(deps: {
       // no manifest, stats or icon fetch. This covers the periodic 2-hour
       // timer and manual refreshes alike. Re-seed the empty snapshot
       // instead, exactly like the bundled marketplace above.
-      seedCuratedMarketplace();
+      if (matchesStoredSnapshot(row, curatedEmptySnapshot())) {
+        // The stamp still has to advance, or the next run is due at once.
+        recordPluginMarketplaceRefreshUnchanged(deps.db, row.name, {
+          lastAttemptedRefreshAt: attemptedAt,
+        });
+        return;
+      }
+      seedCuratedMarketplace(attemptedAt);
       reservedCollections = buildReservedCollectionIndex();
       deps.notifyCatalogChanged?.();
       return;
@@ -691,9 +740,11 @@ export function createPluginCatalogService(deps: {
     const lastAttempt = requireRow(
       CURATED_PLUGIN_MARKETPLACE_NAME,
     ).lastAttemptedRefreshAt;
+    // No recorded attempt means a full interval away, never "due now": the
+    // start-up run has just happened, so 0 here loops forever.
     const delay =
       lastAttempt === null
-        ? 0
+        ? MARKETPLACE_REFRESH_INTERVAL_MS
         : Math.max(
             0,
             MARKETPLACE_REFRESH_INTERVAL_MS -

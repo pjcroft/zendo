@@ -90,6 +90,21 @@ export function upsertPluginMarketplace(
   return row;
 }
 
+/** Stamp a refresh that found nothing new, without rewriting the catalog. */
+export function recordPluginMarketplaceRefreshUnchanged(
+  db: DbConnection,
+  name: string,
+  stamps: {
+    lastAttemptedRefreshAt: number;
+    lastSuccessfulRefreshAt?: number;
+  },
+): void {
+  db.update(pluginMarketplaces)
+    .set({ ...stamps, updatedAt: stamps.lastAttemptedRefreshAt })
+    .where(eq(pluginMarketplaces.name, name))
+    .run();
+}
+
 export function recordPluginMarketplaceRefreshFailure(
   db: DbConnection,
   name: string,

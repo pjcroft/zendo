@@ -367,6 +367,110 @@ describe("plugin catalog service", () => {
     }
   });
 
+  describe("snapshot-only periodic refresh", () => {
+    const interval = 2 * 60 * 60 * 1_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function snapshotOnlyService(notifyCatalogChanged: () => void) {
+      return createPluginCatalogService({
+        db,
+        appVersion: "1.0.0",
+        marketplaceUrl: MANIFEST_URL,
+        curatedMarketplaceSnapshotOnly: true,
+        dataDir,
+        plugins: {
+          installOfficialPlugin: async () => {
+            throw new Error("unused");
+          },
+          installCatalogPlugin: async () => {
+            throw new Error("unused");
+          },
+          resolveCatalogNpmSource: async () => {
+            throw new Error("unused");
+          },
+          resolveCatalogGitSource: async () => {
+            throw new Error("unused");
+          },
+        },
+        fetch: async () => {
+          throw new Error("snapshot-only must not fetch");
+        },
+        notifyCatalogChanged,
+      });
+    }
+
+    const attempt = (name: string) =>
+      getPluginMarketplace(db, name)?.lastAttemptedRefreshAt;
+
+    it("stamps the curated row and waits a full interval between runs", async () => {
+      const catalog = snapshotOnlyService(() => {});
+      const seededAt = Date.now();
+      expect(attempt("bb-community")).toBe(seededAt);
+
+      catalog.startPeriodicRefresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
+      expect(attempt("bb-community")).toBe(seededAt);
+      expect(attempt("room-official")).toBe(seededAt);
+
+      // Unchanged runs must still advance the stamp, or they loop.
+      for (const run of [1, 2]) {
+        await vi.advanceTimersToNextTimerAsync();
+        expect(Date.now()).toBe(seededAt + run * interval);
+        expect(attempt("bb-community")).toBe(Date.now());
+      }
+      catalog.stopPeriodicRefresh();
+    });
+
+    it("treats a missing stamp as a full interval away", async () => {
+      const catalog = snapshotOnlyService(() => {});
+      const startedAt = Date.now();
+      // The seed now stamps the row, so force the pre-fix state back.
+      db.$client.exec(
+        "CREATE TEMP TRIGGER keep_unstamped AFTER UPDATE ON plugin_marketplaces WHEN NEW.name = 'bb-community' BEGIN UPDATE plugin_marketplaces SET last_attempted_refresh_at = NULL WHERE name = 'bb-community'; END",
+      );
+      catalog.startPeriodicRefresh();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempt("bb-community")).toBeNull();
+      expect(attempt("room-official")).toBe(startedAt);
+
+      await vi.advanceTimersToNextTimerAsync();
+      expect(attempt("room-official")).toBe(startedAt + interval);
+      catalog.stopPeriodicRefresh();
+    });
+
+    it("does not notify when the catalogue is unchanged", async () => {
+      const notify = vi.fn();
+      const catalog = snapshotOnlyService(notify);
+      const results = await catalog.refreshMarketplaces();
+      expect(results.every((result) => result.ok)).toBe(true);
+      await catalog.refreshMarketplaces();
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("re-seeds and notifies once when a stored catalogue differs", async () => {
+      const notify = vi.fn();
+      const catalog = snapshotOnlyService(notify);
+      for (const name of ["room-official", "bb-community"]) {
+        const row = getPluginMarketplace(db, name);
+        if (row === undefined) throw new Error(`${name} row missing`);
+        upsertPluginMarketplace(db, { ...row, lastError: "stale" });
+      }
+      await catalog.refreshMarketplaces();
+      await catalog.refreshMarketplaces();
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(getPluginMarketplace(db, "bb-community")?.lastError).toBeNull();
+    });
+  });
+
   it("drops entries whose bundled manifest is unreadable", async () => {
     const missingRoot = await mkdtemp(join(tmpdir(), "bb-missing-plugin-"));
     await rm(missingRoot, { recursive: true, force: true });
