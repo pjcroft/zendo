@@ -236,6 +236,13 @@ REGRESSIONS = [
                     "test/services/pending-interactions.test.ts"],
         "cwd": "gui/apps/server",
     },
+    {
+        "case": "marketplace-refresh-does-not-loop",
+        "remembers": "2026-12-28: the desktop's bundled runtime burned ~0.9 of a core at idle on Paul's Legion laptop, forever: the snapshot-only curated marketplace row never got a refresh timestamp and the periodic scheduler read null as due-now, so the whole plugin catalogue was re-seeded and broadcast once per second",
+        "command": ["./node_modules/.bin/vitest", "run", "--config", "vitest.config.ts", "--test-timeout=120000",
+                    "test/services/plugin-catalog/plugin-catalog-service.test.ts"],
+        "cwd": "gui/apps/server",
+    },
 ]
 
 
