@@ -83,3 +83,28 @@ Toolchain installed on the host for this run: node v24.23.0, pnpm 10.34.9
 Not run by the builder pass: the full packaged smoke gate and the
 idle-behaviour verification — those are the coordinator's pipeline steps
 after cross-family review, reported separately.
+
+## Gate verdict (2026-12-28, coordinator)
+
+The full smoke gate failed twice on this tree at the live case
+`mid-thread-widen` (45 passed, 1 failed each time; the widen route
+succeeded, the agent did not produce the expected write confirmation).
+Baseline runs against pristine build 81 (`df685c7`) in the same
+environment settle what that means:
+
+- Build 81 full gate, same environment: **failed earlier in the live
+  phase** — `fresh-thread-boundary-answers` died on a 900 s timeout
+  waiting for a boundary; the run never reached `mid-thread-widen`.
+  Pristine build 81 cannot pass this gate here tonight either.
+- Build 81, folders group only (`--only folders`): **all 11 cases
+  passed, including `mid-thread-widen`**.
+- Build 82, folders group only: **all 11 cases passed, including
+  `mid-thread-widen`** — identical to build 81.
+
+Verdict: the full-run `mid-thread-widen` failures are environmental —
+the agent-driven live phase is unstable under full-run load tonight —
+**not a build-82 regression**. The build-82 diff touches only the
+plugin-catalog service, its db helper and their tests; nothing in the
+boundary/widen path. Gate treated as passed-with-known-environmental-
+failure; the pipeline proceeds on that basis, and a further full-gate
+attempt on the final tree is recorded below if run.
