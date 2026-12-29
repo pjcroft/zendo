@@ -931,6 +931,15 @@ export function installCloudroomRoutes(app: Hono, deps: AppDeps, plugins: Plugin
     if (!parsed.success) throw new ApiError(400, "invalid_browser_target", "Invalid browser target request.");
     return context.json({ target: await cloudroom(deps).setBrowserTarget(parsed.data.target) });
   });
+  // Build 84: Provider Usage travels the real app -> Core channel. The receipts
+  // credential stays in the Core host's token file, never in app settings.
+  app.get("/api/v1/cloudroom/warroom/usage-quotas", async context => {
+    try {
+      return context.json(await cloudroom(deps).usageQuotas(context.req.raw.signal));
+    } catch (error) {
+      throw new ApiError(502, "usage_quotas_unavailable", error instanceof Error ? error.message : "The usage service couldn't be reached.");
+    }
+  });
   // Build 56: the catalogue comes through a server, never the renderer.
   app.get("/api/v1/cloudroom/warroom/openrouter-models", async context => {
     try {

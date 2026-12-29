@@ -188,10 +188,10 @@ cd "$HOME" 2>/dev/null || cd /
 # close X and Done are always reachable.
 # Build 82 stops the idle CPU burn: the marketplace refresh looped
 # every second because the snapshot-only curated row never got a
-# refresh timestamp. Build 82 stamps it, treats a missing timestamp
+# refresh timestamp. Build 84 stamps it, treats a missing timestamp
 # as a full interval away, and skips unchanged re-seeds and their
 # plugins-changed broadcasts.
-BUILD_ID="82-20261228"
+BUILD_ID="84-20261229"
 TARBALL="${1:-$HOME/Downloads/zendo-build-$BUILD_ID.tar.gz}"
 DEST="$HOME/zendo-build-$BUILD_ID"
 # Remember where this script and the tarball actually are, before any cd,

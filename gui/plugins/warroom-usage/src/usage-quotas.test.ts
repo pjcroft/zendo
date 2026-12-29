@@ -300,60 +300,39 @@ describe("measurementForProvider", () => {
 });
 
 describe("WarRoomUsageSource", () => {
-  const config = { serviceUrl: "http://server.test:9861/", token: "secret" };
-
-  it("fetches the quotas endpoint with the bearer token, once for both resources", async () => {
+  it("fetches the app route once for both resources without any credential headers", async () => {
     const fetchImpl = vi.fn<FetchLike>(async () => ({
       ok: true,
       status: 200,
       json: async () => FIXTURE,
     }));
-    const source = new WarRoomUsageSource(() => config, fetchImpl);
-    const claude = await source.getResource({
-      resourceId: "claude-code",
-      refresh: false,
-    });
-    const antigravity = await source.getResource({
-      resourceId: "antigravity",
-      refresh: false,
-    });
+    const source = new WarRoomUsageSource(fetchImpl);
+    const claude = await source.getResource({ resourceId: "claude-code", refresh: false });
+    const antigravity = await source.getResource({ resourceId: "antigravity", refresh: false });
     expect(claude.usage.status).toBe("ok");
     expect(antigravity.usage.status).toBe("ok");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(fetchImpl.mock.calls[0]![0]).toBe(
-      "http://server.test:9861/usage-quotas",
-    );
-    expect(fetchImpl.mock.calls[0]![1]?.headers).toEqual({
-      Authorization: "Bearer secret",
-    });
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/usage-quotas");
+    expect(fetchImpl.mock.calls[0]![1]?.headers).toBeUndefined();
   });
 
-  it("turns an unreachable service into an error measurement, keeping the last good observedAt", async () => {
+  it("keeps the last good observation when the service becomes unreachable", async () => {
     let down = false;
     const fetchImpl = vi.fn<FetchLike>(async () => {
       if (down) throw new Error("connect ECONNREFUSED");
       return { ok: true, status: 200, json: async () => FIXTURE };
     });
-    const source = new WarRoomUsageSource(() => config, fetchImpl);
-    const good = await source.getResource({
-      resourceId: "claude-code",
-      refresh: false,
-    });
+    const source = new WarRoomUsageSource(fetchImpl);
+    const good = await source.getResource({ resourceId: "claude-code", refresh: false });
     down = true;
-    const bad = await source.getResource({
-      resourceId: "claude-code",
-      refresh: true,
-    });
+    const bad = await source.getResource({ resourceId: "claude-code", refresh: true });
     expect(bad.usage.status).toBe("error");
     expect(bad.observedAt).toBe(good.observedAt);
   });
 
   it("fails the RPC for a resource it does not own", async () => {
-    const source = new WarRoomUsageSource(() => config, async () => {
-      throw new Error("should not fetch");
-    });
-    await expect(
-      source.getResource({ resourceId: "not-a-provider", refresh: false }),
-    ).rejects.toThrow("no longer exists");
+    const source = new WarRoomUsageSource(async () => { throw new Error("should not fetch"); });
+    await expect(source.getResource({ resourceId: "not-a-provider", refresh: false }))
+      .rejects.toThrow("no longer exists");
   });
 });

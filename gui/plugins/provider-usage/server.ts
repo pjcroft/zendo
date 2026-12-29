@@ -205,6 +205,7 @@ function resourceProvider(
   measurement: UsageMeasurement | undefined,
   pluginId: string,
   providers: Provider[],
+  savedAt: number | null = null,
 ): UsageProvider {
   const metadata = providers.find(
     (provider) => provider.id === resource.providerId,
@@ -235,6 +236,7 @@ function resourceProvider(
     accountLabel: named
       ? measurement?.usage.accountEmail?.trim() || resource.label
       : null,
+    savedAt,
   };
 }
 
@@ -497,6 +499,7 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
                   accountId: account.id,
                   inUse: account.inUse,
                   usage: accountUsage(account),
+                  savedAt: checkedAt > 0 ? checkedAt : null,
                 },
               ];
             });
@@ -1101,11 +1104,16 @@ export default function providerUsagePlugin(room: RoomPluginApi): void {
       for (const { source, resource } of visible) {
         const key = keyOf(source.pluginId, resource.id);
         const cached = measurements.get(key);
+        const savedAtMs = cached
+          ? (cached.value.observedAt ??
+            (cached.loadedAt > 0 ? cached.loadedAt : null))
+          : null;
         const providerEntry = resourceProvider(
           resource,
           cached ? rollExpiredWindows(cached.value) : undefined,
           source.pluginId,
           providers,
+          savedAtMs,
         );
         const observedAt = cached
           ? (cached.value.observedAt ?? cached.loadedAt)

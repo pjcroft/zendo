@@ -1,4 +1,5 @@
 mod skills;
+mod usage;
 
 use crate::{
     observability::{Observability, Signal, elapsed_ms},
@@ -39,6 +40,8 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .route("/v1/ready", get(ready))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/catalog/refresh", post(catalog_refresh))
+        // Build 84: the core owns the receipts credential and proxies provider usage.
+        .route("/v1/warroom/usage-quotas", get(usage::usage_quotas))
         .route("/v1/accounts/cursor", get(cursor_auth))
         .route("/v1/accounts/cursor/{action}", post(cursor_account))
         .route("/v1/accounts/claude", get(claude_auth))

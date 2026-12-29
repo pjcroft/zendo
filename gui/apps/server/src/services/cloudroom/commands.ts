@@ -261,6 +261,11 @@ class CloudroomService {
     return response.json();
   }
 
+  /** Build 84: the app uses its authenticated Core channel; no receipts token is stored here. */
+  async usageQuotas(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return (await this.rt.client()).usageQuotas(signal);
+  }
+
   /** Build 56: the core's cached catalogue on a self-hosted core, a direct
    *  server fetch otherwise. See openrouter-catalog.ts. */
   async openrouterModels(refresh = false) {

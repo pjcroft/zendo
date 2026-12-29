@@ -611,6 +611,11 @@ export class CloudroomClient {
     return this.#json(`/v1/warroom/openrouter-models${refresh ? "?refresh=1" : ""}`, undefined, undefined, undefined, 10_000);
   }
 
+  /** Build 84: the core proxies provider usage and owns the receipts token. */
+  async usageQuotas(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.#json("/v1/warroom/usage-quotas", undefined, signal, undefined, 40_000);
+  }
+
   /** Writes a server-side preference. Unlike the command calls above,
    *  the preferences endpoint is plain REST (PUT, 200), so it fetches
    *  directly in the shape `runOnVm` uses rather than going through

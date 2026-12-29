@@ -177,7 +177,7 @@ const builtinDefinitions: Omit<BundledPluginDefinition, "autoInstall">[] = [
     alwaysEnabled: true,
   },
   // War Room tweak #17: a shared provider-usage source fed by the War
-  // Room server's /usage-quotas endpoint (Claude Pro + Antigravity
+  // Core's proxied /usage-quotas endpoint (Claude Pro + Antigravity
   // quotas collected on warroom). Paul's logins live on the server,
   // which is not an enrolled desktop host, so the host-scoped sources
   // can only measure the Mac and the usage popover always failed.

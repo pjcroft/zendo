@@ -13,37 +13,15 @@ import type {
 // and whose Rust core speaks no provider.usage command — so on his Mac
 // the card only ever showed the Mac's (nonexistent) logins and failed.
 //
-// This module is a SHARED source instead: it fetches the quotas the
-// warroom-receipts service already collects server-side
-// (GET <service>/usage-quotas, same bearer token) and maps them into
-// the contract. Every number is provider-reported by the server
-// endpoint; nothing is estimated here.
-//
-// Connection config: the receipts client config lives in a renderer
-// jotai atom (localStorage `room.receiptsService`, @cloudroom/app's
-// lib/receipts.ts). Plugin servers run in the app-server process and
-// cannot read renderer storage, and the usage contract has no config
-// channel — so this plugin carries the SAME default constants as its
-// own settings defaults (server.ts). Paul enters nothing new; the
-// settings exist only so the values have one visible place to change.
-
-export interface WarRoomUsageConfig {
-  serviceUrl: string;
-  token: string;
-}
-
-// Mirrors DEFAULT_RECEIPTS_SERVICE_URL / DEFAULT_RECEIPTS_TOKEN in
-// gui/apps/app/src/lib/receipts.ts (Tweak #16: the Tailscale address —
-// macOS blocks this app's LAN fetches, Tailscale is Paul's route to the
-// server). Keep the two in step.
-export const DEFAULT_WARROOM_USAGE_SERVICE_URL = "http://100.88.255.90:9861";
-export const DEFAULT_WARROOM_USAGE_TOKEN =
-  "d960d0544a58a350e23c45e2a493b7d6fed39b58a8197b81";
+// This module is a SHARED source instead: Build 84 fetches through the
+// app's own /usage-quotas route, which forwards over its authenticated Core
+// channel. Core reads the receipts token on warroom on every attempt. There
+// is deliberately no app/plugin service-token configuration anymore.
 
 /** The shared group label: becomes the popover's machine-selector entry. */
 export const WARROOM_USAGE_GROUP_LABEL = "Zendo server";
 
-const FETCH_TIMEOUT_MS = 15_000;
+const FETCH_TIMEOUT_MS = 40_000;
 // The server endpoint caches its own provider polls (Anthropic
 // throttles hard); a short client cache keeps the popover's refresh
 // cadence from re-hitting it on every open.
@@ -385,10 +363,7 @@ export class WarRoomUsageSource {
   private pending: Promise<QuotaPayload> | null = null;
   private readonly lastGood = new Map<string, UsageMeasurement>();
 
-  constructor(
-    private readonly getConfig: () => WarRoomUsageConfig,
-    private readonly fetchImpl: FetchLike = defaultFetch,
-  ) {}
+  constructor(private readonly fetchImpl: FetchLike = defaultFetch) {}
 
   listResources(): UsageResourceList {
     return listWarRoomUsageResources();
@@ -437,11 +412,7 @@ export class WarRoomUsageSource {
     }
     if (this.pending !== null) return this.pending;
     const promise = (async (): Promise<QuotaPayload> => {
-      const config = this.getConfig();
-      const base = config.serviceUrl.trim().replace(/\/+$/, "");
-      if (base.length === 0) throw new Error("Usage service URL is blank.");
-      const response = await this.fetchImpl(`${base}/usage-quotas`, {
-        headers: { Authorization: `Bearer ${config.token.trim()}` },
+      const response = await this.fetchImpl("/usage-quotas", {
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!response.ok) {

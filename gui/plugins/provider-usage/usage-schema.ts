@@ -50,6 +50,8 @@ export const usageProviderSchema = z.strictObject({
   usage: z.nullable(providerUsageSchema),
   accountId: z.optional(nonemptyStringSchema),
   inUse: z.optional(z.boolean()),
+  /** When this provider's data was last observed (epoch ms); null/absent when never observed. Lets the popover age saved data. */
+  savedAt: z.optional(z.nullable(z.number().nonnegative())),
 });
 
 export const usageMachineSchema = z.strictObject({

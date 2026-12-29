@@ -2,6 +2,16 @@ import { Icon } from "@cloudroom/shared-ui/icon";
 import { cn } from "@cloudroom/shared-ui/lib/utils";
 import type { UsageMachine, UsageProvider } from "./usage-schema.js";
 
+export function formatSavedDate(savedAtMs: number, now = new Date()): string {
+  const saved = new Date(savedAtMs);
+  const sameYear = saved.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(saved);
+}
+
 export const usageFeedbackMessages = {
   loading: "Loading usage…",
   noSources: "No usage sources available.",
@@ -54,7 +64,13 @@ export function UsageFeedback({
           className={cn("shrink-0", compact ? "size-3" : "mt-0.5 size-3.5")}
         />
       )}
-      <span className="min-w-0 flex-1">{compact ? "Refresh failed · Showing saved usage" : message}</span>
+      <span className="min-w-0 flex-1">
+        {compact
+          ? message === usageFeedbackMessages.refreshFailed
+            ? "Refresh failed · Showing saved usage"
+            : message
+          : message}
+      </span>
     </div>
   );
 }

@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageProvider } from "./usage-schema.js";
+import { formatSavedDate } from "./usage-feedback.js";
 import type { PluginSidebarThread } from "@cloudroom/plugin-sdk/app";
 import {
   loadPluginApp,
@@ -565,6 +566,77 @@ it.each([
 // reporting no usage at all — the server inventory momentarily empty
 // during a connection blip — must not discard the last-good numbers,
 // exactly like a failed refresh already does not.
+
+describe("formatSavedDate", () => {
+  it("uses exact same-year and prior-year strings", () => {
+    const now = new Date(2026, 11, 21, 12, 0, 0);
+    expect(formatSavedDate(new Date(2026, 11, 20, 12, 0, 0).getTime(), now)).toBe("Dec 20");
+    expect(formatSavedDate(new Date(2025, 11, 20, 12, 0, 0).getTime(), now)).toBe("Dec 20, 2025");
+  });
+});
+
+it("shows the oldest saved data age exactly when a refresh genuinely fails", async () => {
+  const savedAt = new Date(2026, 11, 21, 12, 0, 0).getTime();
+  const account: UsageProvider = {
+    id: "account",
+    providerId: "codex",
+    accountLabel: "review@example.com",
+    displayName: "Codex",
+    logoUrl: null,
+    icon: null,
+    strings: { iconTint: null },
+    signInHint: "Sign in.",
+    expiredHint: "Sign in again.",
+    savedAt,
+    usage: {
+      status: "ok",
+      accountEmail: "review@example.com",
+      planLabel: null,
+      windows: [
+        { label: "Weekly limit", usedPercent: 42, resetsAt: null, cost: null },
+      ],
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        ok: true,
+        result: {
+          machines: [
+            {
+              id: "source:pool",
+              displayName: "Review pool",
+              status: "connected",
+              providers: [
+                account,
+                { ...account, id: "older-account", providerId: "claude-code", displayName: "Claude", savedAt: new Date(2026, 11, 20, 12, 0, 0).getTime() },
+              ],
+              error: "usage service answered HTTP 401",
+            },
+          ],
+        },
+      }),
+    ),
+  );
+  const app = await loadPluginApp(() => import("./app"));
+  const mounted = await mountPluginContentScripts(app, {
+    pluginId: "provider-usage",
+  });
+  const item = app.experimentalSidebarFooterItems[0];
+  if (item?.kind !== "disclosure") throw new Error("missing disclosure");
+  const slot = renderSlot(item, { dismiss: vi.fn() });
+  await waitFor(() =>
+    expect(
+      slot.getByText("Refresh failed · saved usage from Dec 20", {
+        exact: true,
+      }),
+    ).toBeTruthy(),
+  );
+  expect(slot.getAllByText("42%")).toHaveLength(2);
+  await mounted.lifecycle.dispose();
+});
+
 it("keeps the last-good usage when a refresh returns an empty snapshot (Item 0)", async () => {
   const account: UsageProvider = {
     id: "account",

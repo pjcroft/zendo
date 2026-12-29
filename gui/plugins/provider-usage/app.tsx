@@ -57,6 +57,7 @@ import {
   hasReportedUsage,
   offlineUsageMessage,
   UsageFeedback,
+  formatSavedDate,
   usageFeedbackMessages,
 } from "./usage-feedback.js";
 
@@ -211,6 +212,7 @@ function refillCountdown(resetsAt: string): string {
   if (Date.now() >= Date.parse(resetsAt) + 86_400_000) return "after payment";
   return formatResetCountdown(resetsAt) ?? "—";
 }
+
 
 function formatResetCountdown(resetsAt: string | null): string | null {
   if (resetsAt === null) return null;
@@ -1028,6 +1030,21 @@ export function ProviderUsageStatusContent({
   const hasUsage = hasReportedUsage(
     providers.flatMap((provider) => provider.accounts),
   );
+  // Saved-data age: the OLDEST observation still on screen. Reporting the
+  // newest provider would make a partially stale card look fully live.
+  const savedAtMs = useMemo(() => {
+    let oldest: number | null = null;
+    for (const account of providers.flatMap((provider) => provider.accounts)) {
+      const ts = account.savedAt;
+      if (typeof ts === "number" && Number.isFinite(ts) && ts > 0)
+        oldest = oldest === null ? ts : Math.min(oldest, ts);
+    }
+    return oldest;
+  }, [providers]);
+  const refreshFailedMessage =
+    savedAtMs === null
+      ? usageFeedbackMessages.refreshFailed
+      : `Refresh failed · saved usage from ${formatSavedDate(savedAtMs)}`;
   const feedback =
     activeMachine === null
       ? snapshot.error !== null
@@ -1039,7 +1056,7 @@ export function ProviderUsageStatusContent({
         ? offlineUsageMessage(activeMachine, hasUsage)
         : snapshot.error !== null || activeMachine.error !== null
           ? hasUsage
-            ? usageFeedbackMessages.refreshFailed
+            ? refreshFailedMessage
             : usageFeedbackMessages.loadFailed
           : providers.length === 0
             ? emptyUsageMessage(activeMachine)
@@ -1133,7 +1150,7 @@ export function ProviderUsageStatusContent({
         {feedback === null ? null : (
           <UsageFeedback
             message={feedback}
-            compact={!!dismiss && feedback === usageFeedbackMessages.refreshFailed}
+            compact={!!dismiss && feedback === refreshFailedMessage}
             loading={feedback === usageFeedbackMessages.loading}
           />
         )}
