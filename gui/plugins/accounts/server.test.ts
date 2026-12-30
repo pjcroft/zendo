@@ -1513,12 +1513,13 @@ it("lists your own Core's Codex login without counting it as an added account", 
   dirs.push(dataDir);
   vi.stubEnv("CODEX_HOME", dataDir);
   const cloud = { id: "core", name: "Cloud · ChatGPT subscription", email: "me@example.invalid", plan: "plus", inUse: false, error: null, credits: null, windows: [], cloud: true };
+  const calls: unknown[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "accounts",
     dataDir,
     sdk: {
       system: { usageLimits: async () => ({}) },
-      cloudroom: { codexAccounts: async () => ({ signedIn: false, accounts: [cloud] }) },
+      cloudroom: { codexAccounts: async (input: unknown) => (calls.push(input), { signedIn: false, accounts: [cloud] }) },
       plugins: { callRpc: async () => null },
     },
   });
@@ -1530,8 +1531,11 @@ it("lists your own Core's Codex login without counting it as an added account", 
     const rows = (await harness.callRpc("accounts.list", { provider: "codex", withCore: true })) as { id: string; cloud?: boolean; inUse: boolean }[];
     expect(rows.map((row) => [row.id, row.inUse, row.cloud === true])).toEqual([["local", true, false], ["core", false, true]]);
     // Neither removal path may treat the Core's row as an account this page can remove or switch to.
-    await expect(harness.callRpc("accounts.remove", { provider: "codex", id: "local" })).rejects.toThrow(/last account/);
+    calls.length = 0;
     await harness.callRpc("accounts.clear", { provider: "codex" });
+    expect(calls).toContainEqual({ action: "list" });
+    expect(calls).not.toContainEqual({ action: "remove", id: "core" });
+    await expect(harness.callRpc("accounts.remove", { provider: "codex", id: "local" })).rejects.toThrow(/last account/);
   } finally {
     await harness.dispose();
     vi.unstubAllEnvs();
