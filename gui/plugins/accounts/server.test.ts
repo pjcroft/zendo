@@ -1524,7 +1524,10 @@ it("lists your own Core's Codex login without counting it as an added account", 
   });
   try {
     await plugin(bb);
-    const rows = (await harness.callRpc("accounts.list", { provider: "codex" })) as { id: string; cloud?: boolean; inUse: boolean }[];
+    // The limit card and auto-switch don't ask for it, so they can never offer or pick it.
+    const switchable = (await harness.callRpc("accounts.list", { provider: "codex" })) as { id: string }[];
+    expect(switchable.map((row) => row.id)).toEqual(["local"]);
+    const rows = (await harness.callRpc("accounts.list", { provider: "codex", withCore: true })) as { id: string; cloud?: boolean; inUse: boolean }[];
     expect(rows.map((row) => [row.id, row.inUse, row.cloud === true])).toEqual([["local", true, false], ["core", false, true]]);
   } finally {
     await harness.dispose();

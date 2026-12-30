@@ -905,7 +905,7 @@ function AccountsSection({
   const [privacy] = usePrivacyMode();
   const load = useCallback(() => {
     rpc
-      .call("accounts.list", { provider })
+      .call("accounts.list", { provider, withCore: true })
       .then(
         (list) => {
           setAccounts(list);
@@ -930,7 +930,7 @@ function AccountsSection({
     setError(null);
     try {
       await rpc.call("accounts.use", { provider, id, where: "settings" });
-      setAccounts(await rpc.call("accounts.list", { provider }));
+      setAccounts(await rpc.call("accounts.list", { provider, withCore: true }));
       setSwitched(name);
     } catch (cause) {
       setError(errorText(cause));
