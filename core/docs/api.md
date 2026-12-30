@@ -72,6 +72,7 @@ Session `state` values: `pending`, `starting`, `resuming`, `starting_turn`, `run
 Harness logins run on the VM. Responses report status and sign-in links, never tokens ([harnesses](harnesses.md)).
 
 - Codex: `GET /v1/accounts/codex`; `POST .../login`, `.../import`, `.../switched`, `.../cancel`. `POST .../method` with `{"method":"subscription"|"api_key"}` switches between the ChatGPT subscription (in `<CODEX_HOME>/chatgpt`) and the main home's API key, keeping both; it answers 202 with the status, or 409 while Codex work is active. The status carries `auth_method` when there is a choice.
+- Provider usage: `GET /v1/warroom/usage-quotas` proxies the usage service. The `codex` entry follows the login in use (`auth_method`): the subscription's live windows; or, for the API key, no windows and any API spend under `credits_detail`; `status` `signed_out` or `error` when the subscription cannot be read.
 - Claude Code: `GET /v1/accounts/claude`; `POST .../{login|cancel|complete|token}`.
 - Cursor: `GET /v1/accounts/cursor`; `POST .../{login|cancel|key}`.
 - Pi: `GET /v1/accounts/pi`; `POST .../import`, `.../key`, `.../setup`.

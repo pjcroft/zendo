@@ -98,6 +98,11 @@ export interface QuotaProvider {
   label: string;
   windows: QuotaWindow[];
   creditsDetail: string | null;
+  /** Set for a provider with no figures to show: signed out, or unreadable. */
+  status?: "signed_out" | "error";
+  message?: string;
+  /** When this entry was read, if not when the payload was. */
+  observedAtMs?: number;
 }
 
 export interface QuotaPayload {
@@ -143,6 +148,9 @@ export function parseUsageQuotasPayload(body: unknown): QuotaPayload | null {
       label?: unknown;
       windows?: unknown;
       credits_detail?: unknown;
+      status?: unknown;
+      message?: unknown;
+      observed_at?: unknown;
     };
     if (typeof provider.id !== "string" || provider.id.length === 0) continue;
     const windows: QuotaWindow[] = [];
@@ -215,6 +223,16 @@ export function parseUsageQuotasPayload(body: unknown): QuotaPayload | null {
         provider.credits_detail.length > 0
           ? provider.credits_detail
           : null,
+      ...(provider.status === "signed_out" || provider.status === "error"
+        ? { status: provider.status }
+        : {}),
+      ...(typeof provider.message === "string" && provider.message.length > 0
+        ? { message: provider.message }
+        : {}),
+      ...(typeof provider.observed_at === "string" &&
+      Number.isFinite(Date.parse(provider.observed_at))
+        ? { observedAtMs: Date.parse(provider.observed_at) }
+        : {}),
     });
   }
   const errors: string[] = [];
@@ -315,9 +333,25 @@ export function measurementForProvider(
         "The Zendo server did not report this quota. It may still be collecting it.",
     );
   }
+  if (provider.status === "error") {
+    return errorMeasurement(provider.message ?? "Usage could not be collected.");
+  }
+  const observedAt = provider.observedAtMs ?? payload.generatedAtMs;
+  if (provider.status === "signed_out") {
+    return {
+      accountKey: null,
+      observedAt,
+      usage: {
+        status: "unauthenticated",
+        plan: null,
+        accountEmail: null,
+        planLabel: null,
+      },
+    };
+  }
   return {
     accountKey: null,
-    observedAt: payload.generatedAtMs,
+    observedAt,
     usage: {
       status: "ok",
       plan: planFor(def, provider.label),

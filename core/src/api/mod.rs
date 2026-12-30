@@ -1,5 +1,5 @@
 mod skills;
-mod usage;
+pub(crate) mod usage;
 
 use crate::{
     observability::{Observability, Signal, elapsed_ms},

@@ -336,3 +336,48 @@ describe("WarRoomUsageSource", () => {
       .rejects.toThrow("no longer exists");
   });
 });
+
+describe("Codex login in use (build 85)", () => {
+  const measure = (codex: Record<string, unknown>) => {
+    const payload = parseUsageQuotasPayload({
+      generated_at: "2026-12-30T00:00:00Z",
+      providers: [{ id: "codex", label: "Codex", windows: [], ...codex }],
+    });
+    return measurementForProvider(payload!, "codex");
+  };
+
+  it("shows subscription windows like the Claude ones, read now", () => {
+    const value = measure({
+      observed_at: "2026-12-30T01:00:00Z",
+      windows: [
+        { id: "five-hour", label: "5 hour", used_percent: 12, resets_at: "2026-12-30T05:00:00Z" },
+        { id: "weekly", label: "Weekly", used_percent: 34, resets_at: null },
+      ],
+    });
+    expect(value.observedAt).toBe(Date.parse("2026-12-30T01:00:00Z"));
+    expect(value.usage).toMatchObject({
+      status: "ok",
+      credits: null,
+      windows: [
+        { kind: "five-hour", usedPercent: 12 },
+        { kind: "weekly", usedPercent: 34 },
+      ],
+    });
+  });
+
+  it("marks API-key mode without windows", () => {
+    expect(measure({ credits_detail: "API-key mode · no quota windows" }).usage).toMatchObject({
+      status: "ok",
+      windows: [],
+      credits: { detail: "API-key mode · no quota windows" },
+    });
+  });
+
+  it("gives no numbers when signed out or unreadable", () => {
+    expect(measure({ status: "signed_out" }).usage.status).toBe("unauthenticated");
+    expect(measure({ status: "error", message: "No reading." }).usage).toMatchObject({
+      status: "error",
+      message: "No reading.",
+    });
+  });
+});

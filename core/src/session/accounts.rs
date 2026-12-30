@@ -220,6 +220,30 @@ impl Manager {
         }
     }
 
+    /// The Codex figures for the usage popover, for the login actually in use. None leaves the usage service's own
+    /// entry alone: there is no Codex login here to speak for.
+    pub(crate) async fn codex_usage(&self) -> Option<crate::api::usage::Codex> {
+        use crate::api::usage::Codex;
+        use runtime::codex_auth::{self, Method, Saved};
+        self.adopt_codex_subscription().await;
+        let method = codex_auth::selected(&self.config);
+        if method != Some(Method::Subscription) {
+            let profile = self.config.harnesses.get(&runtime::Kind::Codex)?;
+            let saved = codex_auth::saved(&self.storage, &profile.home).await;
+            if method == Some(Method::ApiKey) || matches!(saved, Ok(Saved::ApiKey)) {
+                return Some(Codex::ApiKey);
+            }
+            if !matches!(saved, Ok(Saved::ChatGpt)) {
+                return None;
+            }
+        }
+        Some(match runtime::auth::codex_rate_limits(&self.config, method).await {
+            Ok(limits) => Codex::subscription(&limits),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Codex::SignedOut,
+            Err(_) => Codex::Unavailable,
+        })
+    }
+
     /// The settings switch between the subscription and the API key. Neither login is touched.
     pub async fn set_codex_auth_method(
         self: &Arc<Self>,

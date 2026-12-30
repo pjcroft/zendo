@@ -371,6 +371,21 @@ fn failure(error: io::Error) -> Status {
         )
     }
 }
+/// The subscription's live limits, asked of a Codex running on that login. `PermissionDenied` means there is no
+/// usable ChatGPT sign-in. The error text can quote the upstream reply, so callers never pass it on.
+pub(crate) async fn codex_rate_limits(config: &Config, method: Option<Method>) -> io::Result<Value> {
+    let rpc = Rpc::open(config, method).await?;
+    let result = rpc.call("account/rateLimits/read", json!({})).await;
+    rpc.close().await;
+    result.map_err(|error| {
+        // Real Codex 0.179.0 without a ChatGPT login: "... authentication required to read rate limits".
+        if error.to_string().contains("authentication required") {
+            io::ErrorKind::PermissionDenied.into()
+        } else {
+            error
+        }
+    })
+}
 impl CodexAuth {
     /// How long a check answers again. A working login is kept 15 s; a failed one only 2 s, so the next start asks
     /// Codex again: an unclear first error once kept a dead login "unverified" for 15 s of retries (2026-11-07).

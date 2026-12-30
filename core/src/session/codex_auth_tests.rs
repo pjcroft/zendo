@@ -26,6 +26,9 @@ for line in sys.stdin:
         elif saved.get('tokens'): account = {'type': 'chatgpt', 'email': 'fixture@example.invalid', 'planType': 'plus'}
         result = {'account': account, 'requiresOpenaiAuth': True}
     elif method == 'account/rateLimits/read':
+        if not saved.get('tokens'):
+            print(json.dumps({'id': m['id'], 'error': {'code': -32600, 'message': 'codex account authentication required to read rate limits'}}), flush=True)
+            continue
         if saved['tokens']['access_token'] == 'dead':
             print(json.dumps({'id': m['id'], 'error': {'code': -32603, 'message': 'Your access token could not be refreshed. Please log out and sign in again.'}}), flush=True)
             continue
@@ -241,4 +244,21 @@ fn each_choice_points_codex_at_its_own_home() {
         assert_eq!(codex_auth::home(profile, method), fixture.home);
     }
     assert_eq!(codex_auth::home(profile, Some(Method::Subscription)), fixture.subscription());
+}
+
+#[tokio::test]
+async fn usage_follows_the_login_in_use() {
+    use crate::api::usage::Codex;
+    let fixture = Fixture::new("usage");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    assert!(matches!(manager.codex_usage().await, Some(Codex::ApiKey)));
+    fixture.sign_in("live");
+    let Some(Codex::Subscription(windows)) = manager.codex_usage().await else { panic!("expected the subscription's windows") };
+    assert_eq!(windows.len(), 1);
+    codex_auth::select(&fixture.config, Method::ApiKey).unwrap();
+    assert!(matches!(manager.codex_usage().await, Some(Codex::ApiKey)));
+    codex_auth::select(&fixture.config, Method::Subscription).unwrap();
+    std::fs::remove_file(fixture.subscription().join("auth.json")).unwrap();
+    assert!(matches!(manager.codex_usage().await, Some(Codex::SignedOut)));
+    fixture.key_untouched();
 }

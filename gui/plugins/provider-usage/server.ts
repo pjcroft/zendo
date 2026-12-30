@@ -232,6 +232,10 @@ function resourceProvider(
             "This account’s session expired. Sign in again in the source plugin’s settings, then reload usage.",
         }
       : {}),
+    // The Zendo server's Codex sign-in lives in this app's own settings.
+    ...(pluginId === "warroom-usage" && resource.providerId === "codex"
+      ? { signInHint: "Sign in with ChatGPT in Settings > Harness, then reload usage." }
+      : {}),
     id: `${pluginId}:${resource.id}`,
     accountLabel: named
       ? measurement?.usage.accountEmail?.trim() || resource.label
