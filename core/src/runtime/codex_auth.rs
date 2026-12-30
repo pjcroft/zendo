@@ -107,9 +107,14 @@ try:
 except FileNotFoundError:
     print('none')
     raise SystemExit
-if value.get('OPENAI_API_KEY'):
+mode = value.get('auth_mode')
+signed_in = bool((value.get('tokens') or {}).get('access_token'))
+# A ChatGPT sign-in can carry a key Codex derived from it; the mode says which login the file is.
+if mode == 'chatgpt' and signed_in:
+    print('chatgpt')
+elif value.get('OPENAI_API_KEY'):
     print('api_key')
-elif value.get('auth_mode') in (None, 'chatgpt') and (value.get('tokens') or {}).get('access_token'):
+elif mode is None and signed_in:
     print('chatgpt')
 else:
     print('none')

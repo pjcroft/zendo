@@ -200,6 +200,39 @@ async fn a_sign_in_after_a_refused_key_still_keeps_the_key() {
     assert_eq!(std::fs::read_to_string(fixture.home.join("auth.json")).unwrap(), refused);
 }
 
+/// The one file that would be a quiet fall back: a key where the subscription should be.
+#[tokio::test]
+async fn a_key_in_the_subscription_home_is_not_the_subscription() {
+    let fixture = Fixture::new("key-in-sub");
+    std::fs::create_dir_all(fixture.subscription()).unwrap();
+    std::fs::write(fixture.subscription().join("auth.json"), KEY).unwrap();
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    // Never adopted on its own,
+    assert_eq!(manager.codex_auth_status().await.auth_method, Some("api_key"));
+    assert_eq!(codex_auth::selected(&fixture.config), None);
+    // and once selected it asks for a sign-in rather than running on that key.
+    let status = manager.set_codex_auth_method(Method::Subscription).await.unwrap();
+    assert_eq!((status.state, status.auth_method), ("missing", Some("subscription")));
+    fixture.key_untouched();
+    assert_eq!(std::fs::read_to_string(fixture.home.join("config.toml")).unwrap(), "# main\n");
+}
+
+/// A ChatGPT sign-in may carry a key Codex derived from it; it still counts as the sign-in.
+#[tokio::test]
+async fn a_sign_in_that_carries_a_derived_key_is_still_adopted() {
+    let fixture = Fixture::new("derived");
+    std::fs::create_dir_all(fixture.subscription()).unwrap();
+    std::fs::write(
+        fixture.subscription().join("auth.json"),
+        r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-derived","tokens":{"access_token":"live"}}"#,
+    )
+    .unwrap();
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    manager.adopt_codex_subscription().await;
+    assert_eq!(codex_auth::selected(&fixture.config), Some(Method::Subscription));
+    fixture.key_untouched();
+}
+
 #[test]
 fn each_choice_points_codex_at_its_own_home() {
     let fixture = Fixture::new("env");

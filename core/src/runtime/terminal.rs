@@ -159,7 +159,7 @@ fn logins(process: &mut tokio::process::Command, config: &Config) {
     }
     if let Some(profile) = config.harnesses.get(&Kind::Codex) {
         let method = super::codex_auth::selected(config);
-        process.env("CODEX_HOME", super::codex_auth::home(profile, method));
+        super::codex_auth::apply(process, profile, method);
     }
     if config.harnesses.contains_key(&Kind::Cursor) {
         // A missing or unreadable key still opens the shell; Cursor then uses its own login file.
