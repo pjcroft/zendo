@@ -1821,12 +1821,14 @@ export default async function plugin(room: RoomPluginApi) {
   room.rpc.register(
     accountsRpcContract,
     {
-      "accounts.list": ({ provider, refresh, skipLocal }) =>
-        provider === "claude-code" && refresh
+      "accounts.list": async ({ provider, refresh, skipLocal, withCore }) => {
+        const list = await (provider === "claude-code" && refresh
           ? claudeView(true, Boolean(skipLocal))
           : provider === "acp-antigravity"
             ? antigravityView(Boolean(refresh))
-            : views(provider),
+            : views(provider));
+        return withCore ? list : list.filter((account) => !account.cloud);
+      },
       "accounts.use": async ({ provider, id, cloud, threadId, where }) => {
         const startedAt = Date.now();
         // Read before the switch changes them.

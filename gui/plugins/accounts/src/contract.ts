@@ -70,6 +70,8 @@ export const accountsRpcContract = defineRpcContract({
       provider: providerSchema,
       refresh: z.boolean().optional(),
       skipLocal: z.boolean().optional(),
+      // The Accounts page asks for your own Core's login too. Switchers must never be offered it.
+      withCore: z.boolean().optional(),
     }),
     output: z.array(accountViewSchema),
   },
