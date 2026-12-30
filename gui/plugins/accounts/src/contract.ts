@@ -46,6 +46,8 @@ export const accountViewSchema = z.object({
   localSignedOut: z.boolean(),
   // Can switch Claude threads on remote paired machines via its saved one-year token.
   remoteReady: z.boolean().optional(),
+  // Your own Core's Codex login: shown, not picked, renamed or removed here.
+  cloud: z.boolean().optional(),
 });
 export type AccountView = z.infer<typeof accountViewSchema>;
 

@@ -6,6 +6,7 @@ import { COMPUTER_TITLE } from "@cloudroom/domain/computer-name";
 import { forgetCloudAccountSwitch, noteCloudAccountSwitch } from "./account-switches.js";
 import type { SandboxAccount } from "./sandboxes.js";
 import { ApiError } from "../../errors.js";
+import type { CodexAuthStatus } from "./client.js";
 
 // A typed error keeps this message: a plain Error reached the Accounts panel as "HTTP 500: Internal server error" (#3351).
 const signInRequired = () => new ApiError(503, "cloudroom_not_configured", "Sign in to Cloudroom to add Codex accounts. They work in Local and Cloud threads.");
@@ -45,7 +46,11 @@ function creditsInUse(usage: z.infer<typeof usageSchema>, windows: Window[]): Cr
 }
 const tokensSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), id_token: z.string().min(1) });
 
-export type CodexAccountView = { id: string; name: string | null; email: string | null; plan: string | null; inUse: boolean; error: string | null; credits: Credits; windows: Window[] };
+export type CodexAccountView = { id: string; name: string | null; email: string | null; plan: string | null; inUse: boolean; error: string | null; credits: Credits; windows: Window[]; cloud?: boolean };
+/** Your own Core's Codex login, read and signed in through the Core itself. */
+export type CoreCodexAuth = (action?: "login", requestId?: string) => Promise<CodexAuthStatus>;
+const CORE_ID = "core";
+const coreName = { subscription: "Cloud · ChatGPT subscription", api_key: "Cloud · API key" } as const;
 export type CodexAccountsRequest =
   | { action: "list" }
   | { action: "start" }
@@ -79,6 +84,7 @@ export class CodexAccounts {
   private readonly usage = new Map<string, { windows: Window[]; credits: Credits; error: string | null; at: number }>();
   /** Each pending sign-in keeps the Cloudroom account that started it: its tokens go to that account or nowhere. */
   private readonly signIns = new Map<string, { authId: string; userCode: string; expiresAt: number; account: SandboxAccount }>();
+  private readonly coreSignIns = new Set<string>();
 
   /** `call` sends a request only to the given account, refusing once the signed-in account is another one. */
   constructor(
@@ -86,6 +92,8 @@ export class CodexAccounts {
     private readonly account: () => Promise<SandboxAccount | null>,
     private readonly path: string,
     private readonly switched: () => void,
+    /** Non-null only when the app is connected to the user's own Core (build 86). */
+    private readonly core: () => Promise<CoreCodexAuth | null> = async () => null,
   ) {}
 
   /** The selected account's sign-in for a Local Codex thread. None means the Mac's own `~/.codex` login. */
@@ -109,9 +117,11 @@ export class CodexAccounts {
   }
 
   /** Drops pending sign-ins, on sign-out or an account change. */
-  reset(): void { this.signIns.clear(); }
+  reset(): void { this.signIns.clear(); this.coreSignIns.clear(); }
 
   async request(input: CodexAccountsRequest) {
+    const core = await this.core();
+    if (core) return this.coreRequest(input, core);
     if (input.action === "start") return this.start();
     if (input.action === "poll") return this.poll(input.sessionId);
     if (input.action === "list") return this.view(await this.load());
@@ -133,6 +143,43 @@ export class CodexAccounts {
       this.switched();
     } else if (picked) forgetCloudAccountSwitch("codex");
     return this.view(state);
+  }
+
+  /** The website holds no accounts for your own Core: list, add and poll go to the Core's one Codex login. */
+  private async coreRequest(input: CodexAccountsRequest, core: CoreCodexAuth) {
+    if (input.action === "start") {
+      const status = await core("login", randomUUID());
+      if (status.state !== "waiting" || !status.verification_url || !status.user_code) {
+        throw new ApiError(409, "codex_sign_in_unavailable", status.message ?? (status.state === "connected" ? "Your Core is already signed in to Codex." : "Your Core could not start the Codex sign-in. Try again."));
+      }
+      const sessionId = randomUUID();
+      this.coreSignIns.add(sessionId);
+      return { sessionId, verificationUri: status.verification_url, userCode: status.user_code, expiresAt: Date.now() + SIGN_IN_MS };
+    }
+    if (input.action === "poll") {
+      if (!this.coreSignIns.has(input.sessionId)) return { status: "error" as const, message: "This code expired. Start again." };
+      const status = await core();
+      if (status.state === "waiting") return { status: "pending" as const, message: null };
+      this.coreSignIns.delete(input.sessionId);
+      return status.state === "connected" || status.state === "limited"
+        ? { status: "complete" as const, message: null }
+        : { status: "error" as const, message: status.message ?? "Codex sign-in did not finish. Start again." };
+    }
+    // "This computer" (id null) is the only account this list lets you pick.
+    if (input.action !== "list" && !(input.action === "use" && input.id === null)) {
+      throw new ApiError(409, "codex_account_on_core", "This Codex login lives on your Core. Switch it in Settings → Agents → Harness.");
+    }
+    return { signedIn: false, accounts: [await this.coreView(core)] };
+  }
+
+  private async coreView(core: CoreCodexAuth): Promise<CodexAccountView> {
+    const row = { id: CORE_ID, name: "Cloud", email: null, plan: null, inUse: false, credits: null, windows: [], cloud: true };
+    let status: CodexAuthStatus;
+    try { status = await core(); }
+    catch (error) { return { ...row, error: error instanceof Error ? error.message : String(error) }; }
+    const error = status.state === "connected" ? null
+      : status.message ?? (status.state === "limited" ? "Usage limit reached." : status.state === "waiting" ? "Sign-in in progress." : "Not signed in.");
+    return { ...row, name: status.auth_method ? coreName[status.auth_method] : row.name, email: status.email, plan: status.plan, error };
   }
 
   private async view(state: Cached | null): Promise<{ signedIn: boolean; accounts: CodexAccountView[] }> {

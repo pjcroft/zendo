@@ -1507,3 +1507,27 @@ exit 0
     vi.unstubAllEnvs();
   }
 });
+
+it("lists your own Core's Codex login without counting it as an added account", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "accounts-test-"));
+  dirs.push(dataDir);
+  vi.stubEnv("CODEX_HOME", dataDir);
+  const cloud = { id: "core", name: "Cloud · ChatGPT subscription", email: "me@example.invalid", plan: "plus", inUse: false, error: null, credits: null, windows: [], cloud: true };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "accounts",
+    dataDir,
+    sdk: {
+      system: { usageLimits: async () => ({}) },
+      cloudroom: { codexAccounts: async () => ({ signedIn: false, accounts: [cloud] }) },
+      plugins: { callRpc: async () => null },
+    },
+  });
+  try {
+    await plugin(bb);
+    const rows = (await harness.callRpc("accounts.list", { provider: "codex" })) as { id: string; cloud?: boolean; inUse: boolean }[];
+    expect(rows.map((row) => [row.id, row.inUse, row.cloud === true])).toEqual([["local", true, false], ["core", false, true]]);
+  } finally {
+    await harness.dispose();
+    vi.unstubAllEnvs();
+  }
+});

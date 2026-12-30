@@ -458,7 +458,7 @@ export type CodexAccountsInput =
   | { action: "remove"; id: string }
   | { action: "rename"; id: string; name: string }
   | { action: "move"; id: string; direction: "up" | "down" };
-export interface CodexAccountView { id: string; name: string | null; email: string | null; plan: string | null; inUse: boolean; error: string | null; credits?: { detail: string | null } | null; windows: { label: string; usedPercent: number; resetsAt: number | null }[] }
+export interface CodexAccountView { id: string; name: string | null; email: string | null; plan: string | null; inUse: boolean; error: string | null; credits?: { detail: string | null } | null; windows: { label: string; usedPercent: number; resetsAt: number | null }[]; /** Your own Core's login: shown only. */ cloud?: boolean }
 export type CodexAccountsResult =
   | { signedIn: boolean; accounts: CodexAccountView[] }
   | { sessionId: string; verificationUri: string; userCode: string; expiresAt: number }

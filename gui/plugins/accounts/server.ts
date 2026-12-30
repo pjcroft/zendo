@@ -1371,7 +1371,7 @@ export default async function plugin(room: RoomPluginApi) {
     );
     const selected = list.accounts.find((account) => account.inUse);
     codexInUse = selected?.id ?? LOCAL;
-    codexAccounts = list.accounts.length;
+    codexAccounts = list.accounts.filter((account) => !account.cloud).length;
     codexListed = true;
     codexResumed = noteInUse("codex", codexInUse);
     background(refreshCodexLocal());

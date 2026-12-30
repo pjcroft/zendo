@@ -8,7 +8,7 @@ import { PERSONAL_PROJECT_ID, type ThreadEventType } from "@cloudroom/domain";
 import { ApiError } from "../../errors.js";
 import { readPrimaryHostIdFromDataDir } from "../hosts/primary-host.js";
 import { macClaudeSignedIn } from "./claude-token.js";
-import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART, type VmRun, type VmRunResult } from "./client.js";
+import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART, type CodexAuthStatus, type VmRun, type VmRunResult } from "./client.js";
 import { CloudSync, type SyncHost } from "./cloud-sync.js";
 import { captureLocalMeta } from "./core-meta.js";
 import { appRequestId, CloudThreadStates, installTag, tagOf, type CloudThreadState } from "./cloud-threads.js";
@@ -138,6 +138,7 @@ export interface RuntimeHooks {
   adoptRun?: (run: AutomationRun) => Promise<void>;
   disconnectRefused?: (token: string) => Promise<void>;
   restartAwake?: (providerId: "claude-code" | "codex") => void;
+  codexAuth?: (action?: "login" | "cancel", requestId?: string) => Promise<CodexAuthStatus>;
   syncLabel?: (threadId: string, change: LabelChange, tries?: number, resend?: boolean) => void;
   renameShared?: (threadId: string) => Promise<void>;
   queueSnapshot?: (threadId: string) => unknown[];
@@ -238,6 +239,7 @@ export class CloudRuntime implements SyncHost {
       () => this.sandboxes.account(),
       join(host.config.dataDir, "cloudroom-codex-accounts.json"),
       () => this.hooks.restartAwake?.("codex"),
+      async () => await this.selfHostedCore() ? this.hooks.codexAuth ?? null : null,
     );
     // Renames, generated titles, agent renames, and new parents (a promoted subagent loses its parent's access) all
     // reach the website. Read after the change's transaction ends. A change that came from Core or the website goes nowhere.
@@ -410,6 +412,12 @@ export class CloudRuntime implements SyncHost {
   }
 
   /** New cloud threads get their own sandbox when the account has sandboxes (docs/scopes/sandboxes.md). */
+  /** The user's own Core (URL and token), with no Cloudroom website account. */
+  async selfHostedCore(): Promise<boolean> {
+    const saved = await this.savedConnection();
+    return Boolean(saved?.token && !saved.account);
+  }
+
   async sandboxMode(): Promise<boolean> {
     const saved = await this.savedConnection();
     return Boolean(saved?.sandboxToken && saved.account);

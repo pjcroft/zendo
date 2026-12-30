@@ -578,7 +578,14 @@ export class CloudAccountAuth {
       const client = await this.rt.client();
       const capabilities = await this.rt.capabilities(client);
       if (!capabilities.codex_auth) throw new ApiError(409, "codex_auth_unsupported", "Update the cloud core to connect Codex from this app.");
-      if (capabilities.codex_auth_import && action !== "cancel") await importCodexLogin(this.rt.host.deps);
+      if (capabilities.codex_auth_import && action !== "cancel") {
+        if (!await this.rt.selfHostedCore()) await importCodexLogin(this.rt.host.deps);
+        // Your own Core is the truth about its login. This computer's copy helper only fills an empty one, and its
+        // failure must not hide what the Core reports (build 86).
+        else if ((await client.codexAuth()).state === "missing") {
+          await importCodexLogin(this.rt.host.deps).catch((error: unknown) => this.rt.host.warn("This computer's Codex login was not copied to your Core", error));
+        }
+      }
       const status = await client.codexAuth(action, requestId);
       if (action) this.codexSigningIn = action === "login" && status.state === "waiting";
       if (status.state === "connected" && (action === "login" || this.codexSigningIn)) {

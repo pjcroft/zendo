@@ -13,6 +13,8 @@ export const codexListSchema = z.object({
       email: z.string().nullable(),
       plan: z.string().nullable(),
       inUse: z.boolean(),
+      /** Your own Core's login: shown, not picked, renamed or removed here. */
+      cloud: z.boolean().optional(),
       error: z.string().nullable(),
       credits: z
         .object({ detail: z.string().nullable() })

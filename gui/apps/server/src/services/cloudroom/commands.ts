@@ -145,6 +145,7 @@ class CloudroomService {
     this.rt.hooks.adoptRun = (run) => this.children.adoptRun(run);
     this.rt.hooks.disconnectRefused = (token) => this.auth.disconnect(token);
     this.rt.hooks.restartAwake = (providerId) => this.auth.restartAwake(providerId);
+    this.rt.hooks.codexAuth = (action, requestId) => this.auth.codexAuth(action, requestId);
     this.rt.hooks.syncLabel = (threadId, change, tries, resend) => this.children.syncLabel(threadId, change, tries, resend);
     this.rt.hooks.renameShared = (threadId) => this.children.renameShared(threadId);
     this.rt.hooks.queueSnapshot = (threadId) => this.queueEngine.queue(threadId);

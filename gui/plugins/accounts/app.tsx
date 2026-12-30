@@ -143,6 +143,19 @@ function fallbackName(
     : (account.email ?? `Account ${index + 1}`);
 }
 
+/** Your own Core's Codex login, as the Core reports it. Settings → Agents → Harness switches which login it uses. */
+function CoreLoginRow({ account }: { account: AccountView }) {
+  const [privacy] = usePrivacyMode();
+  const detail = [account.email ? hideEmail(account.email, privacy) : null, account.plan].filter(Boolean).join(" · ");
+  return (
+    <div className="py-2.5 pl-3.5 pr-2 text-sm">
+      <div className="truncate text-foreground">{account.name}</div>
+      {detail ? <div className="truncate text-xs text-subtle-foreground">{detail}</div> : null}
+      {account.error ? <div className="truncate text-xs text-warning-text" title={account.error}>{account.error}</div> : null}
+    </div>
+  );
+}
+
 function AccountRow({
   provider,
   account: loaded,
@@ -971,7 +984,9 @@ function AccountsSection({
       section.current?.scrollIntoView({ block: "nearest" });
   }, [loaded, provider]);
 
-  const count = accounts?.filter((account) => account.id !== LOCAL).length ?? 0;
+  const count = accounts?.filter((account) => account.id !== LOCAL && !account.cloud).length ?? 0;
+  // The accounts this computer holds; your own Core's login is not one of them.
+  const held = accounts?.filter((account) => !account.cloud).length ?? 0;
   // Optional subscriptions (Antigravity) stay hidden unless connected on this computer.
   if (hideWhenEmpty && (accounts === null || accounts.length === 0)) return null;
   // Every account shows the same limits, so the lines match from row to row.
@@ -1071,7 +1086,9 @@ function AccountsSection({
             />
           ) : null}
           <div ref={rows} className="relative divide-y divide-foreground/[0.07]">
-            {accounts.map((account, index) => (
+            {accounts.map((account, index) => account.cloud ? (
+              <CoreLoginRow key={account.id} account={account} />
+            ) : (
               <AccountRow
                 key={account.id}
                 provider={provider}
@@ -1101,7 +1118,7 @@ function AccountsSection({
                 }
                 onRemove={
                   // This Mac and a Disconnect agent's last account sign the computer out, so they ask first.
-                  account.id === LOCAL || (accounts.length === 1 && SIGNS_OUT.has(provider))
+                  account.id === LOCAL || (held === 1 && SIGNS_OUT.has(provider))
                     ? () =>
                         setConfirming({
                           name: hideEmail(
@@ -1109,8 +1126,8 @@ function AccountsSection({
                               fallbackName(account, index, computer),
                             privacy,
                           ),
-                          last: accounts.length === 1 && SIGNS_OUT.has(provider),
-                          alone: accounts.length === 1,
+                          last: held === 1 && SIGNS_OUT.has(provider),
+                          alone: held === 1,
                           inUse: account.inUse,
                         })
                     : () =>
