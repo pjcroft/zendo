@@ -252,7 +252,7 @@ async fn proxy() -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
@@ -262,14 +262,14 @@ mod tests {
 
     static ENVIRONMENT: Mutex<()> = Mutex::new(());
 
-    struct Environment {
+    pub(crate) struct Environment {
         _guard: MutexGuard<'static, ()>,
         url: Option<std::ffi::OsString>,
         file: Option<std::ffi::OsString>,
     }
 
     impl Environment {
-        fn set(url: &str, file: &std::path::Path) -> Self {
+        pub(crate) fn set(url: &str, file: &std::path::Path) -> Self {
             let guard = ENVIRONMENT.lock().unwrap();
             let saved = Self {
                 _guard: guard,

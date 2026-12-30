@@ -262,3 +262,44 @@ async fn usage_follows_the_login_in_use() {
     assert!(matches!(manager.codex_usage().await, Some(Codex::SignedOut)));
     fixture.key_untouched();
 }
+
+#[tokio::test]
+async fn the_usage_route_answers_for_the_login_in_use() {
+    use crate::api::usage::{tests::Environment, usage_quotas};
+    use axum::{body::to_bytes, extract::State};
+    use std::io::{BufRead, BufReader, Write};
+    let fixture = Fixture::new("usage-route");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    let token = fixture.root.join("receipts-token");
+    std::fs::write(&token, "fixture-token").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let body = r#"{"providers":[{"id":"codex","label":"Codex","windows":[],"credits_detail":"$1.00 today"}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let _environment = Environment::set(&format!("http://{address}/usage-quotas"), &token);
+    let mut entries = Vec::new();
+    for sign_in in [false, true] {
+        if sign_in {
+            fixture.sign_in("live");
+        }
+        let response = usage_quotas(State(manager.clone())).await;
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        entries.push(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["providers"][0].clone());
+    }
+    server.join().unwrap();
+    assert_eq!(entries[0]["auth_method"], "api_key");
+    assert_eq!(entries[0]["credits_detail"], "API-key mode · $1.00 today");
+    assert_eq!(entries[1]["auth_method"], "subscription");
+    assert_eq!(entries[1]["windows"][0]["used_percent"], 0.0);
+    fixture.key_untouched();
+}
