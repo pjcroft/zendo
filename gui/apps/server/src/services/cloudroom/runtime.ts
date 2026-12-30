@@ -411,13 +411,13 @@ export class CloudRuntime implements SyncHost {
     return this.savedConnection();
   }
 
-  /** New cloud threads get their own sandbox when the account has sandboxes (docs/scopes/sandboxes.md). */
   /** The user's own Core (URL and token), with no Cloudroom website account. */
   async selfHostedCore(): Promise<boolean> {
     const saved = await this.savedConnection();
     return Boolean(saved?.token && !saved.account);
   }
 
+  /** New cloud threads get their own sandbox when the account has sandboxes (docs/scopes/sandboxes.md). */
   async sandboxMode(): Promise<boolean> {
     const saved = await this.savedConnection();
     return Boolean(saved?.sandboxToken && saved.account);

@@ -1669,7 +1669,7 @@ export default async function plugin(room: RoomPluginApi) {
   // "This Mac" goes while the added accounts stay: the next account takes over first, then this computer signs out.
   // For agents that share Cloud's login, the last account goes through Disconnect instead.
   const removeMac = async (provider: Provider) => {
-    const next = (await views(provider)).find((view) => view.id !== LOCAL);
+    const next = (await views(provider)).find((view) => view.id !== LOCAL && !("cloud" in view && view.cloud));
     if (!next && provider !== "acp-antigravity")
       throw new Error("This is the last account. Disconnect the agent instead.");
     // Cloud follows in the background, as after any switch.
@@ -1947,7 +1947,7 @@ export default async function plugin(room: RoomPluginApi) {
       "accounts.clear": async ({ provider }) => {
         // The account in use goes last, so Cloud never switches to another one on the way.
         const added = (await views(provider))
-          .filter((view) => view.id !== LOCAL)
+          .filter((view) => view.id !== LOCAL && !("cloud" in view && view.cloud))
           .sort((a, b) => Number(a.inUse) - Number(b.inUse));
         for (const view of added) await remove(provider, view.id);
         // Disconnect also removes local records kept because startup couldn't read every record.

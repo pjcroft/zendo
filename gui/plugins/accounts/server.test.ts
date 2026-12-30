@@ -1529,6 +1529,9 @@ it("lists your own Core's Codex login without counting it as an added account", 
     expect(switchable.map((row) => row.id)).toEqual(["local"]);
     const rows = (await harness.callRpc("accounts.list", { provider: "codex", withCore: true })) as { id: string; cloud?: boolean; inUse: boolean }[];
     expect(rows.map((row) => [row.id, row.inUse, row.cloud === true])).toEqual([["local", true, false], ["core", false, true]]);
+    // Neither removal path may treat the Core's row as an account this page can remove or switch to.
+    await expect(harness.callRpc("accounts.remove", { provider: "codex", id: "local" })).rejects.toThrow(/last account/);
+    await harness.callRpc("accounts.clear", { provider: "codex" });
   } finally {
     await harness.dispose();
     vi.unstubAllEnvs();

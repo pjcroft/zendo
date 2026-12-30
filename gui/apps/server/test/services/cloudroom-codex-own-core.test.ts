@@ -3,8 +3,9 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CodexAccounts } from "../../src/services/cloudroom/codex-accounts.js";
+import { CloudRuntime } from "../../src/services/cloudroom/runtime.js";
 import { createTestAppHarness } from "../helpers/test-app.js";
 
 const token = "own-core-fixture-" + "x".repeat(40);
@@ -62,11 +63,13 @@ it("shows what the Core reports even when this computer's login-copy helper fail
     const sync = join(t.harness.deps.config.dataDir, "cloudroom-sync");
     await mkdir(sync, { recursive: true });
     await writeFile(join(sync, "config.json"), JSON.stringify({ connectionFile: join(t.harness.deps.config.dataDir, "cloudroom.json"), binding: ["https://old.example.invalid", null] }), { mode: 0o600 });
+    const warn = vi.spyOn(t.harness.deps.logger, "warn");
     expect((await t.request("/codex")).body).toMatchObject({ state: "connected", auth_method: "subscription" });
     t.core.state = "missing";
     const missing = await t.request("/codex");
     expect(missing.status).toBe(200);
     expect(missing.body).toMatchObject({ state: "missing", auth_method: "subscription" });
+    expect(JSON.stringify(warn.mock.calls)).toContain("login was not copied");
   } finally { await t.cleanup(); }
 });
 
@@ -102,4 +105,12 @@ it("keeps the Cloudroom account channel when a hosted account is signed in", asy
     expect(await accounts.request({ action: "list" })).toEqual({ signedIn: true, accounts: [] });
     expect(sent).toEqual([{ action: "list" }]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("counts only a URL-and-token connection with no website account as your own Core", async () => {
+  const own = (saved: object | null) => CloudRuntime.prototype.selfHostedCore.call({ savedConnection: async () => saved } as never);
+  expect(await own({ token: "t" })).toBe(true);
+  expect(await own({ token: "t", account: {} })).toBe(false);
+  expect(await own({ account: {} })).toBe(false);
+  expect(await own(null)).toBe(false);
 });
