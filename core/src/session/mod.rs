@@ -1,4 +1,6 @@
 mod children;
+#[cfg(test)]
+mod codex_auth_tests;
 pub use children::{ForkFrom, ForkOptions, Spawn};
 mod outbox;
 pub mod teleport;

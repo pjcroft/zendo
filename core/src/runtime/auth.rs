@@ -1,4 +1,8 @@
-use super::{Adapter, Event, Kind, Progress, codex, process::Process};
+use super::{
+    Adapter, Event, Kind, Progress, codex,
+    codex_auth::{self, Method},
+    process::Process,
+};
 use crate::{config::Config, workspace::storage::Guard};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -77,6 +81,9 @@ pub struct Status {
     /// Internal: reported to the website for loops (ADR 0292), never in the API.
     #[serde(skip)]
     pub limit: Option<(bool, Option<u64>)>,
+    /// Codex only, when there is a choice to show (build 85): "subscription" or "api_key".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<&'static str>,
 }
 impl Status {
     pub(super) fn new(state: &'static str, message: Option<&'static str>) -> Self {
@@ -89,6 +96,7 @@ impl Status {
             verification_url: None,
             user_code: None,
             limit: None,
+            auth_method: None,
         }
     }
 }
@@ -130,6 +138,7 @@ impl Adapter for Protocol {
                 "not logged in",
                 "not authenticated",
                 "refresh token",
+                "token could not be refreshed",
                 "authentication token",
             ]
             .iter()
@@ -159,13 +168,18 @@ struct Rpc {
     exited: tokio::task::JoinHandle<()>,
 }
 impl Rpc {
-    async fn open(config: &Config) -> io::Result<Self> {
+    async fn open(config: &Config, method: Option<Method>) -> io::Result<Self> {
         let profile = config
             .harnesses
             .get(&Kind::Codex)
             .ok_or_else(|| io::Error::other("Codex is not configured"))?;
         let (process, mut events) =
-            Process::spawn(config, codex::command(config, profile), Box::new(Protocol), None)?;
+            Process::spawn(
+                config,
+                codex::command_for(config, profile, method),
+                Box::new(Protocol),
+                Some(&profile.home),
+            )?;
         let (changed, completed) = watch::channel(None);
         let exited = tokio::spawn(async move {
             while let Some(event) = events.recv().await {
@@ -214,11 +228,18 @@ impl Rpc {
             .call_timeout(method, params, None, Duration::from_secs(10))
             .await
     }
-    async fn probe(&self) -> io::Result<Status> {
+    async fn probe(&self, method: Option<Method>) -> io::Result<Status> {
         let result = self
             .call("account/read", json!({"refreshToken":false}))
             .await?;
         let account = &result["account"];
+        // The subscription counts only when Codex says it runs on it: never a quiet fall back to a key or provider.
+        if method == Some(Method::Subscription) && account["type"] != "chatgpt" {
+            return Ok(Status::new(
+                "missing",
+                Some("Sign in with ChatGPT to use your subscription with Codex."),
+            ));
+        }
         if account.is_null() {
             return if result["requiresOpenaiAuth"] == false {
                 Ok(Status::new(
@@ -295,6 +316,8 @@ struct Login {
     native_id: String,
     started: Instant,
     rpc: Rpc,
+    /// The login this sign-in writes.
+    method: Option<Method>,
 }
 struct State {
     status: Status,
@@ -365,7 +388,14 @@ impl CodexAuth {
             let disconnected = login.rpc.completed.has_changed().is_err();
             if let Some(result) = completed.filter(|v| v["id"].as_str() == Some(&login.native_id)) {
                 state.status = if result["success"] == true {
-                    let status = login.rpc.probe().await.unwrap_or_else(failure);
+                    let mut status = login.rpc.probe(login.method).await.unwrap_or_else(failure);
+                    // A finished ChatGPT sign-in is what selects the subscription.
+                    if login.method == Some(Method::Subscription)
+                        && matches!(status.state, "connected" | "limited")
+                        && codex_auth::select(config, Method::Subscription).is_err()
+                    {
+                        status = Status::new("error", Some("Could not save the sign-in choice. Try again."));
+                    }
                     state.switched = status.state == "connected";
                     status
                 } else {
@@ -389,9 +419,10 @@ impl CodexAuth {
                 .checked
                 .is_none_or(|at| at.elapsed() > Self::keep(&state.status))
         {
-            state.status = match Rpc::open(config).await {
+            let method = codex_auth::selected(config);
+            state.status = match Rpc::open(config, method).await {
                 Ok(rpc) => {
-                    let status = rpc.probe().await.unwrap_or_else(failure);
+                    let status = rpc.probe(method).await.unwrap_or_else(failure);
                     rpc.close().await;
                     status
                 }
@@ -410,10 +441,22 @@ impl CodexAuth {
     pub async fn take_switched(&self) -> bool {
         std::mem::take(&mut self.state.lock().await.switched)
     }
+    /// The next check asks Codex again, after the login choice changed.
+    pub(crate) async fn forget(&self) {
+        let mut state = self.state.lock().await;
+        state.checked = None;
+        if state.login.is_none() {
+            state.status = Status::new("missing", None);
+        }
+    }
     pub(crate) async fn import(&self, config: &Config, storage: &Guard, value: Value) -> Status {
         let mut state = self.state.lock().await;
         let current = Self::inspect(&mut state, config, true).await;
-        if state.login.is_some() || !matches!(current.state, "missing" | "error" | "expired") {
+        // The subscription is only ever signed in by its owner; a copied login never fills it.
+        if codex_auth::selected(config) == Some(Method::Subscription)
+            || state.login.is_some()
+            || !matches!(current.state, "missing" | "error" | "expired")
+        {
             return current;
         }
         let Some(credentials) = credentials(value) else {
@@ -434,14 +477,21 @@ impl CodexAuth {
             ),
         }
     }
-    pub async fn login(&self, config: &Config, request: String) -> Status {
+    /// `beside_key`: the main home holds an API key, so a ChatGPT sign-in must go to the subscription's home.
+    pub async fn login(&self, config: &Config, request: String, beside_key: bool) -> Status {
         let mut state = self.state.lock().await;
         let current = Self::inspect(&mut state, config, true).await;
         if state.login.is_some() || matches!(current.state, "connected" | "unavailable") {
             return current;
         }
+        let selected = codex_auth::selected(config);
+        let method = if beside_key || selected == Some(Method::Subscription) {
+            Some(Method::Subscription)
+        } else {
+            selected
+        };
         let attempt = async {
-            let rpc = Rpc::open(config).await?;
+            let rpc = Rpc::open(config, method).await?;
             let result = rpc
                 .call("account/login/start", json!({"type":"chatgptDeviceCode"}))
                 .await?;
@@ -489,6 +539,7 @@ impl CodexAuth {
                     native_id,
                     started: Instant::now(),
                     rpc,
+                    method,
                 });
             }
             Err(_) => {

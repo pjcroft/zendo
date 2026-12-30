@@ -790,3 +790,21 @@ test("listSessions passes generation, tombstones and storage through, and older 
     await assert.rejects(service.client.listSessions(), CloudroomError);
   }
 });
+
+test("reads and switches the Codex login without dropping an older core's status", async (t) => {
+  let body: unknown;
+  let method: string | undefined;
+  const status = { state: "connected", email: null, plan: null, message: null, login_id: null, verification_url: null, user_code: null };
+  const service = await fixture((req, res, input) => {
+    body = input;
+    sendJson(res, method ? { ...status, auth_method: method } : status, req.method === "POST" ? 202 : 200);
+  });
+  t.after(() => service.close());
+  assert.deepEqual(await service.client.codexAuth(), status);
+  method = "api_key";
+  assert.deepEqual(await service.client.codexAuthMethod("api_key"), { ...status, auth_method: "api_key" });
+  assert.deepEqual(body, { method: "api_key" });
+  assert.equal(service.requests.at(-1), "POST /v1/accounts/codex/method");
+  method = "other";
+  await assert.rejects(service.client.codexAuth(), CloudroomError);
+});

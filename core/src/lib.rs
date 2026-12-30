@@ -61,6 +61,7 @@ pub const FEATURES: &[&str] = &[
     "gpu",
     "codex_auth",
     "codex_auth_import",
+    "codex_auth_method",
     "cursor_auth",
     "claude_auth",
     "pi_auth_import",
@@ -214,6 +215,7 @@ pub async fn serve(mut config: config::Config) -> Result<(), Box<dyn std::error:
     };
     let listener = listener.expect("bound before the state directory opened");
     manager.check_storage().await;
+    manager.adopt_codex_subscription().await;
     runtime::warm_codex(&config).await;
     // Reconcile previous workloads before the API or storage guard can start work.
     manager.restore_all().await?;

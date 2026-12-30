@@ -184,8 +184,64 @@ impl Manager {
         self.claude_auth.start(&self.config, &self.observability);
     }
 
+    /// Makes the subscription the choice the first time its sign-in is seen, so it is the default from then on.
+    /// A choice already saved is never changed here.
+    pub(crate) async fn adopt_codex_subscription(&self) {
+        use runtime::codex_auth::{self, Method, Saved};
+        if codex_auth::selected(&self.config).is_some() {
+            return;
+        }
+        let Some(profile) = self.config.harnesses.get(&runtime::Kind::Codex) else {
+            return;
+        };
+        let home = codex_auth::subscription_home(profile);
+        if !matches!(codex_auth::saved(&self.storage, &home).await, Ok(Saved::ChatGpt)) {
+            return;
+        }
+        match codex_auth::select(&self.config, Method::Subscription) {
+            Ok(()) => {
+                self.codex_auth.forget().await;
+                self.codex_login_changed();
+            }
+            Err(error) => eprintln!("Could not select the Codex subscription: {error}"),
+        }
+    }
+
+    /// The login choice to show: the saved one, or the API key while that is what runs and a subscription could.
+    async fn codex_method_shown(&self) -> Option<&'static str> {
+        use runtime::codex_auth::{self, Method, Saved};
+        if let Some(method) = codex_auth::selected(&self.config) {
+            return Some(method.name());
+        }
+        let profile = self.config.harnesses.get(&runtime::Kind::Codex)?;
+        match codex_auth::saved(&self.storage, &profile.home).await {
+            Ok(Saved::ApiKey) => Some(Method::ApiKey.name()),
+            _ => None,
+        }
+    }
+
+    /// The settings switch between the subscription and the API key. Neither login is touched.
+    pub async fn set_codex_auth_method(
+        self: &Arc<Self>,
+        method: runtime::codex_auth::Method,
+    ) -> Result<runtime::auth::Status> {
+        self.check_codex_login()?;
+        self.codex_auth.shutdown().await;
+        runtime::codex_auth::select(&self.config, method)
+            .map_err(|_| Error::Conflict("could not save the Codex login choice"))?;
+        self.codex_auth.forget().await;
+        self.codex_login_changed();
+        let status = self.codex_auth_status().await;
+        if status.state == "connected" {
+            self.continue_limited(&[runtime::Kind::Codex, runtime::Kind::Pi]);
+        }
+        Ok(status)
+    }
+
     pub async fn codex_auth_status(self: &Arc<Self>) -> runtime::auth::Status {
-        let status = self.codex_auth.status(&self.config).await;
+        self.adopt_codex_subscription().await;
+        let mut status = self.codex_auth.status(&self.config).await;
+        status.auth_method = self.codex_method_shown().await;
         let switched = self.codex_auth.take_switched().await;
         // The old login's limits go first; the new login's status applies before any work continues.
         if switched {
@@ -775,8 +831,19 @@ impl Manager {
     }
 
     pub async fn codex_login(&self, request: String) -> Result<runtime::auth::Status> {
+        use runtime::codex_auth::{self, Saved};
         self.check_codex_login()?;
-        Ok(self.codex_auth.login(&self.config, request).await)
+        let beside_key = match self.config.harnesses.get(&runtime::Kind::Codex) {
+            // An unreadable file may hold the key: keep the sign-in away from it.
+            Some(profile) => !matches!(
+                codex_auth::saved(&self.storage, &profile.home).await,
+                Ok(Saved::None | Saved::ChatGpt)
+            ),
+            None => false,
+        };
+        let mut status = self.codex_auth.login(&self.config, request, beside_key).await;
+        status.auth_method = self.codex_method_shown().await;
+        Ok(status)
     }
 
     pub async fn import_codex_login(

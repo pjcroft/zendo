@@ -191,7 +191,7 @@ cd "$HOME" 2>/dev/null || cd /
 # refresh timestamp. Build 84 stamps it, treats a missing timestamp
 # as a full interval away, and skips unchanged re-seeds and their
 # plugins-changed broadcasts.
-BUILD_ID="84-20261229"
+BUILD_ID="85-20261230"
 TARBALL="${1:-$HOME/Downloads/zendo-build-$BUILD_ID.tar.gz}"
 DEST="$HOME/zendo-build-$BUILD_ID"
 # Remember where this script and the tarball actually are, before any cd,

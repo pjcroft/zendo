@@ -62,10 +62,11 @@ if (process.argv[2] === "claude") {
     };
     let mut command = child_command(Path::new("/bin/sh"), config);
     if !claude {
-        command.env("CODEX_HOME", &profile.home);
+        let method = super::codex_auth::selected(config);
+        super::codex_auth::apply(&mut command, profile, method);
     }
     command
-        .args(["-c", "set -eu; guard=$(\"$3\" --input-type=module -e \"$1\" \"$2\" \"$4\" \"$5\"); flag=$6; shift 6; exec \"$@\" \"$flag\" \"$guard\"", "cloudroom-command-guard"])
+        .args(["-c", &format!("set -eu\n{}\n{}", super::codex_auth::PREPARE, "guard=$(\"$3\" --input-type=module -e \"$1\" \"$2\" \"$4\" \"$5\"); flag=$6; shift 6; exec \"$@\" \"$flag\" \"$guard\""), "cloudroom-command-guard"])
         .arg(prepare)
         .arg(profile.home.join("cloudroom-command-guard"))
         .arg(node)

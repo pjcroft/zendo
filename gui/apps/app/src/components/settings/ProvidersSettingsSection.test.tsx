@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   providers: [] as ProviderInfo[],
   cliStatus: undefined as ProviderCliStatusResponse | undefined,
   primaryHostId: null as string | null,
+  cloudAccount: undefined as { ready: boolean; account: { id: string } } | undefined,
 }));
 
 vi.mock("@/hooks/queries/system-queries", () => ({
@@ -47,7 +48,7 @@ vi.mock("@/hooks/queries/system-queries", () => ({
 }));
 
 vi.mock("@/hooks/queries/cloudroom-queries", () => ({
-  useCloudroomAccount: () => ({ data: undefined }),
+  useCloudroomAccount: () => ({ data: mocks.cloudAccount }),
   useMacAgentWarnings: () => ({ data: {} }),
 }));
 
@@ -80,6 +81,7 @@ afterEach(() => {
   resetProviderCliInstallStoreForTests();
   mocks.cliStatus = undefined;
   mocks.primaryHostId = null;
+  mocks.cloudAccount = undefined;
 });
 
 function agyStatus(installed: boolean): ProviderCliStatus {
@@ -314,5 +316,78 @@ describe("ProvidersSettingsSection", () => {
       ...defaultAppSettings,
       providerCompletedTurnDisplay: {},
     });
+  });
+});
+
+describe("Codex login switch", () => {
+  const status = {
+    email: null,
+    plan: null,
+    message: null,
+    login_id: null,
+    verification_url: null,
+    user_code: null,
+  };
+  const show = () => {
+    mocks.cloudAccount = { ready: true, account: { id: "a" } };
+    mocks.providers = [provider("codex", "Codex")];
+    return render(
+      <ProvidersSettingsSection
+        disabled={false}
+        generalSettings={defaultAppSettings}
+        onGeneralSettingsChange={vi.fn()}
+      />,
+      { wrapper: withQueryClient },
+    );
+  };
+
+  it("switches from the subscription to the API key", async () => {
+    let method: "subscription" | "api_key" = "subscription";
+    vi.spyOn(sdk.cloudroom, "codexAuth").mockImplementation(async () => ({
+      ...status,
+      state: "connected",
+      auth_method: method,
+    }));
+    const change = vi
+      .spyOn(sdk.cloudroom, "codexAuthMethod")
+      .mockImplementation(async (next) => {
+        method = next;
+        return { ...status, state: "connected", auth_method: next };
+      });
+    show();
+    const trigger = await screen.findByRole("button", {
+      name: "Codex login in the Cloud",
+    });
+    expect(trigger.textContent).toContain("ChatGPT subscription");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "API key" }));
+    expect(await screen.findByText("Codex runs on the API key.")).toBeTruthy();
+    expect(change).toHaveBeenCalledWith("api_key");
+  });
+
+  it("shows a selected subscription that needs sign-in as that", async () => {
+    vi.spyOn(sdk.cloudroom, "codexAuth").mockResolvedValue({
+      ...status,
+      state: "missing",
+      message: "Your Codex login is missing or expired. Sign in again.",
+      auth_method: "subscription",
+    });
+    show();
+    expect(
+      await screen.findByText("Your Codex login is missing or expired. Sign in again."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it("is absent where there is nothing to switch", async () => {
+    const auth = vi
+      .spyOn(sdk.cloudroom, "codexAuth")
+      .mockResolvedValue({ ...status, state: "connected" });
+    show();
+    await screen.findByRole("button", { name: "Manage Codex Cloud login" });
+    expect(auth).toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: "Codex login in the Cloud" }),
+    ).toBeNull();
   });
 });

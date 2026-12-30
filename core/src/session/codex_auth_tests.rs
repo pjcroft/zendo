@@ -1,0 +1,211 @@
+//! Build 85: the ChatGPT subscription beside the API key, against a fake Codex that signs in from
+//! `$CODEX_HOME/auth.json` the way the real app-server does.
+use super::*;
+use crate::{
+    config::{Config, HarnessConfig},
+    runtime::codex_auth::{self, Method},
+};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+
+const FAKE: &str = r#"#!/usr/bin/env python3
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['CODEX_HOME'])
+def auth():
+    try: return json.loads((home / 'auth.json').read_text())
+    except FileNotFoundError: return {}
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' not in m: continue
+    method, result, saved = m['method'], {}, auth()
+    if method == 'account/read':
+        if saved.get('OPENAI_API_KEY') == 'sk-refused':
+            print(json.dumps({'id': m['id'], 'error': {'code': -1, 'message': '401 Unauthorized'}}), flush=True)
+            continue
+        account = None
+        if saved.get('OPENAI_API_KEY'): account = {'type': 'apiKey'}
+        elif saved.get('tokens'): account = {'type': 'chatgpt', 'email': 'fixture@example.invalid', 'planType': 'plus'}
+        result = {'account': account, 'requiresOpenaiAuth': True}
+    elif method == 'account/rateLimits/read':
+        if saved['tokens']['access_token'] == 'dead':
+            print(json.dumps({'id': m['id'], 'error': {'code': -32603, 'message': 'Your access token could not be refreshed. Please log out and sign in again.'}}), flush=True)
+            continue
+        result = {'rateLimits': {'primary': {'usedPercent': 0}, 'secondary': None, 'credits': {}}}
+    elif method == 'account/login/start':
+        result = {'loginId': 'l', 'verificationUrl': 'https://auth.openai.com/codex/device', 'userCode': 'TEST-1234'}
+    print(json.dumps({'id': m['id'], 'result': result}), flush=True)
+    if method == 'account/login/start':
+        (home / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'access_token': 'new'}}))
+        print(json.dumps({'method': 'account/login/completed', 'params': {'loginId': 'l', 'success': True}}), flush=True)
+"#;
+
+const KEY: &str = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fixture-only"}"#;
+
+fn chatgpt(token: &str) -> String {
+    format!(r#"{{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{{"access_token":"{token}"}}}}"#)
+}
+
+struct Fixture {
+    root: PathBuf,
+    home: PathBuf,
+    config: Config,
+}
+impl Fixture {
+    /// A Codex home holding the API key, as warroom's does.
+    fn new(name: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cloudroom-codex-auth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home/.codex");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        std::fs::write(home.join("auth.json"), KEY).unwrap();
+        std::fs::write(home.join("config.toml"), "# main\n").unwrap();
+        let binary = root.join("codex");
+        std::fs::write(&binary, FAKE).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut harnesses = BTreeMap::new();
+        harnesses.insert(
+            runtime::Kind::Codex,
+            HarnessConfig { binary, home: home.clone(), model: "test".into(), provider: None },
+        );
+        let config = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            token: "x".repeat(32),
+            state_dir: root.join("state"),
+            repository: root.clone(),
+            api_url: None,
+            store: "test".into(),
+            instance: None,
+            account_home: root.join("home"),
+            default_harness: runtime::Kind::Codex,
+            harnesses,
+            storage: None,
+            rpc_timeout: Duration::from_secs(10),
+            diagnostic_upload: Duration::from_secs(60),
+            previous_exit_wait: Duration::from_secs(3),
+            boundary: None,
+        };
+        Self { root, home, config }
+    }
+    fn subscription(&self) -> PathBuf {
+        self.home.join("chatgpt")
+    }
+    fn sign_in(&self, token: &str) {
+        std::fs::create_dir_all(self.subscription()).unwrap();
+        std::fs::write(self.subscription().join("auth.json"), chatgpt(token)).unwrap();
+    }
+    fn key_untouched(&self) {
+        assert_eq!(std::fs::read_to_string(self.home.join("auth.json")).unwrap(), KEY);
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[tokio::test]
+async fn without_a_subscription_sign_in_codex_runs_on_the_key_as_before() {
+    let fixture = Fixture::new("key");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    let status = manager.codex_auth_status().await;
+    assert_eq!(status.state, "connected");
+    assert_eq!(status.auth_method, Some("api_key"));
+    assert_eq!(status.email, None);
+    assert_eq!(codex_auth::selected(&fixture.config), None);
+    assert!(!fixture.subscription().exists());
+    fixture.key_untouched();
+}
+
+#[tokio::test]
+async fn a_sign_in_becomes_the_default_and_the_switch_goes_both_ways() {
+    let fixture = Fixture::new("switch");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    assert_eq!(manager.codex_auth_status().await.auth_method, Some("api_key"));
+    fixture.sign_in("live");
+    // The cached key answer gives way as soon as the sign-in is seen.
+    let status = manager.codex_auth_status().await;
+    assert_eq!((status.state, status.auth_method), ("connected", Some("subscription")));
+    assert_eq!(status.email.as_deref(), Some("fixture@example.invalid"));
+    assert_eq!(codex_auth::selected(&fixture.config), Some(Method::Subscription));
+    // The subscription home shares everything but the login.
+    let sub = fixture.subscription();
+    for shared in ["config.toml", "sessions", "archived_sessions", "skills"] {
+        assert!(std::fs::symlink_metadata(sub.join(shared)).unwrap().is_symlink(), "{shared}");
+    }
+    assert!(!std::fs::symlink_metadata(sub.join("auth.json")).unwrap().is_symlink());
+    assert!(!sub.join("chatgpt").exists());
+
+    let status = manager.set_codex_auth_method(Method::ApiKey).await.unwrap();
+    assert_eq!((status.state, status.auth_method, status.email), ("connected", Some("api_key"), None));
+    // The sign-in is still there, but the choice stays the user's.
+    assert_eq!(manager.codex_auth_status().await.auth_method, Some("api_key"));
+    let status = manager.set_codex_auth_method(Method::Subscription).await.unwrap();
+    assert_eq!((status.state, status.auth_method), ("connected", Some("subscription")));
+    fixture.key_untouched();
+}
+
+#[tokio::test]
+async fn a_selected_subscription_that_is_absent_or_expired_asks_for_sign_in() {
+    let fixture = Fixture::new("absent");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    let status = manager.set_codex_auth_method(Method::Subscription).await.unwrap();
+    assert_eq!((status.state, status.auth_method), ("missing", Some("subscription")));
+    // A login copied from a Mac never fills the subscription.
+    let copied = serde_json::json!({"tokens":{"id_token":"a","access_token":"b","refresh_token":"c","account_id":"d"}});
+    assert_eq!(manager.import_codex_login(copied).await.unwrap().state, "missing");
+    assert!(!fixture.subscription().join("auth.json").exists());
+    fixture.sign_in("dead");
+    let status = manager.set_codex_auth_method(Method::Subscription).await.unwrap();
+    assert_eq!(status.state, "missing");
+    assert_eq!(status.message, Some(runtime::auth::LOGIN_REJECTED));
+    fixture.key_untouched();
+}
+
+#[tokio::test]
+async fn an_app_sign_in_writes_beside_the_key_never_over_it() {
+    let fixture = Fixture::new("app");
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    manager.set_codex_auth_method(Method::Subscription).await.unwrap();
+    assert_eq!(manager.codex_login("request".into()).await.unwrap().state, "waiting");
+    let mut status = manager.codex_auth_status().await;
+    for _ in 0..50 {
+        if status.state != "waiting" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        status = manager.codex_auth_status().await;
+    }
+    assert_eq!((status.state, status.auth_method), ("connected", Some("subscription")));
+    assert!(fixture.subscription().join("auth.json").exists());
+    fixture.key_untouched();
+}
+
+/// A key Codex refuses shows "sign in"; that sign-in must not replace the key file.
+#[tokio::test]
+async fn a_sign_in_after_a_refused_key_still_keeps_the_key() {
+    let fixture = Fixture::new("rejected");
+    let refused = KEY.replace("sk-fixture-only", "sk-refused");
+    std::fs::write(fixture.home.join("auth.json"), &refused).unwrap();
+    let manager = Manager::open(fixture.config.clone()).unwrap();
+    assert_eq!(manager.codex_auth_status().await.state, "missing");
+    assert_eq!(manager.codex_login("request".into()).await.unwrap().state, "waiting");
+    for _ in 0..50 {
+        if manager.codex_auth_status().await.state != "waiting" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(codex_auth::selected(&fixture.config), Some(Method::Subscription));
+    assert_eq!(std::fs::read_to_string(fixture.home.join("auth.json")).unwrap(), refused);
+}
+
+#[test]
+fn each_choice_points_codex_at_its_own_home() {
+    let fixture = Fixture::new("env");
+    let profile = &fixture.config.harnesses[&runtime::Kind::Codex];
+    for method in [None, Some(Method::ApiKey)] {
+        assert_eq!(codex_auth::home(profile, method), fixture.home);
+    }
+    assert_eq!(codex_auth::home(profile, Some(Method::Subscription)), fixture.subscription());
+}

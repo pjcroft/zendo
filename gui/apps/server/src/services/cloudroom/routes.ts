@@ -892,6 +892,11 @@ export function installCloudroomRoutes(app: Hono, deps: AppDeps, plugins: Plugin
     if (parsed.data.action === "use" || (parsed.data.action === "poll" && (result as { status?: string }).status === "complete")) await markLogin(deps, "codex", null);
     return context.json(result);
   });
+  app.post("/api/v1/cloudroom/account/codex/method", async context => {
+    const parsed = z.object({ method: z.enum(["subscription", "api_key"]) }).strict().safeParse(await context.req.json().catch(() => null));
+    if (!parsed.success) throw new ApiError(400, "invalid_codex_auth_method", "Invalid Codex login choice.");
+    return context.json(await cloudroom(deps).codexAuthMethod(parsed.data.method));
+  });
   for (const action of ["login", "cancel"] as const) {
     app.post(`/api/v1/cloudroom/account/codex/${action}`, async context => {
       const input = z.object({ requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/) }).strict().parse(await context.req.json());

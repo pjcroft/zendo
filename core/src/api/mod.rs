@@ -53,6 +53,7 @@ pub fn router(manager: Arc<Manager>, token: String) -> Router {
         .route("/v1/accounts/pi/key", post(pi_key))
         .route("/v1/accounts/codex", get(codex_auth))
         .route("/v1/accounts/codex/login", post(codex_login))
+        .route("/v1/accounts/codex/method", post(codex_method))
         .route("/v1/accounts/codex/import", post(codex_import))
         .route("/v1/accounts/codex/switched", post(codex_switched))
         .route("/v1/accounts/claude/switched", post(claude_switched))
@@ -374,6 +375,20 @@ async fn codex_login(
     Ok((
         StatusCode::ACCEPTED,
         Json(manager.codex_login(input.request_id).await?),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodexMethod {
+    method: crate::runtime::codex_auth::Method,
+}
+async fn codex_method(
+    State(manager): State<Arc<Manager>>,
+    Json(input): Json<CodexMethod>,
+) -> Result<(StatusCode, Json<crate::runtime::auth::Status>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(manager.set_codex_auth_method(input.method).await?),
     ))
 }
 async fn codex_import(

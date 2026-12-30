@@ -10,7 +10,10 @@ export type CodexAuthStatus = {
   state: "missing" | "waiting" | "connected" | "limited" | "unavailable" | "error" | "expired";
   email: string | null; plan: string | null; message: string | null;
   login_id: string | null; verification_url: string | null; user_code: string | null;
+  /** Codex only: which login it runs on, sent when there is a choice to show (build 85). */
+  auth_method?: CodexAuthMethod;
 };
+export type CodexAuthMethod = "subscription" | "api_key";
 export type TeleportFile = { path: string; size: number; sha256: string; kind: "native" | "lineage" | "context" | "project" | "attachment"; executable: boolean; symlink?: boolean; origin?: string };
 export type TeleportManifest = {
   request_id: string; harness: Harness; native_id: string; model: string; provider: string | null; reasoning: string | null;
@@ -853,12 +856,22 @@ export class CloudroomClient {
     return await this.#json("/v1/grants/mounts", undefined, signal) as unknown as { mounts: { target: string; source: string; fstype: string; root: string; read_only: boolean; mounted: boolean }[] };
   }
   async codexAuth(action?: "login" | "cancel", id?: string, signal?: AbortSignal): Promise<CodexAuthStatus> {
-    const value = await this.#json(`/v1/accounts/codex${action ? `/${action}` : ""}`, action ? { request_id: requestId(id ?? "") } : undefined, signal);
+    return this.#codexStatus(await this.#json(`/v1/accounts/codex${action ? `/${action}` : ""}`, action ? { request_id: requestId(id ?? "") } : undefined, signal));
+  }
+
+  /** Switches Codex between the ChatGPT subscription and the API key. Core keeps both logins. */
+  async codexAuthMethod(method: CodexAuthMethod, signal?: AbortSignal): Promise<CodexAuthStatus> {
+    return this.#codexStatus(await this.#json("/v1/accounts/codex/method", { method }, signal));
+  }
+
+  #codexStatus(value: Record<string, unknown>): CodexAuthStatus {
     if (!["missing", "waiting", "connected", "limited", "unavailable", "error", "expired"].includes(String(value.state))) throw new CloudroomError("Invalid Codex account status");
     const nullable = (key: string) => value[key] === null ? null : text(value[key]);
     const result = { state: value.state as CodexAuthStatus["state"], email: nullable("email"), plan: nullable("plan"), message: nullable("message"), login_id: nullable("login_id"), verification_url: nullable("verification_url"), user_code: nullable("user_code") };
     if (result.verification_url !== null && result.verification_url !== "https://auth.openai.com/codex/device") throw new CloudroomError("Unexpected Codex sign-in URL");
-    return result;
+    const method = value.auth_method;
+    if (method !== undefined && method !== "subscription" && method !== "api_key") throw new CloudroomError("Invalid Codex account status");
+    return method === undefined ? result : { ...result, auth_method: method };
   }
 
   async claudeAuth(action?: "login" | "cancel" | "complete" | "token" | "key", id?: string, code?: string, state?: string, signal?: AbortSignal): Promise<CodexAuthStatus> {

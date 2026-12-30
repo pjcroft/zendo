@@ -208,6 +208,7 @@ class CloudroomService {
   cursorAccount(requestId: string, apiKey: string | null, follow?: boolean) { return this.auth.cursorAccount(requestId, apiKey, follow); }
   piApiKey(provider: string, apiKey: string) { return this.auth.piApiKey(provider, apiKey); }
   codexAuth(action?: "login" | "cancel", requestId?: string) { return this.auth.codexAuth(action, requestId); }
+  codexAuthMethod(method: "subscription" | "api_key") { return this.auth.codexAuthMethod(method); }
 
   /** Build 66: deleting a project takes its server threads and its server folder with it. See project-delete.ts. */
   projectDelete(): ProjectDelete {

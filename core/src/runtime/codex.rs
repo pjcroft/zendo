@@ -1,5 +1,6 @@
 use super::{
-    Adapter, Event, Handle, Progress, Resume, command as child_command, process::MAX_LINE,
+    Adapter, Event, Handle, Progress, Resume, codex_auth::{Method, PREPARE, apply},
+    command as child_command, process::MAX_LINE,
 };
 use crate::config::{Config, HarnessConfig};
 use serde_json::{Value, json};
@@ -13,10 +14,22 @@ use std::{
 use tokio::process::Command;
 
 pub(super) fn command(config: &Config, profile: &HarnessConfig) -> Command {
-    let mut command = child_command(&profile.binary, config);
-    command
-        .env("CODEX_HOME", &profile.home)
-        .args(["app-server", "--listen", "stdio://"]);
+    command_for(config, profile, super::codex_auth::selected(config))
+}
+
+/// The app-server signed in one particular way; a ChatGPT sign-in runs on the subscription's before it is chosen.
+pub(super) fn command_for(config: &Config, profile: &HarnessConfig, method: Option<Method>) -> Command {
+    let mut command = if method == Some(Method::Subscription) {
+        let mut command = child_command(std::path::Path::new("/bin/sh"), config);
+        command
+            .args(["-c", &format!("set -eu\n{PREPARE}\nexec \"$@\""), "zendo-codex"])
+            .arg(&profile.binary);
+        command
+    } else {
+        child_command(&profile.binary, config)
+    };
+    apply(&mut command, profile, method);
+    command.args(["app-server", "--listen", "stdio://"]);
     command
 }
 

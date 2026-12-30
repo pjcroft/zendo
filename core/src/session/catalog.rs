@@ -168,6 +168,9 @@ fn catalog_fingerprint(config: &Config, kind: runtime::Kind) -> u64 {
     match kind {
         runtime::Kind::Codex => {
             hash_file(&mut hasher, &profile.home.join("auth.json"));
+            let chosen = runtime::codex_auth::selected(config);
+            chosen.map(|method| method.name()).hash(&mut hasher);
+            hash_file(&mut hasher, &runtime::codex_auth::subscription_home(profile).join("auth.json"));
         }
         runtime::Kind::Claude => {
             for path in runtime::claude_login_paths(config) {

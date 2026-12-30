@@ -1123,6 +1123,85 @@ const PICKER_ORDER_OPTIONS = [
 ] as const;
 
 /** Most used (the default first, then usage) or the order the user dragged. */
+const CODEX_LOGINS = [
+  { value: "subscription", label: "ChatGPT subscription" },
+  { value: "api_key", label: "API key" },
+] as const;
+
+/** Which login the cloud computer's Codex runs on. Both stay saved there; this only picks one. */
+function CodexLoginSetting({ disabled }: { disabled: boolean }) {
+  const auth = useCloudLogin("codex");
+  const queryClient = useQueryClient();
+  const change = useMutation({
+    mutationFn: (method: "subscription" | "api_key") =>
+      sdk.cloudroom.codexAuthMethod(method),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: ["cloudroom-codex-auth"] }),
+  });
+  const method = auth.data?.auth_method;
+  // An older core, or a computer with no API key, has nothing to switch.
+  if (!method) return null;
+  const signIn =
+    method === "subscription" &&
+    auth.data?.state !== "connected" &&
+    auth.data?.state !== "limited";
+  return (
+    <div className="mt-2.5 border-t border-border pt-3">
+      <SettingsWithControl
+        label="Codex login in the Cloud"
+        description={
+          change.isError
+            ? change.error.message
+            : signIn
+              ? (auth.data?.message ?? "Sign in with ChatGPT to use your subscription with Codex.")
+              : method === "subscription"
+                ? "Codex runs on your ChatGPT subscription. The API key stays saved."
+                : "Codex runs on the API key."
+        }
+      >
+        <div className="flex items-center gap-1.5">
+          {signIn ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => openCodexConnection()}
+            >
+              Sign in
+            </Button>
+          ) : null}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                className={SETTINGS_DROPDOWN_TRIGGER_CLASS}
+                aria-label="Codex login in the Cloud"
+                disabled={disabled || change.isPending}
+              >
+                {CODEX_LOGINS.find((option) => option.value === method)?.label}
+                <Icon name="ChevronDown" className="size-3.5 text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className={SETTINGS_DROPDOWN_CONTENT_CLASS}>
+              {CODEX_LOGINS.map((option) => (
+                <DropdownMenuItem
+                  key={option.value}
+                  onSelect={() => {
+                    if (option.value !== method) change.mutate(option.value);
+                  }}
+                >
+                  {option.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </SettingsWithControl>
+    </div>
+  );
+}
+
 function PickerOrderSetting({
   custom,
   disabled,
@@ -1423,6 +1502,9 @@ export function ProvidersSettingsSection({
               ))}
             </SortableSettingsRowList>
           )}
+          {showCloud && providers.some((provider) => provider.id === "codex") ? (
+            <CodexLoginSetting disabled={disabled} />
+          ) : null}
           {showCloud
             ? providers
                 .filter((provider) => Boolean(macAgentWarnings[provider.id]))

@@ -20,6 +20,7 @@ pub(crate) mod claude_login;
 mod claude_skills;
 pub(crate) mod claude_version;
 mod codex;
+pub(crate) mod codex_auth;
 mod command_guard;
 pub(crate) mod cursor;
 pub(crate) mod cursor_auth;
@@ -667,6 +668,7 @@ impl Handle {
         let login = match kind {
             Kind::Claude => Some(claude::login(config)),
             Kind::Antigravity => Some(antigravity::login(config)),
+            Kind::Codex => Some(codex_auth::selected(config).map_or(0, |method| method as u64 + 1)),
             _ => None,
         };
         let mcp_login = matches!(kind, Kind::Claude).then(|| claude::mcp_login(config));
@@ -919,6 +921,7 @@ impl Handle {
         let current = match self.kind {
             Kind::Claude => claude::login(config),
             Kind::Antigravity => antigravity::login(config),
+            Kind::Codex => codex_auth::selected(config).map_or(0, |method| method as u64 + 1),
             _ => return false,
         };
         self.login.is_some_and(|login| login != current)

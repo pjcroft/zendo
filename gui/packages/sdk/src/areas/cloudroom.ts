@@ -86,6 +86,8 @@ export interface CloudroomCodexAuth {
   user_code: string | null;
   /** Claude and Codex: when Cloudroom started installing the missing CLI for this sign-in, in ms since 1970. */
   installing_since?: number | null;
+  /** Codex only: which login the cloud computer's Codex runs on, when there is a choice to show. */
+  auth_method?: "subscription" | "api_key";
 }
 
 export interface CloudroomGithubAuth extends CloudroomCodexAuth {
@@ -486,6 +488,7 @@ export interface CloudroomArea {
   piApiKey(provider: string, apiKey: string): Promise<{ providers: string[] }>;
   codexAuth(signal?: AbortSignal): Promise<CloudroomCodexAuth>;
   codexLogin(requestId: string): Promise<CloudroomCodexAuth>;
+  codexAuthMethod(method: "subscription" | "api_key"): Promise<CloudroomCodexAuth>;
   cancelCodexLogin(requestId: string): Promise<CloudroomCodexAuth>;
   /** GitHub for cloud sandboxes: connected when the website holds a login; when missing, includes any local `gh` account detected on this computer. */
   githubAuth(signal?: AbortSignal): Promise<CloudroomGithubAuth>;
@@ -769,6 +772,7 @@ export function createCloudroomArea({ transport }: CreateSdkAreaArgs): Cloudroom
     piApiKey: (provider, apiKey) => transport.readJson(request("/pi/key", { provider, apiKey })) as Promise<{ providers: string[] }>,
     codexAuth: (signal) => transport.readJson(request("/codex", undefined, signal)) as Promise<CloudroomCodexAuth>,
     codexLogin: (requestId) => transport.readJson(request("/codex/login", { requestId })) as Promise<CloudroomCodexAuth>,
+    codexAuthMethod: (method) => transport.readJson(request("/codex/method", { method })) as Promise<CloudroomCodexAuth>,
     cancelCodexLogin: (requestId) => transport.readJson(request("/codex/cancel", { requestId })) as Promise<CloudroomCodexAuth>,
     githubAuth: (signal) => transport.readJson(request("/github", undefined, signal)) as Promise<CloudroomGithubAuth>,
     copyMacGithub: (expectedLogin) => transport.readJson(request("/github/mac", expectedLogin ? { expectedLogin } : {})) as Promise<CloudroomGithubAuth>,

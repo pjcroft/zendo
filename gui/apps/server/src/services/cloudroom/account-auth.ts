@@ -501,6 +501,17 @@ export class CloudAccountAuth {
     }
   }
 
+  /** The ChatGPT subscription or the API key, for the cloud computer's Codex (build 85). */
+  async codexAuthMethod(method: "subscription" | "api_key") {
+    try {
+      const client = await this.rt.client();
+      return await client.codexAuthMethod(method);
+    } catch (error) {
+      if (error instanceof CloudroomError && error.status === 404) throw new ApiError(409, "codex_auth_unsupported", "Update the cloud core to switch the Codex login from this app.");
+      throw new ApiError(error instanceof CloudroomError && error.status === 409 ? 409 : 503, error instanceof CloudroomError ? error.code ?? "codex_auth_unavailable" : "codex_auth_unavailable", publicError(error));
+    }
+  }
+
   async codexAuth(action?: "login" | "cancel", requestId?: string) {
     const sandbox = await this.sandboxLogin("codex");
     if (sandbox) {
